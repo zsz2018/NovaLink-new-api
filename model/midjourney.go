@@ -1,5 +1,12 @@
 package model
 
+import (
+	"context"
+	"fmt"
+
+	"gorm.io/gorm"
+)
+
 type Midjourney struct {
 	Id          int    `json:"id"`
 	Code        int    `json:"code"`
@@ -24,8 +31,10 @@ type Midjourney struct {
 	Buttons     string `json:"buttons"`
 	Properties  string `json:"properties"`
 
-	TokenId          int `json:"-" gorm:"default:0"`
-	BillingChannelId int `json:"-" gorm:"default:0"`
+	TokenId              int    `json:"-" gorm:"default:0"`
+	BillingChannelId     int    `json:"-" gorm:"default:0"`
+	WalletUsageKey       string `json:"-" gorm:"type:varchar(128)"`
+	WalletTerminalStatus string `json:"-" gorm:"type:varchar(20)"`
 }
 
 // TaskQueryParams 用于包含所有搜索条件的结构体，可以根据需求添加更多字段
@@ -97,11 +106,23 @@ func GetAllUnFinishTasks() []*Midjourney {
 	var tasks []*Midjourney
 	var err error
 	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Find(&tasks).Error
+	err = DB.Where("progress != ? OR status = ?", "100%", TaskStatusBillingPending).Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
 	return tasks
+}
+
+func GetPendingMidjourneyWalletSettlements(ctx context.Context) ([]*Midjourney, error) {
+	var tasks []*Midjourney
+	err := DB.WithContext(ctx).Where("status = ?", TaskStatusBillingPending).Order("id").Find(&tasks).Error
+	return tasks, err
+}
+
+func HasPendingMidjourneyWalletSettlements() bool {
+	var id int
+	err := DB.Model(&Midjourney{}).Where("status = ?", TaskStatusBillingPending).Limit(1).Pluck("id", &id).Error
+	return err == nil && id != 0
 }
 
 // HasUnfinishedMidjourneyTasks reports whether at least one Midjourney task is
@@ -111,7 +132,7 @@ func GetAllUnFinishTasks() []*Midjourney {
 func HasUnfinishedMidjourneyTasks() bool {
 	var id int
 	err := DB.Model(&Midjourney{}).
-		Where("progress != ?", "100%").
+		Where("progress != ? OR status = ?", "100%", TaskStatusBillingPending).
 		Limit(1).
 		Pluck("id", &id).Error
 	return err == nil && id != 0
@@ -197,6 +218,40 @@ func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) 
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+// FinishWalletSettlement publishes the held Midjourney result and, on
+// failure, refunds its token hold in the same SQL transaction.
+func (m *Midjourney) FinishWalletSettlement(ctx context.Context) (bool, error) {
+	status := m.WalletTerminalStatus
+	if m.Status != TaskStatusBillingPending || (status != TaskStatusSuccess && status != TaskStatusFailure) {
+		return false, fmt.Errorf("invalid Midjourney settlement intent")
+	}
+	actual := m.Quota
+	if status == TaskStatusFailure {
+		actual = 0
+	}
+	delta := actual - m.Quota
+	var won bool
+	var token Token
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&Midjourney{}).Where("id = ? AND status = ?", m.Id, TaskStatusBillingPending).Updates(map[string]any{
+			"status": status, "quota": actual, "wallet_terminal_status": "",
+		})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		won = true
+		var err error
+		token, err = applyTaskTokenDeltaWithTx(tx, m.UserId, m.TokenId, delta)
+		return err
+	})
+	if err != nil || !won {
+		return false, err
+	}
+	m.Status, m.Quota, m.WalletTerminalStatus = status, actual, ""
+	syncTaskTokenDelta(token, delta)
+	return true, nil
 }
 
 func MjBulkUpdate(mjIds []string, params map[string]any) error {

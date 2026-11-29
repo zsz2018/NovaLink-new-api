@@ -32,6 +32,8 @@ import type {
   ManageUserAction,
   ManageUserQuotaPayload,
   ApiResponse,
+  BulkUserPayload,
+  BulkUserResult,
 } from './types'
 
 // A step-up proof is single-use, so the request carrying it must never be
@@ -67,12 +69,13 @@ export async function getUsers(
 }
 
 /**
- * Search users by keyword or group
+ * Search users with directory filters
  */
 export async function searchUsers(
   params: SearchUsersParams
 ): Promise<GetUsersResponse> {
   const {
+    user_id,
     keyword = '',
     group = '',
     role = '',
@@ -85,6 +88,7 @@ export async function searchUsers(
   const queryParams = new URLSearchParams()
   queryParams.set('keyword', keyword)
   queryParams.set('group', group)
+  if (user_id !== undefined) queryParams.set('user_id', String(user_id))
   if (role) queryParams.set('role', role)
   if (status) queryParams.set('status', status)
   queryParams.set('p', String(p))
@@ -160,6 +164,18 @@ export async function manageUser(
     securityProofConfig(proofToken)
   )
   return res.data
+}
+
+export async function bulkManageUsers(
+  payload: BulkUserPayload,
+  proofToken?: string
+): Promise<ApiResponse<BulkUserResult>> {
+  const res = await api.post(
+    '/api/user/bulk',
+    payload,
+    securityProofConfig(proofToken)
+  )
+  return requireServerSuccess(res.data)
 }
 
 /**

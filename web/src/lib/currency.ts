@@ -355,6 +355,19 @@ function formatCurrencyValue(
     : decimal
 }
 
+/** Format an amount denominated in USD independently of site display settings. */
+export function formatFixedUSD(
+  amount: number,
+  options?: CurrencyFormatOptions
+): string {
+  return formatCurrencyValue(amount, mergeOptions(options), {
+    kind: 'currency',
+    currencyCode: 'USD',
+    exchangeRate: 1,
+    symbol: '$',
+  })
+}
+
 /**
  * Get the current currency configuration and display metadata.
  *

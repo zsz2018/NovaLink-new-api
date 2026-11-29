@@ -63,6 +63,25 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
+	if actualQuota < 0 {
+		return errors.New("actual quota cannot be negative")
+	}
+	if relayInfo.Billing == nil && relayInfo.BillingSource != BillingSourceSubscription && walletUsageEnabled(relayInfo.StartTime) {
+		if relayInfo.FinalPreConsumedQuota != 0 {
+			return errors.New("wallet reservation has no billing session")
+		}
+		if actualQuota == 0 {
+			return nil
+		}
+		if relayInfo.WalletUsageKey == "" {
+			relayInfo.WalletUsageKey = newWalletUsageKey()
+		}
+		relayInfo.Billing = &BillingSession{
+			relayInfo: relayInfo,
+			funding:   &WalletFunding{userId: relayInfo.UserId, usageKey: relayInfo.WalletUsageKey},
+		}
+		relayInfo.BillingSource = BillingSourceWallet
+	}
 	if relayInfo.Billing != nil {
 		preConsumed := relayInfo.Billing.GetPreConsumedQuota()
 		delta := actualQuota - preConsumed
@@ -97,13 +116,19 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 				checkAndSendQuotaNotify(relayInfo, actualQuota-preConsumed, preConsumed)
 			}
 		}
+		if relayInfo.WalletUsageKey == "" {
+			recordSettledUserCredit(relayInfo, actualQuota)
+		}
 		return nil
 	}
 
-	// 回退：无 BillingSession 时使用旧路径
+	// Operations started before cutover were reserved in the legacy path.
 	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
 	if quotaDelta != 0 {
-		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+		if err := PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true); err != nil {
+			return err
+		}
 	}
+	recordSettledUserCredit(relayInfo, actualQuota)
 	return nil
 }

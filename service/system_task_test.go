@@ -2,11 +2,15 @@ package service
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,6 +64,102 @@ func countSystemTasks(t *testing.T, taskType string) int64 {
 	var count int64
 	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", taskType).Count(&count).Error)
 	return count
+}
+
+func TestWorkDrainWaitsForActiveHTTPHandlersAndRejectsNewRequests(t *testing.T) {
+	drain := NewWorkDrain()
+	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	router := gin.New()
+	router.Use(drain.Middleware())
+	router.GET("/", func(c *gin.Context) {
+		close(entered)
+		<-release
+		c.Status(http.StatusOK)
+	})
+	go func() {
+		defer close(returned)
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+	<-entered
+	drain.Stop()
+	denied := httptest.NewRecorder()
+	router.ServeHTTP(denied, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, denied.Code)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, drain.Wait(cancelled), context.Canceled, "an admitted handler still owns its shutdown slot")
+	close(release)
+	<-returned
+	require.NoError(t, drain.Wait(context.Background()))
+	drain.Stop()
+	assert.False(t, drain.Begin(), "drained admission cannot reopen")
+}
+
+func TestWorkDrainCountsHijackedHandlersAfterHTTPShutdown(t *testing.T) {
+	drain := NewWorkDrain()
+	entered, release := make(chan error, 1), make(chan struct{})
+	router := gin.New()
+	router.Use(drain.Middleware())
+	router.GET("/", func(c *gin.Context) {
+		connection, _, err := c.Writer.Hijack()
+		entered <- err
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		<-release
+	})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	connection, err := net.Dial("tcp", server.Listener.Addr().String())
+	require.NoError(t, err)
+	defer connection.Close()
+	_, err = connection.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+	require.NoError(t, err)
+	require.NoError(t, <-entered)
+	drain.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, server.Config.Shutdown(ctx), "the HTTP server does not wait for hijacked connections")
+	cancelled, end := context.WithCancel(context.Background())
+	end()
+	require.ErrorIs(t, drain.Wait(cancelled), context.Canceled, "the upgraded handler can still settle usage")
+	close(release)
+	require.NoError(t, drain.Wait(ctx))
+}
+
+func TestStopSystemTaskRunnerWaitsForSettlementAndLeavesNewTasksPending(t *testing.T) {
+	truncate(t)
+	previousDrain := systemTaskDrain
+	systemTaskDrain = NewWorkDrain()
+	t.Cleanup(func() { systemTaskDrain = previousDrain })
+	entered, release := make(chan struct{}), make(chan struct{})
+	handler := &stubScheduledHandler{taskType: "test_drain_settlement", onRun: func(_ context.Context, task *model.SystemTask, runnerID string) {
+		close(entered)
+		<-release
+		_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, nil, "")
+	}}
+	withSystemTaskRegistry(t, handler)
+	first, err := model.CreateSystemTask(handler.taskType, nil, nil)
+	require.NoError(t, err)
+	runSystemTaskClaimPass("drain-runner")
+	<-entered
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, StopSystemTaskRunner(cancelled), context.Canceled, "billing task must finish before coverage closes")
+	close(release)
+	ctx, end := context.WithTimeout(context.Background(), 5*time.Second)
+	defer end()
+	require.NoError(t, StopSystemTaskRunner(ctx))
+	finished, err := model.GetSystemTaskByTaskID(first.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	second, err := model.CreateSystemTask(handler.taskType, nil, nil)
+	require.NoError(t, err)
+	runSystemTaskClaimPass("stopped-runner")
+	pending, err := model.GetSystemTaskByTaskID(second.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusPending, pending.Status)
 }
 
 func TestSystemTaskSchedulerCreatesWhenDueAndDedups(t *testing.T) {

@@ -531,6 +531,8 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
+	models = append(models, model.UserOperationModels()...)
+	models = append(models, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{})
 	require.NoError(t, db.AutoMigrate(models...))
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(models...)) })
 	var version string
@@ -556,6 +558,11 @@ func TestImmediateTaskSettlementDatabase(t *testing.T) {
 		common.SetDatabaseTypes(oldMain, oldLog)
 		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = oldRedis, oldMemory, oldBatch, oldConsume, oldExport
 	})
+
+	creditConfig := model.DefaultUserCreditConfig()
+	creditConfig.Enabled = false // Preserve the global billing policy exercised below.
+	_, err := model.SaveUserCreditConfig(creditConfig)
+	require.NoError(t, err)
 
 	const expression = `u("units") == 7 ? tier("missing", u("missing") * 1.0) : u("units") == 8 ? tier("invalid", -1.0) : u("units") > 3 ? tier("bulk", u("units") * 0.01) : tier("small", u("units") * 0.01)`
 	withTieredBillingConfig(t, map[string]string{"document-model": "tiered_expr"}, map[string]string{"document-model": expression})

@@ -5,12 +5,15 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
@@ -19,8 +22,12 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81/webhook"
+	waffoutils "github.com/waffo-com/waffo-go/utils"
+	"gorm.io/gorm"
 )
 
 func confirmPaymentComplianceForTest(t *testing.T) {
@@ -445,6 +452,593 @@ func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 		{name: "MD5 signature in RSA mode", params: md5Signed},
 		{name: "missing signature", params: unsigned},
 	})
+}
+
+func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldType, oldRedis := common.MainDatabaseType(), common.RedisEnabled
+	oldStripeKey, oldStripePrice, oldStripeWebhook := setting.StripeApiSecret, setting.StripePriceId, setting.StripeWebhookSecret
+	oldCreemKey, oldCreemProducts, oldCreemWebhook := setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := db.DB()
+	require.NoError(t, err)
+	connection.SetMaxOpenConns(1)
+	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	setting.StripeApiSecret, setting.StripePriceId, setting.StripeWebhookSecret = "sk_test_receipts", "price_receipts", "whsec_receipts"
+	setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = "creem_receipts", `[{"productId":"receipt-product"}]`, "creem_webhook_receipts"
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogDB, oldRedis
+		common.SetMainDatabaseType(oldType)
+		setting.StripeApiSecret, setting.StripePriceId, setting.StripeWebhookSecret = oldStripeKey, oldStripePrice, oldStripeWebhook
+		setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = oldCreemKey, oldCreemProducts, oldCreemWebhook
+		assert.NoError(t, connection.Close())
+	})
+	models := append([]any{&model.User{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)
+	require.NoError(t, db.AutoMigrate(models...))
+	router := gin.New()
+	router.POST("/stripe", StripeWebhook)
+	router.POST("/creem", CreemWebhook)
+	for index, tc := range []struct {
+		name, provider, currency                                  string
+		tampered, missingAmount, missingUser, receiptWriteFailure bool
+	}{
+		{name: "stripe receipt failure retry and duplicate", provider: model.PaymentProviderStripe, currency: "USD", receiptWriteFailure: true},
+		{name: "stripe zero decimal currency", provider: model.PaymentProviderStripe, currency: "JPY"},
+		{name: "stripe tampered amount", provider: model.PaymentProviderStripe, currency: "USD", tampered: true},
+		{name: "stripe no currency", provider: model.PaymentProviderStripe},
+		{name: "stripe rollback", provider: model.PaymentProviderStripe, currency: "USD", missingUser: true},
+		{name: "creem actual amount and duplicate", provider: model.PaymentProviderCreem, currency: "EUR"},
+		{name: "creem tampered amount", provider: model.PaymentProviderCreem, currency: "USD", tampered: true},
+		{name: "creem missing amount", provider: model.PaymentProviderCreem, currency: "USD", missingAmount: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			userID := 1100 + index
+			tradeNo := fmt.Sprintf("verified-webhook-%d", index)
+			if !tc.missingUser {
+				require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Status: common.UserStatusEnabled}).Error)
+			}
+			order := model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: tc.provider, PaymentMethod: tc.provider, Status: common.TopUpStatusPending}
+			require.NoError(t, db.Create(&order).Error)
+			var payload map[string]any
+			if tc.provider == model.PaymentProviderStripe {
+				object := map[string]any{"id": "cs_test_receipt", "object": "checkout.session", "client_reference_id": tradeNo, "status": "complete", "payment_status": "paid", "amount_total": 1234, "currency": tc.currency}
+				eventType := "checkout.session.completed"
+				if tc.missingUser {
+					eventType = "checkout.session.async_payment_succeeded"
+				}
+				payload = map[string]any{"id": "evt_receipt", "object": "event", "type": eventType, "data": map[string]any{"object": object}}
+			} else {
+				paidOrder := map[string]any{"id": "creem-order", "status": "paid", "type": "onetime", "currency": tc.currency}
+				if !tc.missingAmount {
+					paidOrder["amount_paid"] = 1234
+				}
+				payload = map[string]any{"id": "creem-event", "eventType": "checkout.completed", "object": map[string]any{"request_id": tradeNo, "order": paidOrder}}
+			}
+			body, err := common.Marshal(payload)
+			require.NoError(t, err)
+			var header, signature string
+			if tc.provider == model.PaymentProviderStripe {
+				header = "Stripe-Signature"
+				signature = webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: setting.StripeWebhookSecret}).Header
+			} else {
+				header = CreemSignatureHeader
+				signature = generateCreemSignature(string(body), setting.CreemWebhookSecret)
+			}
+			if tc.tampered {
+				body = []byte(strings.Replace(string(body), "1234", "9999", 1))
+			}
+			failReceipt := tc.receiptWriteFailure
+			if tc.receiptWriteFailure {
+				require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:receipt_write_failure", func(tx *gorm.DB) {
+					if failReceipt && tx.Statement.Table == "payment_receipts" {
+						tx.AddError(errors.New("receipt storage temporarily unavailable"))
+					}
+				}))
+				t.Cleanup(func() { assert.NoError(t, db.Callback().Create().Remove("test:receipt_write_failure")) })
+			}
+			attempts := 2
+			if tc.missingUser || tc.receiptWriteFailure {
+				attempts = 4
+			}
+			for attempt := range attempts {
+				if attempt == 2 {
+					failReceipt = false
+					if tc.missingUser {
+						require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Status: common.UserStatusEnabled}).Error)
+					}
+				}
+				request := httptest.NewRequest(http.MethodPost, "/"+tc.provider, strings.NewReader(string(body)))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(header, signature)
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, request)
+				switch {
+				case tc.tampered:
+					assert.GreaterOrEqual(t, recorder.Code, 400)
+				case attempt < 2 && (tc.missingUser || tc.receiptWriteFailure):
+					assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+					var pending model.TopUp
+					require.NoError(t, db.First(&pending, order.Id).Error)
+					assert.Equal(t, common.TopUpStatusPending, pending.Status)
+					var receiptCount int64
+					require.NoError(t, db.Model(&model.PaymentReceipt{}).Where("trade_no = ?", tradeNo).Count(&receiptCount).Error)
+					assert.Zero(t, receiptCount)
+					if !tc.missingUser {
+						var uncredited model.User
+						require.NoError(t, db.First(&uncredited, userID).Error)
+						assert.Zero(t, uncredited.Quota)
+					}
+				default:
+					assert.Equal(t, http.StatusOK, recorder.Code)
+				}
+			}
+			var completed model.TopUp
+			require.NoError(t, db.First(&completed, order.Id).Error)
+			var receipts []model.PaymentReceipt
+			require.NoError(t, db.Where("trade_no = ?", tradeNo).Find(&receipts).Error)
+			if tc.tampered {
+				assert.Equal(t, common.TopUpStatusPending, completed.Status)
+				assert.Empty(t, receipts)
+				return
+			}
+			assert.Equal(t, common.TopUpStatusSuccess, completed.Status)
+			var user model.User
+			require.NoError(t, db.First(&user, userID).Error)
+			if tc.provider == model.PaymentProviderStripe {
+				assert.EqualValues(t, 2*common.QuotaPerUnit, user.Quota)
+			} else {
+				assert.EqualValues(t, 100, user.Quota)
+			}
+			if tc.missingAmount || tc.currency == "" {
+				assert.Empty(t, receipts)
+				return
+			}
+			require.Len(t, receipts, 1)
+			assert.Equal(t, userID, receipts[0].UserID)
+			assert.Equal(t, tradeNo, receipts[0].TradeNo)
+			assert.Equal(t, tc.currency, receipts[0].Currency)
+			if tc.currency == "JPY" {
+				assert.Equal(t, "1234", receipts[0].Amount)
+			} else {
+				assert.Equal(t, "12.34", receipts[0].Amount)
+			}
+			assert.NotZero(t, receipts[0].VerifiedAt)
+		})
+	}
+}
+
+// setupWaffoPaymentWebhookTest uses only throwaway RSA keys. Pancake v0.3.1
+// resolves these environment variables before its bundled public keys, so tests
+// exercise the real configured verifier without replacing any production code.
+func setupWaffoPaymentWebhookTest(t *testing.T) (*gorm.DB, *gin.Engine, *waffoutils.KeyPair, *waffoutils.KeyPair) {
+	t.Helper()
+	confirmPaymentComplianceForTest(t)
+	platform, err := waffoutils.GenerateKeyPair()
+	require.NoError(t, err)
+	merchant, err := waffoutils.GenerateKeyPair()
+	require.NoError(t, err)
+	t.Setenv("WAFFO_WEBHOOK_PUBLIC_KEY", "")
+	t.Setenv("WAFFO_WEBHOOK_TEST_PUBLIC_KEY", platform.PublicKey)
+	t.Setenv("WAFFO_WEBHOOK_PROD_PUBLIC_KEY", merchant.PublicKey)
+	oldEnabled, oldSandbox, oldMerchant := setting.WaffoEnabled, setting.WaffoSandbox, setting.WaffoMerchantId
+	oldAPIKey, oldPrivateKey, oldPublicKey := setting.WaffoApiKey, setting.WaffoPrivateKey, setting.WaffoPublicCert
+	oldPancakeMerchant, oldPancakeKey := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey
+	oldProduct, oldStore := setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldType, oldRedis, oldBatch, oldQuota := common.MainDatabaseType(), common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := db.DB()
+	require.NoError(t, err)
+	// Subscription completion also reads the plan and DB timestamp outside its
+	// transaction, so those reads need another connection to the same test DB.
+	connection.SetMaxOpenConns(4)
+	model.DB, model.LOG_DB = db, db
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = false, false, 500_000
+	setting.WaffoEnabled, setting.WaffoSandbox, setting.WaffoMerchantId = true, false, "receipt-merchant"
+	setting.WaffoApiKey, setting.WaffoPrivateKey, setting.WaffoPublicCert = "receipt-api-key", merchant.PrivateKey, platform.PublicKey
+	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "receipt-merchant", merchant.PrivateKey
+	setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = "receipt-product", "receipt-store"
+	t.Cleanup(func() {
+		setting.WaffoEnabled, setting.WaffoSandbox, setting.WaffoMerchantId = oldEnabled, oldSandbox, oldMerchant
+		setting.WaffoApiKey, setting.WaffoPrivateKey, setting.WaffoPublicCert = oldAPIKey, oldPrivateKey, oldPublicKey
+		setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = oldPancakeMerchant, oldPancakeKey
+		setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = oldProduct, oldStore
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetMainDatabaseType(oldType)
+		common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = oldRedis, oldBatch, oldQuota
+		assert.NoError(t, connection.Close())
+	})
+	models := append([]any{&model.User{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)
+	require.NoError(t, db.AutoMigrate(models...))
+	_, err = model.SaveUserCreditConfig(model.DefaultUserCreditConfig())
+	require.NoError(t, err)
+	router := gin.New()
+	router.POST("/waffo", WaffoWebhook)
+	router.POST("/waffo_pancake/:env", WaffoPancakeWebhook)
+	return db, router, platform, merchant
+}
+
+func signWaffoPaymentWebhookForTest(t *testing.T, provider, body, privateKey string, timestamp int64) string {
+	t.Helper()
+	input := body
+	if provider == model.PaymentProviderWaffoPancake {
+		input = fmt.Sprintf("%d.%s", timestamp, body)
+	}
+	signature, err := waffoutils.Sign(input, privateKey)
+	require.NoError(t, err)
+	if provider == model.PaymentProviderWaffoPancake {
+		return fmt.Sprintf("t=%d,v1=%s", timestamp, signature)
+	}
+	return signature
+}
+
+func TestWaffoVerifiedPaymentWebhookReceipts(t *testing.T) {
+	db, router, platform, merchant := setupWaffoPaymentWebhookTest(t)
+	plan := model.SubscriptionPlan{Id: 9_600_001, Title: "Receipt plan", PriceAmount: 2, Currency: "USD", DurationUnit: "day", DurationValue: 1, TotalAmount: 700, Enabled: true}
+	require.NoError(t, db.Create(&plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+	userID := 2100
+	for _, target := range []struct {
+		provider, kind string
+	}{
+		{model.PaymentProviderWaffo, "wallet"},
+		{model.PaymentProviderWaffoPancake, "wallet"},
+		{model.PaymentProviderWaffoPancake, "subscription"},
+	} {
+		for _, tc := range []struct {
+			name, amount, currency, failTable                      string
+			missingAmount, nullAmount, lateAmount, conflictReceipt bool
+		}{
+			{name: "actual amount and duplicate", amount: "12.3456", currency: "eur"},
+			{name: "conflicting signed receipt preserves first payment", amount: "12.3456", currency: "EUR", conflictReceipt: true},
+			{name: "receipt failure rollback and retry", amount: "12.3456", currency: "EUR", failTable: "payment_receipts"},
+			{name: "later purchase failure rollback and retry", amount: "12.3456", currency: "EUR", failTable: "user_credit_purchases"},
+			{name: "missing actual amount stays unknown", currency: "EUR", missingAmount: true},
+			{name: "null actual amount stays unknown", currency: "EUR", nullAmount: true},
+			{name: "missing actual currency stays unknown", amount: "12.3456"},
+			{name: "explicit zero actual amount", amount: "0", currency: "JPY"},
+			{name: "later receipt does not credit twice", amount: "12.3456", currency: "EUR", lateAmount: true},
+		} {
+			userID++
+			t.Run(target.provider+"/"+target.kind+"/"+tc.name, func(t *testing.T) {
+				tradeNo := fmt.Sprintf("WAFFO-%d", userID)
+				if target.provider == model.PaymentProviderWaffoPancake {
+					tradeNo = fmt.Sprintf("WAFFO_PANCAKE-%d", userID)
+					if target.kind == "subscription" {
+						tradeNo = fmt.Sprintf("WAFFO_PANCAKE_SUB-%d", userID)
+					}
+				}
+				require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Status: common.UserStatusEnabled, Group: "default", Quota: 37}).Error)
+				order := model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: target.provider, PaymentMethod: target.provider, Status: common.TopUpStatusPending}
+				if target.kind == "subscription" {
+					require.NoError(t, db.Create(&model.SubscriptionOrder{UserId: userID, PlanId: plan.Id, TradeNo: tradeNo, Money: 2, PaymentProvider: target.provider, PaymentMethod: target.provider, Status: common.TopUpStatusPending}).Error)
+				} else {
+					require.NoError(t, db.Create(&order).Error)
+				}
+				failTable := tc.failTable
+				if failTable != "" {
+					require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:waffo_receipt_transaction_failure", func(tx *gorm.DB) {
+						if tx.Statement.Table == failTable {
+							tx.AddError(errors.New("payment storage temporarily unavailable"))
+						}
+					}))
+					t.Cleanup(func() { assert.NoError(t, db.Callback().Create().Remove("test:waffo_receipt_transaction_failure")) })
+				}
+				attempts := 2
+				if failTable != "" || tc.lateAmount {
+					attempts = 3
+				}
+				var completeTime int64
+				for attempt := range attempts {
+					if attempt > 0 {
+						failTable = ""
+					}
+					data := map[string]any{"merchantOrderId": tradeNo, "paymentRequestId": tradeNo, "orderStatus": "PAY_SUCCESS", "orderCurrency": "USD", "orderAmount": "2.00", "userCurrency": tc.currency,
+						"merchantInfo": map[string]any{"merchantId": setting.WaffoMerchantId}}
+					payload := map[string]any{"eventType": "PAYMENT_NOTIFICATION", "result": data}
+					path, header, amountKey, source := "/waffo", "X-SIGNATURE", "finalDealAmount", "waffo.finalDealAmount"
+					if target.provider == model.PaymentProviderWaffoPancake {
+						data = map[string]any{"orderId": "ORD_provider_internal_only", "orderMerchantExternalId": tradeNo, "merchantProvidedBuyerIdentity": fmt.Sprintf("new-api-user-%d", userID), "currency": tc.currency, "amount": "29.00", "taxAmount": "1.34", "subtotal": "30.00"}
+						payload = map[string]any{"id": "receipt-event-" + tradeNo, "eventId": "PAY_provider_internal_only", "eventType": "order.completed", "storeId": setting.WaffoPancakeStoreID, "mode": "test", "data": data}
+						path, header, amountKey, source = "/waffo_pancake/test", "X-Waffo-Signature", "total", "waffo_pancake.total"
+					}
+					missingAmount := tc.missingAmount || tc.nullAmount || (tc.lateAmount && attempt == 0)
+					if tc.nullAmount {
+						data[amountKey] = nil
+					} else if !missingAmount {
+						data[amountKey] = tc.amount
+					}
+					conflictingReceipt := tc.conflictReceipt && attempt > 0
+					if conflictingReceipt {
+						data[amountKey] = "99.99"
+					}
+					body, err := common.Marshal(payload)
+					require.NoError(t, err)
+					request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
+					request.Header.Set("Content-Type", "application/json")
+					request.Header.Set(header, signWaffoPaymentWebhookForTest(t, target.provider, string(body), platform.PrivateKey, time.Now().UnixMilli()))
+					recorder := httptest.NewRecorder()
+					router.ServeHTTP(recorder, request)
+					transactionFailed := failTable != ""
+					failed := transactionFailed || conflictingReceipt
+					if target.provider == model.PaymentProviderWaffo {
+						assert.Equal(t, http.StatusOK, recorder.Code)
+						assert.True(t, waffoutils.Verify(recorder.Body.String(), recorder.Header().Get("X-SIGNATURE"), merchant.PublicKey), "both success and retry responses must be signed")
+						message := "success"
+						if failed {
+							message = "failed"
+						}
+						assert.JSONEq(t, fmt.Sprintf(`{"message":%q}`, message), recorder.Body.String())
+					} else if failed {
+						assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+						assert.Equal(t, "retry", recorder.Body.String())
+					} else {
+						assert.Equal(t, http.StatusOK, recorder.Code)
+						assert.Equal(t, "OK", recorder.Body.String())
+					}
+					status := common.TopUpStatusSuccess
+					if transactionFailed {
+						status = common.TopUpStatusPending
+					}
+					var completedAt int64
+					var subscriptions []model.UserSubscription
+					require.NoError(t, db.Where("user_id = ?", userID).Find(&subscriptions).Error)
+					if target.kind == "subscription" {
+						var completed model.SubscriptionOrder
+						require.NoError(t, db.Where("trade_no = ?", tradeNo).First(&completed).Error)
+						assert.Equal(t, status, completed.Status)
+						completedAt = completed.CompleteTime
+						if transactionFailed {
+							assert.Empty(t, subscriptions)
+							var topupCount int64
+							require.NoError(t, db.Model(&model.TopUp{}).Where("trade_no = ?", tradeNo).Count(&topupCount).Error)
+							assert.Zero(t, topupCount)
+						} else {
+							require.Len(t, subscriptions, 1)
+							assert.Equal(t, plan.TotalAmount, subscriptions[0].AmountTotal)
+						}
+					} else {
+						var completed model.TopUp
+						require.NoError(t, db.First(&completed, order.Id).Error)
+						assert.Equal(t, status, completed.Status)
+						assert.Equal(t, order.Amount, completed.Amount)
+						assert.Equal(t, order.Money, completed.Money)
+						completedAt = completed.CompleteTime
+						assert.Empty(t, subscriptions)
+					}
+					var user model.User
+					require.NoError(t, db.First(&user, userID).Error)
+					wantQuota := 37
+					wantPurchases := int64(0)
+					if !transactionFailed {
+						wantPurchases = 1
+						if target.kind == "wallet" {
+							wantQuota += 50_000_000
+						}
+						assert.Positive(t, completedAt)
+						if completeTime != 0 {
+							assert.Equal(t, completeTime, completedAt)
+						}
+						completeTime = completedAt
+					} else {
+						assert.Zero(t, completedAt)
+					}
+					assert.Equal(t, wantQuota, user.Quota)
+					var purchases int64
+					require.NoError(t, db.Model(&model.UserCreditPurchase{}).Where("user_id = ?", userID).Count(&purchases).Error)
+					assert.Equal(t, wantPurchases, purchases)
+					var receipts []model.PaymentReceipt
+					require.NoError(t, db.Where("trade_no = ?", tradeNo).Find(&receipts).Error)
+					if transactionFailed || missingAmount {
+						assert.Empty(t, receipts)
+						continue
+					}
+					require.Len(t, receipts, 1)
+					assert.Equal(t, userID, receipts[0].UserID)
+					assert.Equal(t, tradeNo, receipts[0].TradeNo)
+					assert.Equal(t, target.kind, receipts[0].OrderKind)
+					assert.Equal(t, target.provider, receipts[0].PaymentProvider)
+					assert.Equal(t, target.provider, receipts[0].PaymentMethod)
+					assert.Equal(t, tc.amount, receipts[0].Amount)
+					assert.Equal(t, strings.ToUpper(tc.currency), receipts[0].Currency)
+					assert.Equal(t, source, receipts[0].Source)
+					eventID := tradeNo
+					if target.provider == model.PaymentProviderWaffoPancake {
+						eventID = "receipt-event-" + tradeNo
+					}
+					assert.Equal(t, eventID, receipts[0].EventID)
+					assert.Equal(t, completedAt, receipts[0].PaidAt)
+					assert.Positive(t, receipts[0].VerifiedAt)
+				}
+			})
+		}
+	}
+}
+
+func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
+	db, router, platform, merchant := setupWaffoPaymentWebhookTest(t)
+	userID := 3100
+	for _, target := range []struct {
+		provider, kind string
+	}{
+		{model.PaymentProviderWaffo, "wallet"},
+		{model.PaymentProviderWaffoPancake, "wallet"},
+		{model.PaymentProviderWaffoPancake, "subscription"},
+	} {
+		for _, scenario := range []string{
+			"missing signature", "malformed signature", "wrong signing key", "tampered amount", "tampered order",
+			"wrong provider", "missing order reference", "unknown order", "unrelated event", "invalid actual amount",
+			"wrong merchant", "wrong payment request", "optional Waffo metadata absent", "closed order",
+			"stale timestamp", "changed timestamp", "wrong buyer", "missing buyer", "wrong store", "wrong environment",
+		} {
+			waffoOnly := scenario == "wrong merchant" || scenario == "wrong payment request" || scenario == "optional Waffo metadata absent" || scenario == "closed order"
+			pancakeOnly := scenario == "stale timestamp" || scenario == "changed timestamp" || scenario == "wrong buyer" || scenario == "missing buyer" || scenario == "wrong store" || scenario == "wrong environment"
+			if (waffoOnly && target.provider != model.PaymentProviderWaffo) || (pancakeOnly && target.provider != model.PaymentProviderWaffoPancake) {
+				continue
+			}
+			// Signature verification is shared before dispatch; exercise it once
+			// per gateway, and exercise both order resolvers' binding checks.
+			if target.kind == "subscription" && scenario != "wrong provider" && scenario != "missing order reference" && scenario != "unknown order" && scenario != "wrong buyer" && scenario != "missing buyer" {
+				continue
+			}
+			userID++
+			t.Run(target.provider+"/"+target.kind+"/"+scenario, func(t *testing.T) {
+				tradeNo := fmt.Sprintf("WAFFO-%d", userID)
+				if target.provider == model.PaymentProviderWaffoPancake {
+					tradeNo = fmt.Sprintf("WAFFO_PANCAKE-%d", userID)
+					if target.kind == "subscription" {
+						tradeNo = fmt.Sprintf("WAFFO_PANCAKE_SUB-%d", userID)
+					}
+				}
+				require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Group: "default", Quota: 37}).Error)
+				provider := target.provider
+				if scenario == "wrong provider" {
+					provider = model.PaymentProviderStripe
+				}
+				if target.kind == "subscription" {
+					require.NoError(t, db.Create(&model.SubscriptionOrder{UserId: userID, TradeNo: tradeNo, PaymentProvider: provider, PaymentMethod: provider, Status: common.TopUpStatusPending}).Error)
+				} else {
+					require.NoError(t, db.Create(&model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: provider, PaymentMethod: provider, Status: common.TopUpStatusPending}).Error)
+				}
+				data := map[string]any{"merchantOrderId": tradeNo, "paymentRequestId": tradeNo, "orderStatus": "PAY_SUCCESS", "finalDealAmount": "12.34", "userCurrency": "EUR", "merchantInfo": map[string]any{"merchantId": setting.WaffoMerchantId}}
+				payload := map[string]any{"eventType": "PAYMENT_NOTIFICATION", "result": data}
+				path, header, amountKey, orderKey := "/waffo", "X-SIGNATURE", "finalDealAmount", "merchantOrderId"
+				if target.provider == model.PaymentProviderWaffoPancake {
+					// An internal orderId equal to a local trade_no must never be
+					// used as a fallback when the external order binding is absent.
+					data = map[string]any{"orderId": tradeNo, "orderMerchantExternalId": tradeNo, "merchantProvidedBuyerIdentity": fmt.Sprintf("new-api-user-%d", userID), "total": "12.34", "currency": "EUR", "amount": "2.00"}
+					payload = map[string]any{"id": "rejected-event-" + tradeNo, "eventType": "order.completed", "storeId": setting.WaffoPancakeStoreID, "mode": "test", "data": data}
+					path, header, amountKey, orderKey = "/waffo_pancake/test", "X-Waffo-Signature", "total", "orderMerchantExternalId"
+				}
+				switch scenario {
+				case "missing order reference":
+					delete(data, orderKey)
+				case "unknown order":
+					data[orderKey] = "missing-local-order"
+				case "unrelated event":
+					payload["eventType"] = "unrelated.event"
+				case "invalid actual amount":
+					data[amountKey] = "-12.34"
+				case "wrong merchant":
+					data["merchantInfo"] = map[string]any{"merchantId": "another-merchant"}
+				case "wrong payment request":
+					data["paymentRequestId"] = "another-payment-request"
+				case "optional Waffo metadata absent":
+					delete(data, "merchantInfo")
+					delete(data, "paymentRequestId")
+				case "closed order":
+					data["orderStatus"] = "ORDER_CLOSE"
+				case "wrong buyer":
+					data["merchantProvidedBuyerIdentity"] = "new-api-user-99999"
+				case "missing buyer":
+					delete(data, "merchantProvidedBuyerIdentity")
+				case "wrong store":
+					payload["storeId"] = "another-store"
+				case "wrong environment":
+					payload["mode"] = "prod"
+				}
+				bodyBytes, err := common.Marshal(payload)
+				require.NoError(t, err)
+				body := string(bodyBytes)
+				timestamp, key := time.Now().UnixMilli(), platform.PrivateKey
+				if scenario == "stale timestamp" {
+					timestamp -= 10 * 60 * 1000
+				}
+				if scenario == "wrong signing key" {
+					// This unrelated key is neither configured Pancake verifier.
+					other, err := waffoutils.GenerateKeyPair()
+					require.NoError(t, err)
+					key = other.PrivateKey
+				}
+				signature := signWaffoPaymentWebhookForTest(t, target.provider, body, key, timestamp)
+				signatureRejected := false
+				switch scenario {
+				case "missing signature":
+					signature, signatureRejected = "", true
+				case "malformed signature":
+					signature, signatureRejected = "invalid-signature", true
+				case "wrong signing key", "stale timestamp":
+					signatureRejected = true
+				case "changed timestamp":
+					signature = strings.Replace(signature, fmt.Sprintf("t=%d,", timestamp), fmt.Sprintf("t=%d,", timestamp+1), 1)
+					signatureRejected = true
+				case "tampered amount", "tampered order":
+					field := amountKey
+					if scenario == "tampered order" {
+						field = orderKey
+					}
+					data[field] = "9999"
+					bodyBytes, err = common.Marshal(payload)
+					require.NoError(t, err)
+					body, signatureRejected = string(bodyBytes), true
+				}
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(header, signature)
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, request)
+				accepted := scenario == "optional Waffo metadata absent"
+				if signatureRejected {
+					status := http.StatusBadRequest
+					if target.provider == model.PaymentProviderWaffoPancake {
+						status = http.StatusUnauthorized
+					}
+					assert.Equal(t, status, recorder.Code)
+				} else if scenario == "wrong store" {
+					assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+				} else if target.provider == model.PaymentProviderWaffoPancake && scenario == "invalid actual amount" {
+					assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+					assert.Equal(t, "retry", recorder.Body.String())
+				} else {
+					assert.Equal(t, http.StatusOK, recorder.Code)
+					if target.provider == model.PaymentProviderWaffo {
+						assert.True(t, waffoutils.Verify(recorder.Body.String(), recorder.Header().Get("X-SIGNATURE"), merchant.PublicKey))
+						message := "failed"
+						if accepted || scenario == "unrelated event" || scenario == "closed order" {
+							message = "success"
+						}
+						assert.JSONEq(t, fmt.Sprintf(`{"message":%q}`, message), recorder.Body.String())
+					} else {
+						assert.Equal(t, "OK", recorder.Body.String())
+					}
+				}
+				status := common.TopUpStatusPending
+				if accepted {
+					status = common.TopUpStatusSuccess
+				} else if scenario == "closed order" {
+					status = common.TopUpStatusFailed
+				}
+				if target.kind == "subscription" {
+					var order model.SubscriptionOrder
+					require.NoError(t, db.Where("trade_no = ?", tradeNo).First(&order).Error)
+					assert.Equal(t, status, order.Status)
+				} else {
+					var order model.TopUp
+					require.NoError(t, db.Where("trade_no = ?", tradeNo).First(&order).Error)
+					assert.Equal(t, status, order.Status)
+				}
+				var user model.User
+				require.NoError(t, db.First(&user, userID).Error)
+				quota, receiptCount := 37, int64(0)
+				if accepted {
+					quota, receiptCount = 50_000_037, 1
+				}
+				assert.Equal(t, quota, user.Quota)
+				var receipts int64
+				require.NoError(t, db.Model(&model.PaymentReceipt{}).Where("user_id = ?", userID).Count(&receipts).Error)
+				assert.Equal(t, receiptCount, receipts)
+				var subscriptions int64
+				require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", userID).Count(&subscriptions).Error)
+				assert.Zero(t, subscriptions)
+			})
+		}
+	}
 }
 
 func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {

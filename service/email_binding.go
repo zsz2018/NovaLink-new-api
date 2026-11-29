@@ -141,7 +141,14 @@ func FinishEmailBinding(identity AuthIdentity, token, newCode, oldCode string) (
 	if _, err := ValidateAccountEmail(state.Email); err != nil {
 		return nil, err
 	}
-	return model.CompleteEmailBinding(identity, token, state.Email, newCode, oldCode)
+	completed, err := model.CompleteEmailBinding(identity, token, state.Email, newCode, oldCode)
+	if err != nil {
+		return nil, err
+	}
+	if err := model.RecordUserVerifiedEmail(identity.UserID, state.Email); err != nil {
+		common.SysError(common.LogText("failed to record verified email for user %d: %s", identity.UserID, err.Error()))
+	}
+	return completed, nil
 }
 
 type emailBindingCodes struct {

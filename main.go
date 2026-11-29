@@ -5,6 +5,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -166,6 +167,10 @@ func main() {
 
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
+	if err := service.StartUserOperationsWorker(); err != nil {
+		common.SysError(common.LogText("failed to start user usage coverage: %s", err.Error()))
+		return
+	}
 
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
@@ -217,6 +222,8 @@ func main() {
 		common.FatalLog(common.LogText("failed to configure trusted proxies: %s", err.Error()))
 		return
 	}
+	requestDrain := service.NewWorkDrain()
+	server.Use(requestDrain.Middleware())
 	server.Use(middleware.PanicRecover())
 	// This will cause SSE not to work!!!
 	//server.Use(gzip.Gzip(gzip.DefaultCompression))
@@ -261,8 +268,20 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
-		common.SysError(common.LogText("server forced to shutdown: %v", err))
+	requestDrain.Stop()
+	httpErr := srv.Shutdown(ctx)
+	if httpErr != nil {
+		common.SysError(common.LogText("server forced to shutdown: %v", httpErr))
+	}
+	taskErr := service.StopSystemTaskRunner(ctx)
+	requestErr := requestDrain.Wait(ctx)
+	// Shutdown does not wait for hijacked connections. Only certify the final
+	// coverage after every HTTP handler and task settlement writer has drained.
+	// A timeout deliberately leaves this run open and its missing history unknown.
+	if httpErr == nil && taskErr == nil && requestErr == nil {
+		if err := model.CloseUserOperationsUsageCollection(common.GetTimestamp()); err != nil {
+			common.SysError(common.LogText("failed to close user usage coverage: %s", err.Error()))
+		}
 	}
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
@@ -339,6 +358,15 @@ func InitResources() error {
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
+	}
+	if err = model.InitWalletAccounting(); err != nil {
+		return fmt.Errorf("initialize wallet accounting: %w", err)
+	}
+	if err = model.InitUserReferralMode(); err != nil {
+		return fmt.Errorf("initialize referral mode: %w", err)
+	}
+	if err = model.InitAnnualUserLevels(os.Getenv("USER_LEVEL_ANNUAL_ACTIVATE") == "true"); err != nil {
+		return fmt.Errorf("initialize annual user levels: %w", err)
 	}
 	// Before the loads below: a write made while they run is reloaded later.
 	service.ReadStartupSyncRevisions()

@@ -513,8 +513,12 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 
 	// Handle affiliate code
 	inviterId := 0
-	if affiliateCode != "" {
-		inviterId, _ = model.GetUserIdByAffCode(affiliateCode)
+	if affiliateCode = strings.TrimSpace(affiliateCode); affiliateCode != "" {
+		var err error
+		inviterId, err = model.GetUserIdByAffCode(affiliateCode)
+		if err != nil {
+			return nil, nil, common.NewMessage("Invitation code is unavailable")
+		}
 	}
 	user.InviterId = inviterId
 

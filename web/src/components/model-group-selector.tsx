@@ -473,7 +473,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
           <DrawerHeader className='pb-4 text-left'>
             <DrawerTitle>{t('Choose Group')}</DrawerTitle>
           </DrawerHeader>
-          <div className='max-h-[calc(80vh-100px)] overflow-y-auto px-4 pb-6'>
+          <div className={modelGroupSelectorLayoutClasses.mobileBody}>
             <div className='space-y-2'>
               {groups.map((group) => (
                 <Button
@@ -737,7 +737,9 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       />
       <CommandList
         className={
-          isMobile ? 'max-h-[45vh]' : modelGroupSelectorLayoutClasses.modelList
+          isMobile
+            ? modelGroupSelectorLayoutClasses.mobileModelList
+            : modelGroupSelectorLayoutClasses.modelList
         }
       >
         {filteredModels.length === 0 ? (
@@ -814,7 +816,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         <DrawerHeader className='pb-3 text-left'>
           <DrawerTitle>{t('Select Model')}</DrawerTitle>
         </DrawerHeader>
-        <div className='min-h-0 flex-1 overflow-y-auto px-4 pb-5'>
+        <div className={modelGroupSelectorLayoutClasses.mobileBody}>
           {renderContent()}
         </div>
       </DrawerContent>

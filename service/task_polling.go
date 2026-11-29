@@ -82,7 +82,7 @@ func reportFinalTask(task *model.Task) {
 func reportFailedTasks(tasks []*model.Task, reason string) {
 	now := time.Now().Unix()
 	for _, task := range tasks {
-		if task == nil || task.PrivateData.RequestPlugins == nil {
+		if task == nil || task.PrivateData.RequestPlugins == nil || task.PrivateData.WalletUsageKey != "" {
 			continue
 		}
 		task.Status, task.Progress, task.FailReason = model.TaskStatusFailure, "100%", reason
@@ -127,6 +127,12 @@ func sweepTimedOutTasks(ctx context.Context) {
 			task.FailReason = reason
 		}
 
+		if task.PrivateData.WalletUsageKey != "" {
+			if err := stageWalletTaskSettlement(ctx, nil, task, oldStatus, nil); err != nil {
+				logger.LogError(ctx, common.LogText("failed to settle expired task %s: %v", task.TaskID, err))
+			}
+			continue
+		}
 		won, err := task.UpdateWithStatus(oldStatus)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
@@ -163,11 +169,12 @@ type TaskPollSummary struct {
 // adaptor factory has not been wired yet, to avoid a nil call during startup.
 func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) TaskPollSummary {
 	summary := TaskPollSummary{}
-	if GetTaskAdaptorFunc == nil {
-		return summary
-	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	RetryWalletTaskSettlements(ctx)
+	if GetTaskAdaptorFunc == nil {
+		return summary
 	}
 
 	common.SysLog(common.LogText("task progress polling started"))
@@ -200,6 +207,13 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		for _, task := range tasks {
 			upstreamID := task.GetUpstreamTaskID()
 			if upstreamID == "" {
+				if task.PrivateData.WalletUsageKey != "" {
+					summary.NullTasksFailed++
+					if err := failTaskFromPoll(ctx, nil, task, task.Status, "Upstream task not found"); err != nil {
+						logger.LogError(ctx, common.LogText("failed to settle task %s: %v", task.TaskID, err))
+					}
+					continue
+				}
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
 				nullTasks = append(nullTasks, task)
@@ -283,7 +297,13 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
 			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
+				if t.PrivateData.WalletUsageKey != "" {
+					if billingErr := failTaskFromPoll(ctx, nil, t, t.Status, "Failed to get the channel information. Please contact the administrator"); billingErr != nil {
+						logger.LogError(ctx, common.LogText("failed to settle task %s: %v", t.TaskID, billingErr))
+					}
+				} else {
+					failedIDs = append(failedIDs, t.ID)
+				}
 			}
 		}
 		err = model.TaskBulkUpdateByID(failedIDs, map[string]any{
@@ -441,6 +461,12 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 
 		isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		terminalTransition := isDone && snap.Status != task.Status
+		if terminalTransition && task.PrivateData.WalletUsageKey != "" {
+			if err := stageWalletTaskSettlement(ctx, adaptor, task, snap.Status, &responseItem.TaskInfo); err != nil {
+				logger.LogError(ctx, common.LogText("failed to settle task %s: %v", task.TaskID, err))
+			}
+			continue
+		}
 		won, updateErr := task.UpdateWithStatus(snap.Status)
 		if updateErr != nil {
 			common.SysLog(common.LogText("UpdateSunoTask task error: %s", updateErr.Error()))
@@ -502,7 +528,13 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
 			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
+				if t.PrivateData.WalletUsageKey != "" {
+					if billingErr := failTaskFromPoll(ctx, nil, t, t.Status, "Failed to get the channel information. Please contact the administrator"); billingErr != nil {
+						logger.LogError(ctx, common.LogText("failed to settle task %s: %v", t.TaskID, billingErr))
+					}
+				} else {
+					failedIDs = append(failedIDs, t.ID)
+				}
 			}
 		}
 		errUpdate := model.TaskBulkUpdateByID(failedIDs, map[string]any{
@@ -554,6 +586,13 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 }
 
 func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
+	if task := taskM[taskId]; task != nil && task.Status == model.TaskStatusBillingPending {
+		won, err := FinishWalletTaskBilling(ctx, task, false)
+		if err == nil && !won {
+			return task.ReloadWalletTask(ctx)
+		}
+		return err
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -680,6 +719,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 	if isDone && snap.Status != task.Status {
+		if task.PrivateData.WalletUsageKey != "" {
+			return stageWalletTaskSettlement(ctx, adaptor, task, snap.Status, taskResult)
+		}
 		won, err := task.UpdateWithStatus(snap.Status)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
@@ -711,7 +753,91 @@ func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task 
 	if task.Status == model.TaskStatusFailure && !billingSettled && task.Quota != 0 {
 		RefundTaskQuota(ctx, task, task.FailReason)
 	}
+	recordSettledTaskUsage(task)
 	reportFinalTask(task)
+}
+
+func RetryWalletTaskSettlements(ctx context.Context) {
+	var afterID int64
+	for ctx.Err() == nil {
+		tasks, err := model.GetTasksPendingWalletSettlement(ctx, afterID, 100)
+		if err != nil {
+			logger.LogError(ctx, common.LogText("failed to load pending wallet task settlements: %v", err))
+			return
+		}
+		if len(tasks) == 0 {
+			return
+		}
+		for _, task := range tasks {
+			afterID = task.ID
+			if _, err := FinishWalletTaskBilling(ctx, task, false); err != nil {
+				logger.LogError(ctx, common.LogText("failed to retry wallet task settlement %s: %v", task.TaskID, err))
+			}
+		}
+	}
+}
+
+func stageWalletTaskSettlement(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, fromStatus model.TaskStatus, result *relaycommon.TaskInfo) error {
+	if fromStatus == model.TaskStatusBillingPending || fromStatus == model.TaskStatusSuccess || fromStatus == model.TaskStatusFailure {
+		return fmt.Errorf("task %s already has a terminal billing decision", task.TaskID)
+	}
+	intent := &model.TaskWalletTerminal{Status: task.Status}
+	if task.Status == model.TaskStatusSuccess {
+		intent.Actual, intent.Reason, intent.Clamp = completedWalletTaskQuota(ctx, adaptor, task, result)
+	} else {
+		intent.Reason = common.NewMessage(task.FailReason)
+	}
+	task.PrivateData.WalletTerminal = intent
+	task.Status = model.TaskStatusBillingPending
+	won, err := task.UpdateWithStatus(fromStatus)
+	if err != nil {
+		task.Status, task.PrivateData.WalletTerminal = fromStatus, nil
+		return err
+	}
+	if !won {
+		task.Status, task.PrivateData.WalletTerminal = fromStatus, nil
+		return task.ReloadWalletTask(ctx)
+	}
+	won, err = FinishWalletTaskBilling(ctx, task, false)
+	if won {
+		perfmetrics.RecordTaskResult(task, result)
+	} else if err == nil {
+		return task.ReloadWalletTask(ctx)
+	}
+	return err
+}
+
+func completedWalletTaskQuota(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, result *relaycommon.TaskInfo) (int, *common.Message, *common.QuotaClamp) {
+	defaultQuota := task.Quota
+	if bc := task.PrivateData.BillingContext; bc != nil {
+		if bc.SubmitQuota != nil {
+			defaultQuota = *bc.SubmitQuota
+		}
+		if bc.TieredSnapshot != nil {
+			actual, facts, err := EvaluateTaskCompletionUsage(bc.TieredSnapshot, result.UsageFacts)
+			if err != nil {
+				logger.LogWarn(ctx, common.LogText("task %s expression settlement failed, keeping the pre-consumed quota: %v", task.TaskID, err))
+				return defaultQuota, common.NewMessage("Billed per request"), nil
+			}
+			bc.TieredSnapshot.UsageFacts = facts
+			bc.TieredSnapshot.EstimatedTier = actual.MatchedTier
+			return actual.ActualQuotaAfterGroup, common.NewMessage("Settled by the task usage expression"), actual.Clamp
+		}
+		if bc.PerCallBilling {
+			return defaultQuota, common.NewMessage("Billed per request"), nil
+		}
+	}
+	if actual := adaptor.AdjustBillingOnComplete(task, result); actual > 0 {
+		return actual, common.NewMessage("Adjusted by the channel adaptor"), nil
+	}
+	tokens := result.TotalTokens
+	if tokens == 0 {
+		tokens = result.CompletionTokens
+	}
+	if actual, reason, clamp, ok := taskQuotaByTokens(task, tokens); ok {
+		return actual, reason, clamp
+	}
+	return defaultQuota, common.NewMessage("Billed per request"), nil
 }
 
 // bulkFailedTasks are the tasks of upstream ids a bulk update failed.
@@ -896,6 +1022,10 @@ func recordPollFailureForTasks(ctx context.Context, adaptor TaskPollingAdaptor, 
 }
 
 func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, fromStatus model.TaskStatus, reason string) error {
+	if fromStatus == model.TaskStatusBillingPending {
+		_, err := FinishWalletTaskBilling(ctx, task, false)
+		return err
+	}
 	now := time.Now().Unix()
 	task.Status = model.TaskStatusFailure
 	task.Progress = taskcommon.ProgressComplete
@@ -903,6 +1033,9 @@ func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *mod
 		task.FinishTime = now
 	}
 	task.FailReason = reason
+	if task.PrivateData.WalletUsageKey != "" {
+		return stageWalletTaskSettlement(ctx, adaptor, task, fromStatus, relaycommon.FailTaskInfo(reason))
+	}
 	won, err := task.UpdateWithStatus(fromStatus)
 	if err != nil {
 		return err

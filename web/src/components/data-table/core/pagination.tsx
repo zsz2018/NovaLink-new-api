@@ -39,6 +39,7 @@ import { cn, getPageNumbers } from '@/lib/utils'
 type DataTablePaginationProps<TData> = {
   table: Table<TData>
   compact?: boolean
+  showPageSize?: boolean
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50, 100] as const
@@ -50,6 +51,7 @@ const PAGE_SIZE_SELECT_ITEMS = PAGE_SIZE_OPTIONS.map((pageSize) => ({
 export function DataTablePagination<TData>({
   table,
   compact = false,
+  showPageSize = false,
 }: DataTablePaginationProps<TData>) {
   const { t } = useTranslation()
   const pagination = table.getState().pagination
@@ -63,6 +65,32 @@ export function DataTablePagination<TData>({
     key: page === '...' ? `gap-after-${pageNumbers[index - 1]}` : String(page),
   }))
 
+  const pageSizeSelect = (
+    <Select
+      items={PAGE_SIZE_SELECT_ITEMS}
+      value={`${pageSize}`}
+      onValueChange={(value) => {
+        table.setPageSize(Number(value))
+      }}
+    >
+      <SelectTrigger
+        aria-label={t('Rows per page')}
+        className='text-foreground h-8 w-[64px] font-medium tabular-nums sm:w-[70px]'
+      >
+        <SelectValue placeholder={pageSize} />
+      </SelectTrigger>
+      <SelectContent side='top' alignItemWithTrigger={false}>
+        <SelectGroup>
+          {PAGE_SIZE_OPTIONS.map((pageSize) => (
+            <SelectItem key={pageSize} value={`${pageSize}`}>
+              {pageSize}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  )
+
   if (compact) {
     return (
       <nav
@@ -72,7 +100,8 @@ export function DataTablePagination<TData>({
         <span className='text-muted-foreground min-w-0 [overflow-wrap:anywhere]'>
           {t('Total:')} {totalRows.toLocaleString()}
         </span>
-        <div className='flex items-center gap-2'>
+        <div className='flex min-w-0 flex-wrap items-center gap-2'>
+          {showPageSize && pageSizeSelect}
           <Button
             variant='outline'
             size='icon'
@@ -120,26 +149,7 @@ export function DataTablePagination<TData>({
           <p className='text-muted-foreground/80 hidden text-sm font-medium whitespace-nowrap @2xl/pagination:block'>
             {t('Rows per page')}
           </p>
-          <Select
-            items={PAGE_SIZE_SELECT_ITEMS}
-            value={`${pageSize}`}
-            onValueChange={(value) => {
-              table.setPageSize(Number(value))
-            }}
-          >
-            <SelectTrigger className='text-foreground h-8 w-[64px] font-medium tabular-nums sm:w-[70px]'>
-              <SelectValue placeholder={pageSize} />
-            </SelectTrigger>
-            <SelectContent side='top' alignItemWithTrigger={false}>
-              <SelectGroup>
-                {PAGE_SIZE_OPTIONS.map((pageSize) => (
-                  <SelectItem key={pageSize} value={`${pageSize}`}>
-                    {pageSize}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {pageSizeSelect}
         </div>
 
         <div className='flex min-w-0 shrink-0 items-center gap-1 @lg/pagination:gap-1.5 @xl/pagination:gap-2'>

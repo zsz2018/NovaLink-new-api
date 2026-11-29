@@ -452,6 +452,7 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	profile, _ := createMiddlewareScopedToken(t, admin.Id, 0, "profile:read")
 	channel, _ := createMiddlewareScopedToken(t, admin.Id, time.Now().Unix()+3600, "channel:read")
 	expired, _ := createMiddlewareScopedToken(t, admin.Id, time.Now().Unix()-1, "profile:read")
+	userRead, _ := createMiddlewareScopedToken(t, admin.Id, 0, "user:read")
 
 	ok := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")}) }
 	router := gin.New()
@@ -460,10 +461,16 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.GET("/api/undeclared", UserAuth(), ok)
 	router.GET("/api/channel/", AdminAuth(), RequirePermission(authz.ChannelRead), ok)
 	router.GET("/api/pricing", TryUserAuth(), ok)
+	router.GET("/api/user/operations/health", AdminAuth(), ok)
+	router.GET("/api/user/operations/profile-events", AdminAuth(), ok)
+	router.GET("/api/user/operations/rewards/:id/events", AdminAuth(), ok)
+	router.POST("/api/user/operations/config/preview", AdminAuth(), ok)
+	router.GET("/api/user/operations/config/referral-mode-history", AdminAuth(), ok)
+	router.POST("/api/user/operations/rewards/:id/actions", AdminAuth(), ok)
 
 	for _, test := range []struct {
-		name, path, token, code, reason string
-		status                          int
+		name, method, path, token, code, reason string
+		status                                  int
 	}{
 		{name: "granted scope on a never expiring token", path: "/api/user/self", token: profile, status: http.StatusOK},
 		{name: "missing scope", path: "/api/user/self", token: channel, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
@@ -474,9 +481,23 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "expired token", path: "/api/user/self", token: expired, status: http.StatusUnauthorized, code: "ACCESS_TOKEN_EXPIRED", reason: "expired"},
 		{name: "legacy token before the deadline", path: "/api/user/self", token: legacy, status: http.StatusOK},
 		{name: "legacy token on a session route", path: "/api/user/access_tokens", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "health read scope", path: "/api/user/operations/health", token: userRead, status: http.StatusOK},
+		{name: "profile history read scope", path: "/api/user/operations/profile-events", token: userRead, status: http.StatusOK},
+		{name: "reward history read scope", path: "/api/user/operations/rewards/1/events", token: userRead, status: http.StatusOK},
+		{name: "preview read scope", method: http.MethodPost, path: "/api/user/operations/config/preview", token: userRead, status: http.StatusOK},
+		{name: "preview rejects unrelated scope", method: http.MethodPost, path: "/api/user/operations/config/preview", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "referral mode history requires session", path: "/api/user/operations/config/referral-mode-history", token: userRead, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "reward mutation requires session", method: http.MethodPost, path: "/api/user/operations/rewards/1/actions", token: userRead, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			response := middlewareBearerRequest(router, test.path, test.token)
+			method := test.method
+			if method == "" {
+				method = http.MethodGet
+			}
+			request := httptest.NewRequest(method, test.path, nil)
+			request.Header.Set("Authorization", "Bearer "+test.token)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
 			assert.Equal(t, test.status, response.Code, response.Body.String())
 			if test.code != "" {
 				assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)

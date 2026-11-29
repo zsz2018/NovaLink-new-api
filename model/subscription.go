@@ -578,7 +578,7 @@ func refreshSubscriptionUserGroupCache(userId int, operation string) {
 // Complete a subscription order (idempotent). Creates a UserSubscription snapshot from the plan.
 // expectedPaymentProvider guards against cross-gateway callback attacks (empty skips the check).
 // actualPaymentMethod updates the order's PaymentMethod to reflect the real payment type used (empty skips update).
-func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) error {
+func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string, payments ...*VerifiedPayment) error {
 	if tradeNo == "" {
 		return errors.New("tradeNo is empty")
 	}
@@ -598,6 +598,10 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		}
 		if expectedPaymentProvider != "" && order.PaymentProvider != expectedPaymentProvider {
 			return ErrPaymentMethodMismatch
+		}
+		completedAt := paymentCompletedAt(order.CompleteTime)
+		if err := recordPaymentReceiptWithTx(tx, order.TradeNo, "subscription", order.UserId, order.PaymentProvider, order.PaymentMethod, completedAt, payments); err != nil {
+			return err
 		}
 		if order.Status == common.TopUpStatusSuccess {
 			return nil
@@ -629,7 +633,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 			return err
 		}
 		order.Status = common.TopUpStatusSuccess
-		order.CompleteTime = common.GetTimestamp()
+		order.CompleteTime = completedAt
 		if providerPayload != "" {
 			order.ProviderPayload = providerPayload
 		}
@@ -638,6 +642,15 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		}
 		if err := tx.Save(&order).Error; err != nil {
 			return err
+		}
+		purchaseQuota, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromFloat(order.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+		if err != nil {
+			return err
+		}
+		if purchaseQuota > 0 {
+			if err := RecordUserPurchaseWithTx(tx, order.UserId, "subscription", order.Id, "", purchaseQuota, order.CompleteTime); err != nil {
+				return err
+			}
 		}
 		logUserId = order.UserId
 		logPlanTitle = plan.Title
@@ -777,6 +790,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	var logMoney float64
 	var chargedQuota int
 	var upgradeGroup string
+	var walletCacheKey string
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		plan, err := getSubscriptionPlanByIdTx(tx, planId)
 		if err != nil {
@@ -805,7 +819,15 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return common.NewMessage("Insufficient balance")
 		}
 		if requiredQuota > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
+			if WalletCommissionCutoverAt() > 0 {
+				if err := takeWalletQuotaWithTx(tx, user, 0, requiredQuota); err != nil {
+					return err
+				}
+				walletCacheKey = "wallet-subscription:" + common.GetUUID()
+				if err := writeWalletBalanceWithTx(tx, user, -requiredQuota, walletCacheKey, common.GetTimestamp()); err != nil {
+					return err
+				}
+			} else if err := tx.Model(&User{}).Where("id = ?", userId).
 				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
 				return err
 			}
@@ -846,7 +868,11 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		return err
 	}
 
-	if chargedQuota > 0 {
+	if walletCacheKey != "" {
+		if common.RedisEnabled {
+			syncCreditUserQuotaCache(userId, walletCacheKey, "subscription balance purchase")
+		}
+	} else if chargedQuota > 0 {
 		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
 			common.SysLog(common.LogText("failed to decrease user quota cache after subscription balance purchase: %s", err.Error()))
 		}

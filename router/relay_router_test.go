@@ -164,7 +164,9 @@ func setupRelayRouterTestDB(t *testing.T) {
 	require.NoError(t, os.Setenv("SQL_DSN", "local"))
 	require.NoError(t, model.InitDB())
 	model.LOG_DB = model.DB
-	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Ability{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Ability{}, &model.Option{}, &model.TopUp{}, &model.Redemption{}))
+	// Relay policy resolution reads credit facts even when no rewards are enabled.
+	require.NoError(t, model.DB.AutoMigrate(model.UserOperationModels()...))
 
 	t.Cleanup(func() {
 		if sqlDB, err := model.DB.DB(); err == nil {

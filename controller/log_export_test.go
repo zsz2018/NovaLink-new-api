@@ -146,6 +146,68 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
+
+			t.Run("exact user ID", func(t *testing.T) {
+				for _, log := range []model.Log{
+					{UserId: 1, Username: "alice-renamed", CreatedAt: now, Type: model.LogTypeConsume, ModelName: "gpt-a", Quota: 30, PromptTokens: 6, CompletionTokens: 2, RequestId: "a-renamed"},
+					{UserId: 2, Username: "alice", CreatedAt: now, Type: model.LogTypeConsume, ModelName: "gpt-a", Quota: 50, PromptTokens: 20, CompletionTokens: 4, RequestId: "b-same-name"},
+				} {
+					require.NoError(t, model.LOG_DB.Create(&log).Error)
+				}
+
+				target := query + "&user_id=1&type=2"
+				list := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, target)[0]
+				require.Equal(t, true, list["success"])
+				data := list["data"].(map[string]any)
+				assert.EqualValues(t, 2, data["total"])
+				items := data["items"].([]any)
+				require.Len(t, items, 2)
+				assert.Equal(t, "a-renamed", items[0].(map[string]any)["request_id"])
+				assert.Equal(t, "a-1", items[1].(map[string]any)["request_id"])
+
+				exported := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, target)
+				require.Len(t, exported, 3)
+				assert.Equal(t, []any{"a-renamed", "a-1"}, exportedRequestIds(exported))
+				assert.Equal(t, true, exported[2]["success"])
+				stat := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, target)[0]
+				require.Equal(t, true, stat["success"])
+				assert.Equal(t, map[string]any{"quota": float64(40), "rpm": float64(1), "tpm": float64(8)}, stat["data"])
+
+				// Existing filters intersect the target ID, and RPM/TPM keep their own time window.
+				intersection := target + "&username=alice"
+				exported = callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, intersection)
+				require.Len(t, exported, 2)
+				assert.Equal(t, []any{"a-1"}, exportedRequestIds(exported))
+				stat = callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, intersection)[0]
+				assert.Equal(t, map[string]any{"quota": float64(10), "rpm": float64(0), "tpm": float64(0)}, stat["data"])
+				historical := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d&user_id=1", now-7200, now-1800)
+				stat = callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, historical)[0]
+				assert.Equal(t, map[string]any{"quota": float64(10), "rpm": float64(1), "tpm": float64(8)}, stat["data"])
+
+				for _, role := range []int{common.RoleCommonUser, common.RoleAdminUser} {
+					self := query + "&user_id=2&username=alice"
+					list = callLogHandler(t, GetUserLogs, 1, role, self)[0]
+					require.Equal(t, true, list["success"])
+					assert.EqualValues(t, 3, list["data"].(map[string]any)["total"])
+					exported = callLogHandler(t, ExportUserLogs, 1, role, self)
+					require.Len(t, exported, 4)
+					assert.Equal(t, []any{"a-renamed", "a-2", "a-1"}, exportedRequestIds(exported))
+					stat = callLogHandler(t, GetLogsSelfStat, 1, role, self)[0]
+					assert.Equal(t, map[string]any{"quota": float64(40), "rpm": float64(1), "tpm": float64(8)}, stat["data"])
+				}
+
+				for _, invalid := range []string{"", "0", "-1", "1.5", "%2B1", "1e2", "2147483648", "1&user_id=2"} {
+					for _, handler := range []gin.HandlerFunc{GetAllLogs, GetLogsStat, ExportAllLogs} {
+						rejected := callLogHandler(t, handler, 3, common.RoleAdminUser, query+"&user_id="+invalid)
+						require.Len(t, rejected, 1, "user_id=%q", invalid)
+						assert.Equal(t, false, rejected[0]["success"], "user_id=%q", invalid)
+						assert.Equal(t, "Invalid user ID", rejected[0]["message_key"], "user_id=%q", invalid)
+					}
+				}
+				empty := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, query+"&user_id=2147483647")
+				require.Len(t, empty, 1)
+				assert.Equal(t, map[string]any{"success": true, "message": "", "data": map[string]any{"count": float64(0)}}, empty[0])
+			})
 		})
 	}
 }

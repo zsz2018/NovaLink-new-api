@@ -105,6 +105,7 @@ type LogCleanupResult struct {
 
 var (
 	systemTaskRunnerOnce sync.Once
+	systemTaskDrain      = NewWorkDrain()
 	// systemTaskWakeup signals the runner to check for runnable tasks
 	// immediately instead of waiting for the idle poll. Buffered so a signal
 	// raised while the runner is busy is not lost and is handled on the next loop.
@@ -122,12 +123,13 @@ func notifySystemTaskRunner() {
 
 func StartSystemTaskRunner() {
 	systemTaskRunnerOnce.Do(func() {
-		if !common.IsMasterNode {
+		if !common.IsMasterNode || !systemTaskDrain.Begin() {
 			return
 		}
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
 		gopool.Go(func() {
+			defer systemTaskDrain.Done()
 			logger.LogInfo(context.Background(), common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
 			ticker := time.NewTicker(systemTaskRunnerIdleInterval)
@@ -157,6 +159,8 @@ func StartSystemTaskRunner() {
 			runPass()
 			for {
 				select {
+				case <-systemTaskDrain.stopping:
+					return
 				case <-ticker.C:
 				case <-systemTaskWakeup:
 				}
@@ -164,6 +168,13 @@ func StartSystemTaskRunner() {
 			}
 		})
 	})
+}
+
+// StopSystemTaskRunner stops admission and waits for the scheduler and every
+// dispatched handler, including asynchronous billing settlement, to return.
+func StopSystemTaskRunner(ctx context.Context) error {
+	systemTaskDrain.Stop()
+	return systemTaskDrain.Wait(ctx)
 }
 
 func StartLogCleanupTask(targetTimestamp int64) (*model.SystemTask, error) {
@@ -239,17 +250,23 @@ func runSystemTaskClaimPass(runnerID string) {
 		if task == nil {
 			continue
 		}
+		if !systemTaskDrain.Begin() {
+			return
+		}
 		claimedTask, claimed, err := model.ClaimSystemTask(task.ID, handler.Type(), runnerID, systemTaskLockUntil())
 		if err != nil {
+			systemTaskDrain.Done()
 			logger.LogWarn(context.Background(), common.LogText("system task claim failed: %v", err))
 			continue
 		}
 		if !claimed {
+			systemTaskDrain.Done()
 			continue
 		}
 		dispatchHandler := handler
 		dispatchTask := claimedTask
 		gopool.Go(func() {
+			defer systemTaskDrain.Done()
 			runWithLeaseHeartbeat(dispatchTask, runnerID, func(ctx context.Context) {
 				dispatchHandler.Run(ctx, dispatchTask, runnerID)
 			})

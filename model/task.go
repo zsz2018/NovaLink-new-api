@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"gorm.io/gorm"
 )
 
 type TaskStatus string
@@ -22,7 +25,7 @@ func (t TaskStatus) ToVideoStatus() string {
 	switch t {
 	case TaskStatusNotStart, TaskStatusQueued, TaskStatusSubmitted:
 		status = dto.VideoStatusQueued
-	case TaskStatusInProgress:
+	case TaskStatusInProgress, TaskStatusBillingPending:
 		status = dto.VideoStatusInProgress
 	case TaskStatusSuccess:
 		status = dto.VideoStatusCompleted
@@ -35,13 +38,14 @@ func (t TaskStatus) ToVideoStatus() string {
 }
 
 const (
-	TaskStatusNotStart   TaskStatus = "NOT_START"
-	TaskStatusSubmitted             = "SUBMITTED"
-	TaskStatusQueued                = "QUEUED"
-	TaskStatusInProgress            = "IN_PROGRESS"
-	TaskStatusFailure               = "FAILURE"
-	TaskStatusSuccess               = "SUCCESS"
-	TaskStatusUnknown               = "UNKNOWN"
+	TaskStatusNotStart       TaskStatus = "NOT_START"
+	TaskStatusSubmitted                 = "SUBMITTED"
+	TaskStatusQueued                    = "QUEUED"
+	TaskStatusInProgress                = "IN_PROGRESS"
+	TaskStatusFailure                   = "FAILURE"
+	TaskStatusSuccess                   = "SUCCESS"
+	TaskStatusUnknown                   = "UNKNOWN"
+	TaskStatusBillingPending            = "BILLING_PENDING"
 )
 
 // TaskRefundLegacyCutoff separates tasks created before timeout refunds were
@@ -121,6 +125,8 @@ type TaskPrivateData struct {
 	SubscriptionId int                 `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
 	TokenId        int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
 	NodeName       string              `json:"node_name,omitempty"`       // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
+	WalletUsageKey string              `json:"wallet_usage_key,omitempty"`
+	WalletTerminal *TaskWalletTerminal `json:"wallet_terminal,omitempty"`
 	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
 	// ResponsesBackground records that the openai_responses create request
 	// asked for background:true. Every task is durable and survives client
@@ -143,6 +149,16 @@ type TaskPrivateData struct {
 	// RequestPlugins is set when a request plugin instance may report the
 	// task: the task reports once, at its final state.
 	RequestPlugins *TaskRequestPlugins `json:"request_plugins,omitempty"`
+}
+
+// TaskWalletTerminal freezes the upstream outcome and actual charge before
+// any terminal wallet operation. The status remains pending until it commits.
+type TaskWalletTerminal struct {
+	Status TaskStatus         `json:"status"`
+	Actual int                `json:"actual"`
+	Inline bool               `json:"inline,omitempty"`
+	Reason *common.Message    `json:"reason,omitempty"`
+	Clamp  *common.QuotaClamp `json:"clamp,omitempty"`
 }
 
 // TaskRequestPlugins is what the report of a task needs from its
@@ -195,7 +211,8 @@ type TaskBillingContext struct {
 	ModelRatio      float64                      `json:"model_ratio,omitempty"`       // 模型倍率
 	OtherRatios     map[string]float64           `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
 	OriginModelName string                       `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
-	PerCallBilling  bool                         `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
+	SubmitQuota     *int                         `json:"submit_quota,omitempty"`
+	PerCallBilling  bool                         `json:"per_call_billing,omitempty"` // 按次计费：跳过轮询阶段的差额结算
 	TieredSnapshot  *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
 }
 
@@ -217,6 +234,9 @@ func (t *Task) GetUpstreamTaskID() string {
 // GetResultURL 获取任务结果 URL（视频地址等）
 // 新数据存在 PrivateData.ResultURL 中；旧数据回退到 FailReason（历史兼容）
 func (t *Task) GetResultURL() string {
+	if t.Status == TaskStatusBillingPending {
+		return ""
+	}
 	if t.PrivateData.ResultURL != "" {
 		return t.PrivateData.ResultURL
 	}
@@ -241,6 +261,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
+		p.WalletUsageKey == "" && p.WalletTerminal == nil && p.CredentialAccount == "" &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
 		!p.ResultDiscarded && p.RequestPlugins == nil {
 		return nil, nil
@@ -398,7 +419,7 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
+	err := DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess, TaskStatusBillingPending}).
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
 		Limit(limit).
@@ -413,11 +434,33 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = DB.Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err = DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess, TaskStatusBillingPending}).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
 	return tasks
+}
+
+// ReloadWalletTask refreshes the in-process observer after losing a billing CAS.
+func (t *Task) ReloadWalletTask(ctx context.Context) error {
+	var stored Task
+	if err := DB.WithContext(ctx).First(&stored, t.ID).Error; err != nil {
+		return err
+	}
+	*t = stored
+	return nil
+}
+
+func GetTasksPendingWalletSettlement(ctx context.Context, afterID int64, limit int) ([]*Task, error) {
+	var tasks []*Task
+	err := DB.WithContext(ctx).Where("status = ? AND id > ?", TaskStatusBillingPending, afterID).Order("id").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+func HasPendingWalletTaskSettlements() bool {
+	var id int64
+	err := DB.Model(&Task{}).Where("status = ?", TaskStatusBillingPending).Limit(1).Pluck("id", &id).Error
+	return err == nil && id != 0
 }
 
 // HasUnfinishedSyncTasks reports whether at least one async (Suno/video) task is
@@ -591,6 +634,67 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+// FinishWalletSettlement applies the token difference and publishes the winning
+// terminal result in one SQL transaction. Wallet settlement is replayable and
+// must have succeeded before this method is called.
+func (t *Task) FinishWalletSettlement(ctx context.Context) (bool, error) {
+	intent := t.PrivateData.WalletTerminal
+	if intent == nil || t.Status != TaskStatusBillingPending ||
+		(intent.Status != TaskStatusSuccess && intent.Status != TaskStatusFailure) {
+		return false, fmt.Errorf("invalid wallet settlement intent for task %s", t.TaskID)
+	}
+	delta := intent.Actual - t.Quota
+	privateData := t.PrivateData
+	privateData.WalletTerminal = nil
+	var won bool
+	var token Token
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusBillingPending).Updates(map[string]any{
+			"status": intent.Status, "quota": intent.Actual, "private_data": privateData,
+		})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		won = true
+		var err error
+		token, err = applyTaskTokenDeltaWithTx(tx, t.UserId, t.PrivateData.TokenId, delta)
+		return err
+	})
+	if err != nil || !won {
+		return false, err
+	}
+	t.Status, t.Quota, t.PrivateData = intent.Status, intent.Actual, privateData
+	syncTaskTokenDelta(token, delta)
+	return true, nil
+}
+
+func applyTaskTokenDeltaWithTx(tx *gorm.DB, userID, tokenID, delta int) (Token, error) {
+	var token Token
+	if tokenID <= 0 || delta == 0 {
+		return token, nil
+	}
+	if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).Take(&token).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// A deleted token can no longer be charged or refunded.
+			return token, nil
+		}
+		return token, err
+	}
+	return token, tx.Model(&token).Updates(map[string]any{
+		"remain_quota":  gorm.Expr("remain_quota - ?", delta),
+		"used_quota":    gorm.Expr("used_quota + ?", delta),
+		"accessed_time": common.GetTimestamp(),
+	}).Error
+}
+
+func syncTaskTokenDelta(token Token, delta int) {
+	if token.Id > 0 && common.RedisEnabled {
+		if _, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, int64(-delta)); err != nil {
+			common.SysError(common.LogText("failed to synchronize settled task token quota: %s", err.Error()))
+		}
+	}
 }
 
 // TaskBulkUpdateByID performs an unconditional bulk UPDATE by primary key IDs.

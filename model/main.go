@@ -380,7 +380,15 @@ func migrateDB() error {
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},
+		&UserBulkBatch{},
+		&UserBulkItem{},
+		&PaymentReceipt{},
+		&UserOperationsUsageRun{},
+		&UserOperationsUsageCoverage{},
 	)
+	if err == nil {
+		err = DB.AutoMigrate(UserOperationModels()...)
+	}
 	if err != nil {
 		return err
 	}

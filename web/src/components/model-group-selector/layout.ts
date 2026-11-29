@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 export const modelGroupSelectorLayoutClasses = {
+  mobileBody: 'min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-5',
+  mobileModelList: 'max-h-none overflow-visible',
   desktopPanel: 'max-h-[min(50vh,28rem)] overflow-hidden',
   desktopContent:
     'grid h-[min(50vh,28rem)] max-h-[min(50vh,28rem)] min-h-0 gap-3 p-2 md:grid-cols-[9.5rem_minmax(0,1fr)]',

@@ -47,6 +47,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 			logContent = append(logContent, common.NewMessage("Billing parameters: {{params}}", map[string]any{"params": strings.Join(contents, ", ")}))
 		}
 	}
+	quota := info.PriceData.Quota
+	if task != nil && task.PrivateData.WalletUsageKey != "" {
+		quota = task.Quota
+	}
 	other := model.NewLogOther()
 	other.SetPublic("is_task", true)
 	other.SetPublic("request_path", c.Request.URL.Path)
@@ -86,14 +90,14 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		ChannelId: info.ChannelId,
 		ModelName: info.OriginModelName,
 		TokenName: tokenName,
-		Quota:     info.PriceData.Quota,
+		Quota:     quota,
 		Content:   logContent,
 		TokenId:   info.TokenId,
 		Group:     info.UsingGroup,
 		Other:     other,
 	})
-	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, info.PriceData.Quota)
-	model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
+	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, quota)
+	model.UpdateChannelUsedQuota(info.ChannelId, quota)
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +122,9 @@ func taskIsSubscription(task *model.Task) bool {
 
 // taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
 func taskAdjustFunding(task *model.Task, delta int) error {
+	if task.PrivateData.WalletUsageKey != "" || task.PrivateData.WalletTerminal != nil || task.Status == model.TaskStatusBillingPending {
+		return fmt.Errorf("durable wallet task requires a terminal settlement intent")
+	}
 	if taskIsSubscription(task) {
 		return model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
 	}
@@ -346,7 +353,15 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		logger.LogError(ctx, common.LogText("failed to write back the settled task quota, task %s: %s", task.TaskID, err.Error()))
 	}
 
-	// 提交阶段已经累计过一次请求；结算阶段只调整最终用量。
+	logTaskBillingDifference(task, preConsumedQuota, reason, clamps...)
+}
+
+func logTaskBillingDifference(task *model.Task, preConsumedQuota int, reason *common.Message, clamps ...*common.QuotaClamp) {
+	quotaDelta := task.Quota - preConsumedQuota
+	if quotaDelta == 0 {
+		return
+	}
+	// Submission already counted the request; only change its billed usage.
 	model.UpdateUserUsedQuota(task.UserId, quotaDelta)
 	model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
 
@@ -362,7 +377,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	other := taskBillingOther(task)
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("pre_consumed_quota", preConsumedQuota)
-	other.SetPublic("actual_quota", actualQuota)
+	other.SetPublic("actual_quota", task.Quota)
 	for _, clamp := range clamps {
 		attachQuotaSaturationToOther(other, clamp)
 	}
@@ -384,8 +399,16 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) bool {
+	actual, reason, clamp, ok := taskQuotaByTokens(task, totalTokens)
+	if ok {
+		RecalculateTaskQuota(ctx, task, actual, reason, clamp)
+	}
+	return ok
+}
+
+func taskQuotaByTokens(task *model.Task, totalTokens int) (int, *common.Message, *common.QuotaClamp, bool) {
 	if totalTokens <= 0 {
-		return false
+		return 0, nil, nil, false
 	}
 
 	modelName := taskModelName(task)
@@ -394,7 +417,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
 	// 只有配置了倍率(非固定价格)时才按 token 重新计费
 	if !hasRatioSetting || modelRatio <= 0 {
-		return false
+		return 0, nil, nil, false
 	}
 
 	// 获取用户和组的倍率信息
@@ -406,7 +429,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		}
 	}
 	if group == "" {
-		return false
+		return 0, nil, nil, false
 	}
 
 	groupRatio := ratio_setting.GetGroupRatio(group)
@@ -434,8 +457,76 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		"group_ratio":      fmt.Sprintf("%.2f", finalGroupRatio),
 		"other_multiplier": fmt.Sprintf("%.4f", otherMultiplier),
 	})
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
-	return true
+	return actualQuota, reason, clamp, true
+}
+
+// FinishWalletTaskBilling replays the frozen terminal decision. A poller may
+// repeat the wallet operation after a SQL failure, without double charging.
+// For an inline response, the winning caller writes its original consume log.
+func FinishWalletTaskBilling(ctx context.Context, task *model.Task, inlineResponse bool) (bool, error) {
+	intent := task.PrivateData.WalletTerminal
+	if intent == nil || task.PrivateData.WalletUsageKey == "" || task.Status != model.TaskStatusBillingPending {
+		return false, fmt.Errorf("missing wallet settlement intent for task %s", task.TaskID)
+	}
+	var err error
+	switch intent.Status {
+	case model.TaskStatusSuccess:
+		err = model.SettleWalletUsage(task.UserId, task.PrivateData.WalletUsageKey, intent.Actual)
+	case model.TaskStatusFailure:
+		if intent.Actual != 0 {
+			return false, fmt.Errorf("failed task %s has a non-zero wallet settlement target", task.TaskID)
+		}
+		err = model.CancelWalletUsage(task.UserId, task.PrivateData.WalletUsageKey)
+	default:
+		return false, fmt.Errorf("invalid wallet settlement outcome for task %s", task.TaskID)
+	}
+	if err != nil {
+		return false, err
+	}
+	held := task.Quota
+	won, err := task.FinishWalletSettlement(ctx)
+	if err != nil || !won {
+		return won, err
+	}
+	if !inlineResponse {
+		other := taskBillingOther(task)
+		if intent.Inline {
+			other.SetPublic("task_sync", true)
+		}
+		if execution := task.PrivateData.Execution; execution != nil {
+			other.SetPublic("request_path", execution.RequestPath)
+		}
+		attachQuotaSaturationToOther(other, intent.Clamp)
+		params := model.RecordTaskBillingLogParams{
+			UserId: task.UserId, ChannelId: task.ChannelId, ModelName: taskModelName(task),
+			TokenId: task.PrivateData.TokenId, Group: task.Group, Other: other, NodeName: task.PrivateData.NodeName,
+		}
+		if intent.Reason != nil {
+			params.Content = []*common.Message{intent.Reason}
+		}
+		if task.Status == model.TaskStatusSuccess {
+			params.LogType, params.Quota = model.LogTypeConsume, task.Quota
+			model.RecordTaskBillingLog(params)
+			model.UpdateUserUsedQuotaAndRequestCount(task.UserId, task.Quota)
+			model.UpdateChannelUsedQuota(task.ChannelId, task.Quota)
+		} else if held > 0 {
+			params.LogType, params.Quota = model.LogTypeRefund, held
+			model.RecordTaskBillingLog(params)
+		}
+	}
+	recordSettledTaskUsage(task)
+	if !inlineResponse {
+		reportFinalTask(task)
+	}
+	return true, nil
+}
+
+func recordSettledTaskUsage(task *model.Task) {
+	if task.Status == model.TaskStatusSuccess && task.Quota > 0 {
+		if err := model.RecordUserOperationsUsage(task.UserId, fmt.Sprintf("task:%d", task.ID), task.Quota, common.GetTimestamp()); err != nil {
+			common.SysError(common.LogText("failed to record settled task credit usage for user %d: %s", task.UserId, err.Error()))
+		}
+	}
 }
 
 // EvaluateTaskCompletionUsage evaluates actual facts against the frozen task

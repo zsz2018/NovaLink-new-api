@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -22,7 +23,38 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
+	service.RegisterSystemTaskHandler(syncWalletSettlementHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+}
+
+// syncWalletSettlementHandler retries only synchronous intents that have
+// already committed, independently of vendor task polling.
+type syncWalletSettlementHandler struct{}
+
+func (syncWalletSettlementHandler) Type() string { return model.SystemTaskTypeSyncWalletSettlement }
+
+func (syncWalletSettlementHandler) Enabled() bool {
+	if model.WalletCommissionCutoverAt() == 0 {
+		return false
+	}
+	pending, err := model.HasPendingSyncWalletSettlements()
+	if err != nil {
+		common.SysError(common.LogText("failed to query pending synchronous wallet settlements: %v", err))
+	}
+	return pending
+}
+
+func (syncWalletSettlementHandler) Interval() time.Duration { return 15 * time.Second }
+
+func (syncWalletSettlementHandler) NewPayload() any { return nil }
+
+func (syncWalletSettlementHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	finalized, failed, err := model.RetrySyncWalletSettlements(ctx)
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int{"finalized_count": finalized, "failed_count": failed}, err)
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks
@@ -169,7 +201,10 @@ type midjourneyPollHandler struct{}
 func (midjourneyPollHandler) Type() string { return model.SystemTaskTypeMidjourneyPoll }
 
 func (midjourneyPollHandler) Enabled() bool {
-	return constant.UpdateTask && model.HasUnfinishedMidjourneyTasks()
+	if constant.UpdateTask {
+		return model.HasUnfinishedMidjourneyTasks()
+	}
+	return model.HasPendingMidjourneyWalletSettlements()
 }
 
 func (midjourneyPollHandler) Interval() time.Duration { return 15 * time.Second }
@@ -177,6 +212,20 @@ func (midjourneyPollHandler) Interval() time.Duration { return 15 * time.Second 
 func (midjourneyPollHandler) NewPayload() any { return nil }
 
 func (midjourneyPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	if !constant.UpdateTask {
+		pending, err := model.GetPendingMidjourneyWalletSettlements(ctx)
+		if err != nil {
+			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+			return
+		}
+		for _, mj := range pending {
+			if _, err := service.FinishMidjourneyWalletBilling(ctx, mj, false); err != nil {
+				logger.LogError(ctx, common.LogText("failed to retry Midjourney wallet settlement: %v", err))
+			}
+		}
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, nil, nil)
+		return
+	}
 	summary := runMidjourneyTaskUpdateOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
@@ -189,7 +238,10 @@ type asyncTaskPollHandler struct{}
 func (asyncTaskPollHandler) Type() string { return model.SystemTaskTypeAsyncTaskPoll }
 
 func (asyncTaskPollHandler) Enabled() bool {
-	return constant.UpdateTask && model.HasUnfinishedSyncTasks()
+	if constant.UpdateTask {
+		return model.HasUnfinishedSyncTasks()
+	}
+	return model.HasPendingWalletTaskSettlements()
 }
 
 func (asyncTaskPollHandler) Interval() time.Duration { return 15 * time.Second }
@@ -197,6 +249,11 @@ func (asyncTaskPollHandler) Interval() time.Duration { return 15 * time.Second }
 func (asyncTaskPollHandler) NewPayload() any { return nil }
 
 func (asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	if !constant.UpdateTask {
+		service.RetryWalletTaskSettlements(ctx)
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, nil, nil)
+		return
+	}
 	summary := service.RunTaskPollingOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }

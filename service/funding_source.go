@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -34,12 +37,33 @@ var ErrInsufficientWalletQuota = errors.New("wallet quota insufficient")
 
 type WalletFunding struct {
 	userId   int
-	consumed int // 实际预扣的用户额度
+	usageKey string
+	consumed int // Last acknowledged wallet hold.
+}
+
+func walletUsageEnabled(start time.Time) bool {
+	cutover := model.WalletCommissionCutoverAt()
+	return cutover > 0 && (start.IsZero() || start.Unix() >= cutover)
+}
+
+func newWalletUsageKey() string {
+	return "usage:" + common.GetUUID()
 }
 
 func (w *WalletFunding) Source() string { return BillingSourceWallet }
 
 func (w *WalletFunding) PreConsume(amount int) error {
+	if w.usageKey != "" {
+		reserved, err := model.ReserveWalletUsage(w.userId, w.usageKey, w.consumed+amount)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			return ErrInsufficientWalletQuota
+		}
+		w.consumed += amount
+		return nil
+	}
 	if amount <= 0 {
 		return nil
 	}
@@ -56,6 +80,9 @@ func (w *WalletFunding) PreConsume(amount int) error {
 }
 
 func (w *WalletFunding) Settle(delta int) error {
+	if w.usageKey != "" {
+		return w.settleActual(w.consumed + delta)
+	}
 	if delta == 0 {
 		return nil
 	}
@@ -65,7 +92,31 @@ func (w *WalletFunding) Settle(delta int) error {
 	return model.IncreaseUserQuota(w.userId, -delta, false)
 }
 
+func (w *WalletFunding) settleActual(actual int) error {
+	return refundWithRetry(func() error { return model.SettleWalletUsage(w.userId, w.usageKey, actual) })
+}
+
+func (w *WalletFunding) settleSyncActual(actual, tokenID, tokenDelta int) error {
+	if err := refundWithRetry(func() error {
+		return model.StageSyncWalletSettlement(w.userId, w.usageKey, actual, tokenID, tokenDelta)
+	}); err != nil {
+		return fmt.Errorf("could not confirm settlement intent for wallet operation %s: %w", w.usageKey, err)
+	}
+	return model.FinishSyncWalletSettlement(context.Background(), w.userId, w.usageKey, actual)
+}
+
+func (w *WalletFunding) adjustHold(target int) error {
+	if err := model.AdjustWalletUsageHold(w.userId, w.usageKey, target); err != nil {
+		return err
+	}
+	w.consumed = target
+	return nil
+}
+
 func (w *WalletFunding) Refund() error {
+	if w.usageKey != "" {
+		return refundWithRetry(func() error { return model.CancelWalletUsage(w.userId, w.usageKey) })
+	}
 	if w.consumed <= 0 {
 		return nil
 	}

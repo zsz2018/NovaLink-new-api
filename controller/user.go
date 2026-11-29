@@ -271,8 +271,15 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
-	affCode := user.AffCode // this code is the inviter's code, not the user's own code
-	inviterId, _ := model.GetUserIdByAffCode(affCode)
+	affCode := strings.TrimSpace(user.AffCode)
+	inviterId := 0
+	if affCode != "" {
+		inviterId, err = model.GetUserIdByAffCode(affCode)
+		if err != nil {
+			common.ApiErrorT(c, "Invitation code is unavailable")
+			return
+		}
+	}
 	cleanUser := model.User{
 		Username:    user.Username,
 		Password:    user.Password,
@@ -290,6 +297,12 @@ func Register(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+
+	if common.EmailVerificationEnabled {
+		if err := model.RecordUserVerifiedEmail(cleanUser.Id, cleanUser.Email); err != nil {
+			common.SysError(common.LogText("failed to record verified email for user %d: %s", cleanUser.Id, err.Error()))
+		}
 	}
 
 	// 获取插入后的用户ID
@@ -352,6 +365,20 @@ func GetAllUsers(c *gin.Context) {
 }
 
 func SearchUsers(c *gin.Context) {
+	var userID int
+	if values, present := c.GetQueryArray("user_id"); present {
+		if len(values) != 1 {
+			common.ApiErrorT(c, "Invalid user ID")
+			return
+		}
+		// The console represents user IDs as JavaScript safe integers.
+		id, err := strconv.ParseUint(values[0], 10, min(strconv.IntSize-1, 53))
+		if err != nil || id == 0 {
+			common.ApiErrorT(c, "Invalid user ID")
+			return
+		}
+		userID = int(id)
+	}
 	keyword := c.Query("keyword")
 	group := c.Query("group")
 	var role *int
@@ -368,7 +395,7 @@ func SearchUsers(c *gin.Context) {
 	}
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
-	users, total, err := model.SearchUsers(keyword, group, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
+	users, total, err := model.SearchUsers(keyword, group, userID, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
 		return

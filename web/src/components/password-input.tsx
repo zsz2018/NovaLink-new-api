@@ -48,6 +48,7 @@ export function PasswordInput({
         type={showPassword ? 'text' : 'password'}
         ref={ref}
         disabled={disabled}
+        className='pe-11 [&::-ms-reveal]:hidden'
         {...props}
       />
       <Button
@@ -55,7 +56,7 @@ export function PasswordInput({
         size='icon'
         variant='ghost'
         disabled={disabled}
-        className='text-muted-foreground absolute end-1 top-1/2 h-6 w-6 -translate-y-1/2 rounded-md'
+        className='text-muted-foreground absolute inset-y-0 end-0 h-full w-10 cursor-pointer focus-visible:ring-inset active:not-aria-[haspopup]:translate-y-0'
         onClick={() => setShowPassword((prev) => !prev)}
         aria-label={visibilityLabel}
       >

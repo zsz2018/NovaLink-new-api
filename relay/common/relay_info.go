@@ -81,6 +81,13 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+type UserCreditReservation struct {
+	InputMultiplier float64
+	TrustQuotaUSD   float64
+	LevelID         string
+	Version         int64
+}
+
 type RelayInfo struct {
 	TokenId           int
 	TokenKey          string
@@ -124,8 +131,10 @@ type RelayInfo struct {
 	UserSetting         dto.UserSetting
 	UserEmail           string
 	UserQuota           int
-	RelayFormat         types.RelayFormat
-	SendResponseCount   int
+	// CreditReservation freezes the user's public level policy for this request.
+	CreditReservation *UserCreditReservation
+	RelayFormat       types.RelayFormat
+	SendResponseCount int
 	// ClaudeToChatStreamState / ChatToGeminiStreamState hold per-attempt
 	// stream converters. InitChannelMeta nils them so a retry cannot resume a
 	// dirty converter (advanced tool index / finalized).
@@ -143,6 +152,10 @@ type RelayInfo struct {
 	// BillingSource indicates whether this request is billed from wallet quota or subscription.
 	// "" or "wallet" => wallet; "subscription" => subscription
 	BillingSource string
+	// WalletUsageKey is a host-issued operation identifier for the wallet hold.
+	WalletUsageKey string
+	// RealtimeUsageQuota accumulates response estimates for the socket's hold.
+	RealtimeUsageQuota int
 	// SubscriptionId is the user_subscriptions.id used when BillingSource == "subscription"
 	SubscriptionId int
 	// SubscriptionPreConsumed is the amount pre-consumed on subscription item (quota units or 1)

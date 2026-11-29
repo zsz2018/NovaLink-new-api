@@ -205,6 +205,10 @@ func TestPreConsumePolicyDatabaseMatrix(t *testing.T) {
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 			require.NoError(t, db.AutoMigrate(&model.Token{}))
+			creditConfig := model.DefaultUserCreditConfig()
+			creditConfig.Enabled = false // These cases exercise the existing global reservation policy.
+			_, err := model.SaveUserCreditConfig(creditConfig)
+			require.NoError(t, err)
 			for key, value := range map[string]string{
 				"quota_setting.trust_quota_usd":        "10.5",
 				"quota_setting.pre_consume_multiplier": "1.5",

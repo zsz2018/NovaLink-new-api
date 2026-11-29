@@ -32,6 +32,15 @@ describe('model group selector layout', () => {
     expect(groupScrollClasses.includes('content-start')).toBeTruthy()
   })
 
+  test('lets the mobile drawer body own scrolling even with a long model list', () => {
+    expect(modelGroupSelectorLayoutClasses.mobileBody.split(' ')).toEqual(
+      expect.arrayContaining(['min-h-0', 'flex-1', 'overflow-y-auto'])
+    )
+    expect(modelGroupSelectorLayoutClasses.mobileModelList.split(' ')).toEqual(
+      expect.arrayContaining(['max-h-none', 'overflow-visible'])
+    )
+  })
+
   test('centers the selected group inside its own scroll container', () => {
     const scrollCalls: ScrollToOptions[] = []
     const selectedOption = {

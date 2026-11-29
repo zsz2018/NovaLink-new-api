@@ -64,7 +64,8 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	require.NoError(t, model.InitDB())
 	database = model.DB
 	model.LOG_DB = database
-	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.User{}, &model.AuditLog{}))
+	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.User{}, &model.AuditLog{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}))
+	require.NoError(t, database.AutoMigrate(model.UserOperationModels()...))
 	for _, value := range restoreRatios {
 		require.NoError(t, value.restore("{}"))
 	}

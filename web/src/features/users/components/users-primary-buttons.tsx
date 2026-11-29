@@ -16,15 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Plus } from 'lucide-react'
+import { BarChart3, Plus } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
 import { useUsers } from './users-provider'
 
+const UserOperationsDrawer = lazy(() => import('@/features/user-operations'))
+
 export function UsersPrimaryButtons() {
   const { t } = useTranslation()
+  const [operationsOpen, setOperationsOpen] = useState(false)
   const { setOpen, setCurrentRow } = useUsers()
 
   const handleCreate = () => {
@@ -38,6 +42,22 @@ export function UsersPrimaryButtons() {
         <Plus className='h-4 w-4' />
         {t('Add User')}
       </Button>
+      <Button
+        size='sm'
+        variant='outline'
+        onClick={() => setOperationsOpen(true)}
+      >
+        <BarChart3 className='h-4 w-4' aria-hidden='true' />
+        {t('Operations overview')}
+      </Button>
+      {operationsOpen && (
+        <Suspense fallback={null}>
+          <UserOperationsDrawer
+            open={operationsOpen}
+            onOpenChange={setOperationsOpen}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

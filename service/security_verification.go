@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -39,14 +40,21 @@ const (
 	VerificationScopeAccountDelete       = "account.delete"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
-	VerificationScopeAdminUserCreate       = "admin.user.create"
-	VerificationScopeAdminUserUpdate       = "admin.user.update"
-	VerificationScopeAdminUserDelete       = "admin.user.delete"
-	VerificationScopeAdminUserManage       = "admin.user.manage"
-	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
-	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
-	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
-	verificationScopeAdminUserPrefix       = "admin.user."
+	VerificationScopeAdminUserCreate        = "admin.user.create"
+	VerificationScopeAdminUserUpdate        = "admin.user.update"
+	VerificationScopeAdminUserDelete        = "admin.user.delete"
+	VerificationScopeAdminUserManage        = "admin.user.manage"
+	VerificationScopeAdminUserBulk          = "admin.user.bulk"
+	VerificationScopeAdminUserCreditConfig  = "admin.user.credit_config"
+	VerificationScopeAdminUserCredit        = "admin.user.credit"
+	VerificationScopeAdminUserCollectionRun = "admin.user.collection_run"
+	VerificationScopeAdminUserReward        = "admin.user.reward"
+	VerificationScopeUserReferralChange     = "user.referral.change"
+	VerificationScopeAdminUserWithdrawal    = "admin.user.withdrawal"
+	VerificationScopeAdminUserPasskeyReset  = "admin.user.passkey.reset"
+	VerificationScopeAdminUserTwoFADisable  = "admin.user.2fa.disable"
+	VerificationScopeAdminUserBindingClear  = "admin.user.binding.clear"
+	verificationScopeAdminUserPrefix        = "admin.user."
 )
 
 // adminUserManageActions are the ManageUser actions that change a user's
@@ -85,6 +93,21 @@ type AccountUnbindingContext struct {
 
 type AdminUserContext struct {
 	UserID int `json:"user_id"`
+}
+
+type AdminUserCreditConfigContext struct {
+	Version    int64  `json:"version"`
+	PolicyHash string `json:"policy_hash"`
+}
+
+type AdminUserCreditContext struct {
+	UserID     int    `json:"user_id"`
+	ChangeHash string `json:"change_hash"`
+}
+
+type AdminUserCollectionRunContext struct {
+	RunID      string `json:"run_id"`
+	ChangeHash string `json:"change_hash"`
 }
 
 type AdminUserManageContext struct {
@@ -202,6 +225,78 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	case VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserPasskeyReset, VerificationScopeAdminUserTwoFADisable:
 		var context AdminUserContext
 		if len(fields) != 1 || common.Unmarshal(fields["user_id"], &context.UserID) != nil || context.UserID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeAdminUserCreditConfig:
+		var context AdminUserCreditConfigContext
+		if len(fields) != 2 || fields["version"] == nil || common.GetJsonType(fields["version"]) == "null" || fields["policy_hash"] == nil || common.Unmarshal(operation.Context, &context) != nil || context.Version < 0 || len(context.PolicyHash) != 64 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if _, err := hex.DecodeString(context.PolicyHash); err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.PolicyHash = strings.ToLower(context.PolicyHash)
+		normalized = context
+	case VerificationScopeAdminUserCredit:
+		var context AdminUserCreditContext
+		if len(fields) != 2 || fields["user_id"] == nil || fields["change_hash"] == nil || common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 || len(context.ChangeHash) != 64 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if _, err := hex.DecodeString(context.ChangeHash); err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.ChangeHash = strings.ToLower(context.ChangeHash)
+		normalized = context
+	case VerificationScopeAdminUserReward:
+		var context struct {
+			RewardID   int64  `json:"reward_id"`
+			ChangeHash string `json:"change_hash"`
+		}
+		if len(fields) != 2 || fields["reward_id"] == nil || fields["change_hash"] == nil || common.Unmarshal(operation.Context, &context) != nil || context.RewardID <= 0 || len(context.ChangeHash) != 64 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if _, err := hex.DecodeString(context.ChangeHash); err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.ChangeHash = strings.ToLower(context.ChangeHash)
+		normalized = context
+	case VerificationScopeUserReferralChange, VerificationScopeAdminUserWithdrawal:
+		var context struct {
+			ChangeHash string `json:"change_hash"`
+		}
+		if len(fields) != 1 || fields["change_hash"] == nil || common.Unmarshal(operation.Context, &context) != nil || len(context.ChangeHash) != 64 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if _, err := hex.DecodeString(context.ChangeHash); err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.ChangeHash = strings.ToLower(context.ChangeHash)
+		normalized = context
+	case VerificationScopeAdminUserCollectionRun:
+		var context AdminUserCollectionRunContext
+		if len(fields) != 2 || fields["run_id"] == nil || fields["change_hash"] == nil || common.Unmarshal(operation.Context, &context) != nil || len(context.RunID) == 0 || len(context.RunID) > 64 || strings.TrimSpace(context.RunID) != context.RunID || len(context.ChangeHash) != 64 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if _, err := hex.DecodeString(context.ChangeHash); err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.ChangeHash = strings.ToLower(context.ChangeHash)
+		normalized = context
+	case VerificationScopeAdminUserBulk:
+		var context model.UserBulkOperation
+		if common.Unmarshal(operation.Context, &context) != nil || fields["user_ids"] == nil || fields["action"] == nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		expectedFields := 2
+		if context.Action == "add_quota" {
+			expectedFields = 3
+		}
+		if len(fields) != expectedFields {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context, err := model.NormalizeUserBulkOperation(context)
+		if err != nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -328,11 +423,11 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
-		VerificationScopeMonitorDevicePair,
+		VerificationScopeMonitorDevicePair, VerificationScopeUserReferralChange, VerificationScopeAdminUserWithdrawal,
 		VerificationScopeAccountBind, VerificationScopeAccountUnbind,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
-		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
+		VerificationScopeAdminUserManage, VerificationScopeAdminUserBulk, VerificationScopeAdminUserCreditConfig, VerificationScopeAdminUserCredit, VerificationScopeAdminUserCollectionRun, VerificationScopeAdminUserReward, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
@@ -378,7 +473,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeMonitorDevicePair) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeMonitorDevicePair || scope == VerificationScopeAdminUserCreditConfig || scope == VerificationScopeAdminUserCredit || scope == VerificationScopeAdminUserCollectionRun || scope == VerificationScopeAdminUserReward || scope == VerificationScopeAdminUserWithdrawal) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -397,7 +492,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 			switch scope {
 			case VerificationScopeMonitorDevicePair, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
-				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
+				VerificationScopeAdminUserManage, VerificationScopeAdminUserBulk, VerificationScopeAdminUserCreditConfig, VerificationScopeAdminUserCredit, VerificationScopeAdminUserCollectionRun, VerificationScopeAdminUserReward, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}

@@ -20,13 +20,16 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { FieldError } from '@/components/ui/field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
+import { isValidLogUserId } from '../lib/filter'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -50,12 +53,23 @@ function StatBadge(props: {
 
 export function CommonLogsStats() {
   const { t } = useTranslation()
-  const { isAdminView: isAdmin } = useLogsViewScope()
+  const { isAdminView: isAdmin, viewAccess } = useLogsViewScope()
+  const viewerId = useAuthStore((state) => state.auth.user?.id)
   const searchParams = route.useSearch()
+  const targetUserId = isAdmin ? searchParams.userId : undefined
+  const invalidUserId =
+    targetUserId !== undefined && !isValidLogUserId(targetUserId)
   const { sensitiveVisible } = useUsageLogsContext()
 
   const { data: stats, isLoading } = useQuery({
-    queryKey: ['usage-logs-stats', isAdmin, searchParams],
+    queryKey: [
+      'usage-logs-stats',
+      viewAccess,
+      viewerId,
+      targetUserId,
+      searchParams,
+    ],
+    enabled: !invalidUserId,
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -73,8 +87,21 @@ export function CommonLogsStats() {
         ? result.data || DEFAULT_LOG_STATS
         : DEFAULT_LOG_STATS
     },
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData, previousQuery) => {
+      if (
+        previousQuery?.queryKey[1] === viewAccess &&
+        previousQuery.queryKey[2] === viewerId &&
+        previousQuery.queryKey[3] === targetUserId
+      ) {
+        return previousData
+      }
+      return undefined
+    },
   })
+
+  if (invalidUserId) {
+    return <FieldError>{t('Invalid user ID')}</FieldError>
+  }
 
   if (isLoading) {
     return (

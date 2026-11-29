@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -444,15 +445,12 @@ func TestPrepareTieredBillingForSelectedGroupPaidToFreeKeepsFreeModelFalse(t *te
 	assert.Equal(t, 50_000, relayInfo.FinalPreConsumedQuota)
 }
 
-func TestPrepareTieredBillingForSelectedGroupTopUpArrearsAllowsNegativeBalance(t *testing.T) {
+func TestPrepareTieredBillingForSelectedGroupRejectsUnaffordableRetry(t *testing.T) {
 	truncate(t)
 
 	const userID = 701
-	// Balance covers the initial 50k pre-consume (already deducted before this
-	// test's seed) but not the 50k top-up to the more expensive retry group.
-	// The top-up must NOT abort the request: the full delta is deducted, the
-	// uncovered 30k becomes arrears (negative balance), mirroring how
-	// settlement charges a positive delta unconditionally.
+	// The cheaper attempt reserved 50k. A more expensive retry needs another
+	// 50k before upstream submission, but this wallet has only 20k available.
 	seedUser(t, userID, 20_000)
 
 	relayInfo := &relaycommon.RelayInfo{
@@ -479,22 +477,42 @@ func TestPrepareTieredBillingForSelectedGroupTopUpArrearsAllowsNegativeBalance(t
 	}
 	relayInfo.Billing = session
 
-	require.Nil(t, PrepareTieredBillingForSelectedGroup(nil, relayInfo))
-
-	// Full reservation recorded; wallet charged the full delta into arrears.
-	assert.Equal(t, 100_000, session.GetPreConsumedQuota())
-	assert.Equal(t, 100_000, relayInfo.FinalPreConsumedQuota)
-	assert.Equal(t, 100_000, relayInfo.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+	require.NotNil(t, PrepareTieredBillingForSelectedGroup(nil, relayInfo))
+	assert.Equal(t, 50_000, session.GetPreConsumedQuota())
+	assert.Equal(t, 50_000, relayInfo.FinalPreConsumedQuota)
 	userQuota, err := model.GetUserQuota(userID, false)
 	require.NoError(t, err)
-	assert.Equal(t, -30_000, userQuota)
+	assert.Equal(t, 20_000, userQuota)
+}
 
-	// Settlement still reconciles against the full reservation: actual 80k
-	// refunds the 20k over-reserve, landing at seed - (actual - initial) = -10k.
-	require.NoError(t, session.Settle(80_000))
-	userQuota, err = model.GetUserQuota(userID, false)
+func TestUserCreditReservationUsesFrozenGlobalPolicyIndependentlyOfContributionLevel(t *testing.T) {
+	truncate(t)
+	const userID = 1702
+	seedUser(t, userID, 5_000_000)
+	global := operation_setting.GetQuotaSetting()
+	previous := *global
+	t.Cleanup(func() { *global = previous })
+	global.PreConsumeMultiplier, global.TrustQuotaUSD = 3, 2
+	info := &relaycommon.RelayInfo{UserId: userID, TokenUnlimited: true, UserQuota: 5_000_000}
+	policy, err := ResolveUserCreditReservation(info)
 	require.NoError(t, err)
-	assert.Equal(t, -10_000, userQuota)
+	assert.Equal(t, 3.0, policy.InputMultiplier)
+	assert.Equal(t, 2.0, policy.TrustQuotaUSD)
+	assert.Empty(t, policy.LevelID)
+	global.PreConsumeMultiplier, global.TrustQuotaUSD = 2, 0
+	frozen, err := ResolveUserCreditReservation(info)
+	require.NoError(t, err)
+	assert.Same(t, policy, frozen)
+	assert.Equal(t, 3.0, frozen.InputMultiplier)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	session := &BillingSession{relayInfo: info, funding: &WalletFunding{userId: userID}}
+	assert.True(t, session.shouldTrust(ctx), "existing requests retain their global trust snapshot")
+	info.CreditReservation = nil
+	updated, err := ResolveUserCreditReservation(info)
+	require.NoError(t, err)
+	assert.Equal(t, 2.0, updated.InputMultiplier)
+	assert.Zero(t, updated.TrustQuotaUSD)
+	assert.False(t, session.shouldTrust(ctx))
 }
 
 func TestBillingSessionReserveWalletTopUpDecrementsBalance(t *testing.T) {

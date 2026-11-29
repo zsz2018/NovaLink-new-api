@@ -44,6 +44,7 @@ import {
 } from '../constants'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
+import { isValidLogUserId } from '../lib/filter'
 import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
@@ -98,6 +99,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const isCommon = logCategory === 'common'
+  const targetUserId = isCommon && isAdmin ? searchParams.userId : undefined
+  const viewerId = isCommon ? userId : undefined
   const { data: showBillingSource = false } = useQuery({
     queryKey: ['usage-log-billing-source', isAdmin, userId],
     enabled: logCategory === 'common' && userId != null,
@@ -165,12 +169,15 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       'logs',
       logCategory,
       viewAccess,
+      viewerId,
+      targetUserId,
       pagination.pageIndex + 1,
       pagination.pageSize,
       columnFilters,
       searchParams,
       t,
     ],
+    enabled: targetUserId === undefined || isValidLogUserId(targetUserId),
     queryFn: async () => {
       const result = await fetchLogsByCategory({
         logCategory,
@@ -190,7 +197,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     placeholderData: (previousData, previousQuery) => {
       if (
         previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
+        previousQuery.queryKey[2] === viewAccess &&
+        previousQuery.queryKey[3] === viewerId &&
+        previousQuery.queryKey[4] === targetUserId
       ) {
         return previousData
       }
@@ -224,8 +233,6 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     totalCount: data?.total || 0,
     ensurePageInRange,
   })
-
-  const isCommon = logCategory === 'common'
 
   return (
     <DataTablePage

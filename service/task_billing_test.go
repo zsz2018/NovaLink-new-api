@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -64,6 +65,9 @@ func TestMain(m *testing.M) {
 		panic("failed to migrate: " + err.Error())
 	}
 
+	if err := db.AutoMigrate(append(model.UserOperationModels(), &model.Redemption{}, &model.SubscriptionOrder{})...); err != nil {
+		panic("failed to migrate user operations: " + err.Error())
+	}
 	os.Exit(m.Run())
 }
 
@@ -881,6 +885,7 @@ func TestRefundMidjourneyQuotaUsesLegacyChannelFallbackWithoutTokenAdjustment(t 
 
 func TestRefundTaskQuota_Wallet(t *testing.T) {
 	truncate(t)
+	enableWalletBillingIntegration(t)
 	ctx := context.Background()
 
 	const userID, tokenID, channelID = 1, 1, 1
@@ -893,6 +898,7 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	seedChargedAccounting(t, userID, channelID, tokenID, preConsumed, 1)
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	task.SubmitTime = model.WalletCommissionCutoverAt()
 	require.NoError(t, model.DB.Create(task).Error)
 
 	assert.True(t, RefundTaskQuota(ctx, task, "task failed: upstream error"))
@@ -1809,4 +1815,195 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 			assert.Equal(t, testCase.wantQuota, task.Quota)
 		})
 	}
+}
+
+func enableWalletBillingIntegration(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.Create(&model.WalletCommissionEpoch{ID: 1, StartedAt: time.Now().Unix() - 1}).Error)
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Delete(&model.WalletCommissionEpoch{}, 1).Error)
+		require.NoError(t, model.InitWalletCommissionEpoch())
+	})
+	require.NoError(t, model.InitWalletCommissionEpoch())
+}
+
+func TestDurableWalletBillingEqualAndRepeatedReservation(t *testing.T) {
+	truncate(t)
+	enableWalletBillingIntegration(t)
+	seedUser(t, 901, 1000)
+	seedToken(t, 902, 901, "wallet-session-test", 1000)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{UserId: 901, TokenId: 902, TokenKey: "wallet-session-test", ForcePreConsume: true, StartTime: time.Now()}
+	require.Nil(t, PreConsumeBilling(ctx, 100, info))
+	require.NotEmpty(t, info.WalletUsageKey)
+	require.NoError(t, info.Billing.ReserveBeforeSubmit(175))
+	require.NoError(t, info.Billing.ReserveBeforeSubmit(175))
+	require.NoError(t, info.Billing.Reserve(230))
+	require.NoError(t, info.Billing.Reserve(230))
+	require.NoError(t, SettleBilling(ctx, info, 230))
+	require.NoError(t, SettleBilling(ctx, info, 230))
+	assert.ErrorIs(t, model.CancelWalletUsage(901, info.WalletUsageKey), model.ErrWalletUsageConflict)
+	wallet, err := model.GetUserQuota(901, true)
+	require.NoError(t, err)
+	assert.Equal(t, 770, wallet)
+	token, err := model.GetTokenById(902)
+	require.NoError(t, err)
+	assert.Equal(t, 770, token.RemainQuota)
+}
+
+func TestDurableWalletTaskRetriesTerminalSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status model.TaskStatus
+		actual int
+		inline bool
+	}{
+		{name: "inline exact charge", status: model.TaskStatusSuccess, actual: 150, inline: true},
+		{name: "polled success", status: model.TaskStatusSuccess, actual: 250},
+		{name: "polled failure", status: model.TaskStatusFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			enableWalletBillingIntegration(t)
+			const userID, tokenID, held, initial = 941, 942, 150, 1000
+			seedUser(t, userID, initial)
+			seedToken(t, tokenID, userID, "durable-task-token", initial-held)
+			key := newWalletUsageKey()
+			ok, err := model.ReserveWalletUsage(userID, key, held)
+			require.NoError(t, err)
+			require.True(t, ok)
+			task := &model.Task{TaskID: model.GenerateTaskID(), UserId: userID, Quota: held, Status: model.TaskStatusBillingPending,
+				PrivateData: model.TaskPrivateData{TokenId: tokenID, BillingSource: BillingSourceWallet, WalletUsageKey: key,
+					WalletTerminal: &model.TaskWalletTerminal{Status: tc.status, Actual: tc.actual, Inline: tc.inline, Reason: common.NewMessage("Billed per request")}}}
+			require.NoError(t, task.Insert())
+			// Wallet operations outlive the request. Cancel SQL publication so the
+			// worker has to replay the already committed wallet operation.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			won, err := FinishWalletTaskBilling(ctx, task, tc.inline)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.False(t, won)
+			stored, _, err := model.GetByTaskId(userID, task.TaskID)
+			require.NoError(t, err)
+			require.Equal(t, model.TaskStatus(model.TaskStatusBillingPending), stored.Status)
+			assert.Equal(t, held, stored.Quota)
+			assert.True(t, model.HasUnfinishedSyncTasks())
+			var logs int64
+			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id = ?", userID).Count(&logs).Error)
+			assert.Zero(t, logs)
+			RetryWalletTaskSettlements(t.Context())
+			RetryWalletTaskSettlements(t.Context())
+			stored, _, err = model.GetByTaskId(userID, task.TaskID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.status, stored.Status)
+			assert.Equal(t, tc.actual, stored.Quota)
+			assert.Nil(t, stored.PrivateData.WalletTerminal)
+			assert.False(t, model.HasUnfinishedSyncTasks())
+			wallet, err := model.GetUserQuota(userID, true)
+			require.NoError(t, err)
+			assert.Equal(t, initial-tc.actual, wallet)
+			token, err := model.GetTokenById(tokenID)
+			require.NoError(t, err)
+			assert.Equal(t, initial-tc.actual, token.RemainQuota)
+			logType := model.LogTypeConsume
+			if tc.status == model.TaskStatusFailure {
+				logType = model.LogTypeRefund
+			}
+			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id = ? AND type = ?", userID, logType).Count(&logs).Error)
+			assert.EqualValues(t, 1, logs)
+		})
+	}
+}
+
+func TestDurableWalletDirectSettlementOnlyChargesOnce(t *testing.T) {
+	truncate(t)
+	enableWalletBillingIntegration(t)
+	seedUser(t, 951, 1000)
+	seedToken(t, 952, 951, "durable-direct-token", 1000)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{UserId: 951, TokenId: 952, TokenKey: "durable-direct-token", StartTime: time.Now()}
+	require.NoError(t, SettleBilling(ctx, info, 120))
+	require.NoError(t, SettleBilling(ctx, info, 120))
+	require.ErrorIs(t, SettleBilling(ctx, info, 121), model.ErrWalletUsageConflict)
+	wallet, err := model.GetUserQuota(951, false)
+	require.NoError(t, err)
+	assert.Equal(t, 880, wallet)
+	token, err := model.GetTokenById(952)
+	require.NoError(t, err)
+	assert.Equal(t, 880, token.RemainQuota)
+}
+
+func TestDurableWalletRealtimeSettlesAggregateOnce(t *testing.T) {
+	truncate(t)
+	enableWalletBillingIntegration(t)
+	seedUser(t, 961, 10000)
+	seedToken(t, 962, 961, "durable-realtime-token", 10000)
+	seedChannel(t, 963)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	const modelName = "gpt-4o-realtime-preview"
+	modelRatio, _, _ := ratio_setting.GetModelRatio(modelName)
+	info := &relaycommon.RelayInfo{
+		UserId: 961, TokenId: 962, TokenKey: "durable-realtime-token", StartTime: time.Now(),
+		OriginModelName: modelName, UsingGroup: "default", ForcePreConsume: true,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 963},
+		PriceData:   types.PriceData{ModelRatio: modelRatio, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+	}
+	require.Nil(t, PreConsumeBilling(ctx, 25, info))
+	response := &dto.RealtimeUsage{TotalTokens: 100, InputTokens: 100}
+	response.InputTokenDetails.TextTokens = 100
+	first, err := PreWssConsumeQuota(ctx, info, response)
+	require.NoError(t, err)
+	require.Positive(t, first)
+	second, err := PreWssConsumeQuota(ctx, info, response)
+	require.NoError(t, err)
+	require.Equal(t, first, second)
+	response.TotalTokens *= 2
+	response.InputTokens *= 2
+	response.InputTokenDetails.TextTokens *= 2
+	PostWssConsumeQuota(ctx, info, modelName, response, nil)
+	assert.ErrorIs(t, model.CancelWalletUsage(961, info.WalletUsageKey), model.ErrWalletUsageConflict)
+	wallet, err := model.GetUserQuota(961, false)
+	require.NoError(t, err)
+	assert.Equal(t, 10000-first-second, wallet)
+	token, err := model.GetTokenById(962)
+	require.NoError(t, err)
+	assert.Equal(t, wallet, token.RemainQuota)
+}
+
+func TestDurableWalletMidjourneyFailureReturnsHold(t *testing.T) {
+	truncate(t)
+	enableWalletBillingIntegration(t)
+	seedUser(t, 971, 1000)
+	seedToken(t, 972, 971, "durable-midjourney-token", 1000)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", nil)
+	info := &relaycommon.RelayInfo{UserId: 971, TokenId: 972, TokenKey: "durable-midjourney-token", StartTime: time.Now()}
+	require.Nil(t, ReserveMidjourneyWallet(ctx, info, 125))
+	task := &model.Midjourney{UserId: 971, MjId: "midjourney-wallet-test", Status: "IN_PROGRESS", Progress: "25%"}
+	prepared, err := PrepareMidjourneyTaskBilling(info, task, 125, true)
+	require.NoError(t, err)
+	require.True(t, prepared)
+	require.NoError(t, task.Insert())
+	paid, err := SettleMidjourneyTaskBilling(info, task, prepared)
+	require.NoError(t, err)
+	assert.False(t, paid)
+	heldBalance, err := model.GetUserQuota(971, false)
+	require.NoError(t, err)
+	assert.Equal(t, 875, heldBalance)
+	from := task.Status
+	task.Status, task.Progress, task.FailReason = model.TaskStatusFailure, "100%", "Composition failed"
+	require.NoError(t, StageMidjourneyWalletBilling(ctx, task, from))
+	stored := model.GetMjByuId(task.Id)
+	require.NotNil(t, stored)
+	assert.Equal(t, model.TaskStatusFailure, stored.Status)
+	assert.Zero(t, stored.Quota)
+	wallet, err := model.GetUserQuota(971, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1000, wallet)
+	token, err := model.GetTokenById(972)
+	require.NoError(t, err)
+	assert.Equal(t, wallet, token.RemainQuota)
 }

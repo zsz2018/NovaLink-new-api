@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -52,7 +52,7 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderUsers(initialEntry = '/users/') {
+async function renderUsers(initialEntry = '/users/', total = 1) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default', 'premium'] } }
@@ -74,7 +74,7 @@ async function renderUsers(initialEntry = '/users/') {
               group: 'premium',
             },
           ],
-          total: 1,
+          total,
         },
       },
     }
@@ -145,10 +145,128 @@ it('searches only the selected user group and lists all users again after the fi
   expect(router.state.location.search).not.toHaveProperty('group')
 })
 
+it('refreshes the current filtered page from the button after the user group filter', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers(
+    '/users/?group=%5B%22premium%22%5D&page=2&pageSize=10',
+    40
+  )
+  const url = '/api/user/search?keyword=&group=premium&p=2&page_size=10'
+  expect(get).toHaveBeenLastCalledWith(url)
+
+  const refresh = screen.getByRole('button', { name: 'Refresh' })
+  const groupFilter = getGroupFilterTrigger()
+  let finish = () => {}
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const originalGet = get.getMockImplementation()
+  if (!originalGet) throw new Error('Expected a user directory request mock')
+  get.mockClear()
+  get.mockImplementationOnce(async (request, config) => {
+    await pending
+    return originalGet(request, config)
+  })
+
+  groupFilter.focus()
+  await user.tab()
+  expect(refresh).toHaveFocus()
+  await user.keyboard('{Enter}')
+
+  try {
+    expect(refresh).toBeDisabled()
+    expect(refresh).toHaveAttribute('aria-busy', 'true')
+    expect(get).toHaveBeenCalledExactlyOnceWith(url)
+    expect(router.state.location.search).toMatchObject({
+      group: ['premium'],
+      page: 2,
+      pageSize: 10,
+    })
+  } finally {
+    await act(async () => finish())
+  }
+  await waitFor(() => expect(refresh).toBeEnabled())
+})
+
 it('restores the user group filter from the page URL on load', async () => {
   const { get } = await renderUsers('/users/?group=%5B%22premium%22%5D')
 
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+})
+
+it('restores an exact user ID alongside existing filters and clears them together', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers(
+    '/users/?user_id=2&filter=premium&group=%5B%22premium%22%5D'
+  )
+
+  expect(screen.getByRole('textbox', { name: 'User ID' })).toHaveValue('2')
+  expect(get).toHaveBeenCalledWith(
+    '/api/user/search?keyword=premium&group=premium&user_id=2&p=1&page_size=20'
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Reset' }))
+
+  await waitFor(() => {
+    expect(get).toHaveBeenLastCalledWith('/api/user/', {
+      params: { p: 1, page_size: 20 },
+    })
+    expect(router.state.location.search).toEqual({})
+    expect(screen.getByRole('textbox', { name: 'User ID' })).toHaveValue('')
+  })
+})
+
+it('hides old rows and clears selection while a new exact ID loads from the first page', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers('/users/?page=2', 40)
+  await user.click(screen.getByRole('checkbox', { name: 'Select row' }))
+  expect(screen.getByRole('button', { name: 'Bulk enable' })).toBeEnabled()
+
+  let resolve: () => void = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  const originalGet = get.getMockImplementation()
+  if (!originalGet) throw new Error('Expected a user directory request mock')
+  get.mockImplementationOnce(async (url, config) => {
+    await promise
+    return originalGet(url, config)
+  })
+  await user.type(screen.getByRole('textbox', { name: 'User ID' }), '2')
+
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/user/search?keyword=&group=&user_id=2&p=1&page_size=20'
+    )
+  )
+  expect(router.state.location.search).not.toHaveProperty('page')
+  expect(screen.queryByText('premium-user')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Bulk enable' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('checkbox', { name: 'Select row' })
+  ).not.toBeInTheDocument()
+
+  await act(async () => resolve())
+  await screen.findByText('premium-user')
+  expect(screen.getByRole('checkbox', { name: 'Select row' })).not.toBeChecked()
+})
+
+it('shows a validation error and does not query users for an invalid exact ID', async () => {
+  const user = userEvent.setup()
+  const { get } = await renderUsers()
+  const input = screen.getByRole('textbox', { name: 'User ID' })
+  get.mockClear()
+
+  await user.click(input)
+  await user.paste('9007199254740992')
+
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(input).toHaveAccessibleDescription('Invalid user ID')
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+  expect(screen.queryByText('premium-user')).not.toBeInTheDocument()
+  expect(get).not.toHaveBeenCalled()
 })

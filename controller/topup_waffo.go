@@ -392,6 +392,17 @@ func WaffoWebhook(c *gin.Context) {
 
 // handleWaffoPayment 处理支付完成通知
 func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.PaymentNotificationResult) {
+	// Our checkout uses the same ID for paymentRequestId and merchantOrderId.
+	// Reject explicit conflicts before any status change; these SDK fields are
+	// optional, so absent metadata does not change existing callback behavior.
+	merchantID, hasMerchantID := result.MerchantInfo["merchantId"]
+	if (result.PaymentRequestID != "" && result.PaymentRequestID != result.MerchantOrderID) ||
+		(hasMerchantID && setting.WaffoMerchantId != "" && merchantID != setting.WaffoMerchantId) {
+		logger.LogError(c.Request.Context(), common.LogText("Waffo top-up processing failed trade_no=%s client_ip=%s error=%q", result.MerchantOrderID, c.ClientIP(), "payment order mismatch"))
+		sendWaffoWebhookResponse(c, wh, false, "payment order mismatch")
+		return
+	}
+
 	if result.OrderStatus != "PAY_SUCCESS" {
 		logger.LogInfo(c.Request.Context(), common.LogText("Waffo order not successful, top-up skipped trade_no=%s order_status=%s client_ip=%s", result.MerchantOrderID, result.OrderStatus, c.ClientIP()))
 		// 终态失败订单标记为 failed，避免永远停在 pending
@@ -411,7 +422,11 @@ func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.Pa
 	LockOrder(merchantOrderId)
 	defer UnlockOrder(merchantOrderId)
 
-	if err := model.RechargeWaffo(merchantOrderId, c.ClientIP()); err != nil {
+	var payment *model.VerifiedPayment
+	if result.FinalDealAmount != "" {
+		payment = &model.VerifiedPayment{Amount: result.FinalDealAmount, Currency: result.UserCurrency, Source: "waffo.finalDealAmount", EventID: result.PaymentRequestID}
+	}
+	if err := model.RechargeWaffo(merchantOrderId, c.ClientIP(), payment); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo top-up processing failed trade_no=%s client_ip=%s error=%q", merchantOrderId, c.ClientIP(), err.Error()))
 		sendWaffoWebhookResponse(c, wh, false, err.Error())
 		return

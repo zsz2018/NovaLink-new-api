@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const userCacheSchemaVersion = 2
@@ -104,26 +105,63 @@ func GetUserCache(userId int) (*UserBase, error) {
 		return userCache, nil
 	}
 
-	// Redis misses and read failures both fall back to the shared database. A
-	// version fence newer than the database is the one exception: allowing that
-	// snapshot would re-authorize a user while a restrictive update is pending.
-	user, err := GetUserById(userId, false)
-	if err != nil {
-		return nil, err
+	if !common.RedisEnabled {
+		user, err := GetUserById(userId, false)
+		if err != nil {
+			return nil, err
+		}
+		return user.ToBaseUser(), nil
 	}
-	if common.RedisEnabled {
+	if userId == 0 {
+		return nil, common.NewMessage("ID is empty!")
+	}
+
+	// Credit writers prepare their hash marker while holding this same row lock.
+	// Keep the lock from reading SQL through publishing Redis: either hydration
+	// publishes first and the writer marks that hash, or it reads after commit.
+	// A cold hash can never be populated from a snapshot between prepare/commit.
+	var hydrated *UserBase
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			// SQLite has no row locks. Acquire its writer reservation before reading
+			// so WAL readers cannot publish an older snapshot across a credit commit.
+			// UpdateColumn skips hooks and automatic update timestamps.
+			if err := tx.Model(&User{}).Where("id = ?", userId).UpdateColumn("quota", gorm.Expr("quota")).Error; err != nil {
+				return err
+			}
+		}
+		var user User
+		if err := lockForUpdate(tx).Omit("password", "access_token").First(&user, "id = ?", userId).Error; err != nil {
+			return err
+		}
+
+		// Redis failures still fall back to SQL, except a known newer auth fence
+		// must never let the old snapshot re-authorize the user.
 		floor, floorErr := getUserAuthVersionFloor(userId)
 		if floorErr == nil && floor > user.AuthVersion {
-			return nil, ErrUserAuthCachePending
+			return ErrUserAuthCachePending
 		}
-		if err := populateUserCache(*user); err != nil {
+		if err := populateUserCache(user); err != nil {
 			if errors.Is(err, ErrUserAuthCachePending) {
-				return nil, err
+				return err
 			}
 			common.SysLog(common.LogText("failed to synchronously populate user cache: %s", err.Error()))
 		}
-	}
-	return user.ToBaseUser(), nil
+		// The NX quota write may have kept an existing hash's pending deductions.
+		// Return that actual balance rather than restoring SQL's older quota to
+		// this caller, including when another hydrator won after our initial miss.
+		cached, err := cacheGetUserBase(userId)
+		if err == nil {
+			hydrated = cached
+			return nil
+		}
+		if errors.Is(err, ErrUserAuthCachePending) {
+			return err
+		}
+		hydrated = user.ToBaseUser()
+		return nil
+	})
+	return hydrated, err
 }
 
 func cacheGetUserBase(userId int) (*UserBase, error) {
@@ -168,14 +206,35 @@ func cacheDecrUserQuota(userId int, delta int64) error {
 	return cacheIncrUserQuota(userId, -delta)
 }
 
-// syncCreditUserQuotaCache 在授信事务（充值/兑换等）提交后同步把增量补进缓存
-// 余额。预扣以缓存值为准（存在期间），授信不能绕过它，否则新到账的额度在
-// 缓存过期前不可用；缓存未命中无需处理，下次读取会从已提交的数据库余额水合。
-func syncCreditUserQuotaCache(userId int, quota int, operation string) {
-	if quota <= 0 {
-		return
+// prepareCreditUserQuotaCache locks the user and records the durable cache
+// outbox BEFORE the credit updates SQL, in that same transaction. The lock
+// excludes hydration until commit; only a hash prepared here gets the delta.
+// This ledger does not classify the credit's source or change purchase policy.
+func prepareCreditUserQuotaCache(tx *gorm.DB, userId int, quota int, operationID string) error {
+	if quota <= 0 || quota > common.MaxWalletQuota || operationID == "" || len(operationID) > 128 {
+		return ErrInvalidUserQuotaAdjustment
 	}
-	if err := cacheIncrUserQuota(userId, int64(quota)); err != nil {
+	var user User
+	if err := lockForUpdate(tx).Select("id", "quota").First(&user, userId).Error; err != nil {
+		return err
+	}
+	if user.Quota > common.MaxWalletQuota-quota {
+		return ErrTopUpQuotaLimitExceeded
+	}
+	now := common.GetTimestamp()
+	entry := UserQuotaAdjustmentSync{OperationID: operationID, UserID: userId, Delta: int64(quota),
+		Before: user.Quota, After: user.Quota + quota, CreatedAt: now, CacheSyncPending: true, NextAttemptAt: now}
+	if err := tx.Create(&entry).Error; err != nil {
+		return err
+	}
+	return prepareUserQuotaAdjustmentCache(entry)
+}
+
+// syncCreditUserQuotaCache only replays a committed ledger entry. Cache failures
+// leave it pending for the existing outbox worker, never report an already
+// committed financial credit as failed, and cannot apply the same delta twice.
+func syncCreditUserQuotaCache(userId int, operationID string, operation string) {
+	if err := syncUserQuotaAdjustment(&UserQuotaAdjustment{UserID: userId, OperationID: operationID}); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		common.SysLog(common.LogText("failed to sync %s credit to user quota cache: %s", operation, err.Error()))
 	}
 }

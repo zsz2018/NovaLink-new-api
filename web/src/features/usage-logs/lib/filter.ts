@@ -28,6 +28,13 @@ import type {
   TaskLogFilters,
 } from '../types'
 
+// Matches the signed 32-bit user ID column in a separate ClickHouse log store.
+export function isValidLogUserId(value: string): boolean {
+  if (/[^0-9]/.test(value)) return false
+  const id = Number(value)
+  return id > 0 && id <= 2_147_483_647
+}
+
 // ============================================================================
 // Filter Building Functions
 // ============================================================================
@@ -54,6 +61,7 @@ export function buildSearchParams(
         ...(commonFilters.token && { token: commonFilters.token }),
         ...(commonFilters.group && { group: commonFilters.group }),
         ...(commonFilters.username && { username: commonFilters.username }),
+        ...(commonFilters.userId && { userId: Number(commonFilters.userId) }),
         ...(commonFilters.requestId && { requestId: commonFilters.requestId }),
         ...(commonFilters.upstreamRequestId && {
           upstreamRequestId: commonFilters.upstreamRequestId,

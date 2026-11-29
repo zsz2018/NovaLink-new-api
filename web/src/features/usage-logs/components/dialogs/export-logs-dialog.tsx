@@ -35,6 +35,7 @@ import {
   getLogCsvRow,
   toCsvLine,
 } from '../../lib/export'
+import { isValidLogUserId } from '../../lib/filter'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
 import { useLogsViewScope } from '../usage-logs-provider'
@@ -52,6 +53,9 @@ export function ExportLogsDialog() {
   const { t } = useTranslation()
   const searchParams = route.useSearch()
   const { canManageScope, isAdminView } = useLogsViewScope()
+  const targetUserId = isAdminView ? searchParams.userId : undefined
+  const invalidUserId =
+    targetUserId !== undefined && !isValidLogUserId(targetUserId)
   const { status } = useStatus()
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
@@ -75,7 +79,11 @@ export function ExportLogsDialog() {
   }
   const exporting = exportedCount !== null
   const canExport =
-    startMs !== undefined && endMs !== undefined && !rangeError && !exporting
+    startMs !== undefined &&
+    endMs !== undefined &&
+    !rangeError &&
+    !exporting &&
+    !invalidUserId
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
@@ -95,7 +103,7 @@ export function ExportLogsDialog() {
   }
 
   const handleExport = async () => {
-    if (!range.start || !range.end) return
+    if (!range.start || !range.end || !canExport) return
     const controller = new AbortController()
     abortRef.current = controller
     const lines = [toCsvLine(getLogCsvHeader(isAdminView, t))]
@@ -142,7 +150,7 @@ export function ExportLogsDialog() {
       open={open}
       onOpenChange={handleOpenChange}
       trigger={
-        <Button type='button' variant='outline'>
+        <Button type='button' variant='outline' disabled={invalidUserId}>
           {t('Export')}
         </Button>
       }

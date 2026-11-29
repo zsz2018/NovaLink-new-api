@@ -97,8 +97,9 @@ function PlaygroundParameterContent({
     <div
       className={cn(
         'grid gap-3',
-        PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS,
-        compact ? 'px-4 pb-4' : 'p-1'
+        compact
+          ? 'min-h-0 flex-1 content-start overflow-y-auto overscroll-contain px-4 pb-4'
+          : cn(PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS, 'p-1')
       )}
     >
       {PLAYGROUND_PARAMETER_CONTROLS.map((control) => {
@@ -226,7 +227,7 @@ export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
           </TooltipContent>
         </Tooltip>
         <SheetContent
-          className='max-h-[85vh] overflow-hidden rounded-t-xl'
+          className='max-h-[85dvh] overflow-hidden rounded-t-xl'
           side='bottom'
         >
           <SheetHeader>

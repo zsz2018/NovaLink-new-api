@@ -16,10 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { referralAccountQuery } from '@/features/referrals/api'
+import {
+  PurchaseEarningsActions,
+  PurchaseEarningsSummary,
+} from '@/features/referrals/components/purchase-earnings-card'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -61,6 +67,7 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
+  const referral = useQuery(referralAccountQuery)
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
   const [topupAmount, setTopupAmount] = useState(0)
@@ -347,6 +354,20 @@ export function Wallet(props: WalletProps) {
                 topupInfo?.payment_compliance_confirmed !== false
               }
               loading={affiliateLoading}
+              commissionBasis={
+                referral.isError ? undefined : referral.data?.commission_basis
+              }
+              referralLoading={referral.isPending}
+              referralError={referral.error}
+              onRetryReferral={() => void referral.refetch()}
+              earningsSummary={
+                <PurchaseEarningsSummary invitedCount={user?.aff_count} />
+              }
+              earningsActions={
+                <PurchaseEarningsActions
+                  onTransferred={() => void fetchUser()}
+                />
+              }
             />
           </div>
         </SectionPageLayout.Content>

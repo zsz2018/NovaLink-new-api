@@ -74,6 +74,8 @@ export type DataTableToolbarProps<TData> = {
    * "search" is something custom — e.g. a date-time range picker.
    */
   customSearch?: ReactNode
+  /** Content displayed inline after the primary filter controls. */
+  afterFilters?: ReactNode
   /**
    * Extra inputs/selects displayed in the primary row alongside the
    * search input and filter chips.
@@ -260,6 +262,9 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
     />
   )
 
+  const primarySearch =
+    props.customSearch !== undefined ? props.customSearch : searchInput
+
   const filterChips = React.useMemo(
     () =>
       filters.map((filter) => {
@@ -277,6 +282,15 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.filters, props.table]
+  )
+
+  const primaryFilters = (
+    <>
+      {primarySearch}
+      {props.additionalSearch}
+      {filterChips}
+      {props.afterFilters}
+    </>
   )
 
   const handleReset = () => {
@@ -364,9 +378,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
         }
       >
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
-          {props.customSearch !== undefined ? props.customSearch : searchInput}
-          {props.additionalSearch}
-          {filterChips}
+          {primaryFilters}
           {expanded && hasExpandable && props.expandable}
           {expandToggle}
         </div>
@@ -378,9 +390,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
     return (
       <div className={cn('flex flex-col gap-2', props.className)}>
         <div className='flex flex-wrap items-center gap-2 sm:gap-3'>
-          {props.customSearch !== undefined ? props.customSearch : searchInput}
-          {props.additionalSearch}
-          {filterChips}
+          {primaryFilters}
           <div className='ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2'>
             {expandToggle}
           </div>
@@ -413,9 +423,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
         props.className
       )}
     >
-      {props.customSearch !== undefined ? props.customSearch : searchInput}
-      {props.additionalSearch}
-      {filterChips}
+      {primaryFilters}
       {expanded && hasExpandable && props.expandable}
 
       <div className='ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2'>

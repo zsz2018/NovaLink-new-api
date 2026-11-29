@@ -1150,9 +1150,19 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/oauth/github", nil)
 			provider := &oauth.GitHubProvider{}
 			identity := &oauth.OAuthUser{ProviderUserID: "inviter-test-" + tc.name, Username: "oauth-" + tc.name}
 			created, _, err := findOrCreateOAuthUser(ctx, provider, identity, &oauth.OAuthToken{}, tc.code)
+			if tc.name == "invalid" {
+				require.Error(t, err)
+				assert.Equal(t, "Invitation code is unavailable", err.Error())
+				assert.Nil(t, created)
+				var count int64
+				require.NoError(t, db.Model(&model.User{}).Where("username = ?", identity.Username).Count(&count).Error)
+				assert.Zero(t, count, "invalid invitation must not create an account")
+				return
+			}
 			require.NoError(t, err)
 			var stored model.User
 			require.NoError(t, db.First(&stored, created.Id).Error)

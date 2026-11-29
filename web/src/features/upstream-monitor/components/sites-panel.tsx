@@ -192,26 +192,37 @@ export function SitesPanel(props: {
                 const snapshot = latestByAccount.get(item.id)
                 if (!snapshot) return t('Not collected')
                 return (
-                  <div className='space-y-1 text-xs tabular-nums'>
+                  <div className='space-y-1 tabular-nums'>
                     {snapshot.data.balances.length ? (
                       snapshot.data.balances.map((balance) => (
-                        <p key={`${balance.kind}:${balance.currency}`}>
+                        <p
+                          key={`${balance.kind}:${balance.currency}`}
+                          data-table-text='secondary'
+                          className='text-muted-foreground wrap-anywhere whitespace-normal'
+                        >
                           {balance.kind}:{' '}
-                          {balance.amount === null
-                            ? '—'
-                            : formatLocalCurrencyAmount(balance.amount, {
+                          {balance.amount === null ? (
+                            '—'
+                          ) : (
+                            <strong className='text-foreground text-base! leading-tight font-semibold!'>
+                              {formatLocalCurrencyAmount(balance.amount, {
                                 locale,
                                 showSymbol: false,
                                 abbreviate: false,
                                 fullPrecision: true,
-                              })}{' '}
+                              })}
+                            </strong>
+                          )}{' '}
                           {balance.currency}
                         </p>
                       ))
                     ) : (
                       <p>—</p>
                     )}
-                    <p className='text-muted-foreground'>
+                    <p
+                      className='text-muted-foreground'
+                      data-table-text='secondary'
+                    >
                       {formatTimestamp(snapshot.created_at)}
                     </p>
                   </div>

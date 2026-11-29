@@ -168,6 +168,13 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota == 0 {
 		return true, nil
 	}
+	if WalletCommissionCutoverAt() > 0 {
+		err := changeWalletBalanceWithoutCommission(id, -quota, true)
+		if errors.Is(err, errWalletReserveInsufficient) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	if !common.RedisEnabled {
 		return reserveUserQuotaDB(id, quota)
 	}

@@ -1494,13 +1494,22 @@ describe('profit comparisons', () => {
 
     render(<SitesPanel state={state} onSave={vi.fn()} onRun={vi.fn()} />)
 
-    expect(screen.getByText('wallet: 4.000123456 USD')).toBeVisible()
-    expect(screen.getByText('available: -0.00022783 CNY')).toBeVisible()
-    expect(
-      screen.getByText('tiny: 0.000000000000085123456789 JPY')
-    ).toBeVisible()
-    expect(screen.getByText('zero: 0 USD')).toBeVisible()
-    expect(screen.getByText('unknown: — USD')).toBeVisible()
+    const balances = screen.getByRole('cell', { name: /^wallet:/ })
+    for (const [label, amount, currency] of [
+      ['wallet', '4.000123456', 'USD'],
+      ['available', '-0.00022783', 'CNY'],
+      ['tiny', '0.000000000000085123456789', 'JPY'],
+      ['zero', '0', 'USD'],
+    ]) {
+      const value = within(balances).getByText(amount, { selector: 'strong' })
+      expect(value).toBeVisible()
+      expect(value).toHaveClass('text-base!', 'font-semibold!')
+      expect(value.closest('p')).toHaveTextContent(
+        `${label}: ${amount} ${currency}`
+      )
+    }
+    expect(balances).toHaveTextContent('unknown: — USD')
+    expect(within(balances).queryByText('—', { selector: 'strong' })).toBeNull()
   })
 
   test.each([false, true])(

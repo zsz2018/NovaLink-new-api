@@ -70,6 +70,10 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 		}
 	})
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
+	// Manual adjustments initialize retained purchase history and commit a cache
+	// outbox in the same transaction, so model-only fixtures need these tables.
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Redemption{}, &model.UserQuotaAdjustmentSync{}))
+	require.NoError(t, db.AutoMigrate(model.UserOperationModels()...))
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {
@@ -124,6 +128,81 @@ func manageUserProof(t *testing.T, db *gorm.DB, operation service.VerificationOp
 	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
 	require.NoError(t, err)
 	return identity, proof
+}
+
+func TestSearchUsersExactUserID(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	users := []model.User{
+		{Id: 12, Username: "target", Password: "hash", AffCode: "id0012", Group: "premium", Role: common.RoleAdminUser, Status: common.UserStatusEnabled},
+		{Id: 13, Username: "contains12", AffCode: "id0013", Group: "default", Role: common.RoleCommonUser, Status: common.UserStatusDisabled},
+		{Id: 14, Username: "deleted", AffCode: "id0014", Group: "premium", Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+	}
+	users[0].SetAccessToken("management-token")
+	require.NoError(t, db.Create(&users).Error)
+	require.NoError(t, db.Delete(&users[2]).Error)
+
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name    string
+		query   string
+		wantIDs []int
+		total   int
+		invalid bool
+	}{
+		{name: "exact ID only", query: "user_id=12", wantIDs: []int{12}, total: 1},
+		{name: "keyword still matches ID or text", query: "keyword=12&sort_by=id&sort_order=asc", wantIDs: []int{12, 13}, total: 2},
+		{name: "exact ID intersects keyword and facets", query: "user_id=12&keyword=12&group=premium&role=10&status=1", wantIDs: []int{12}, total: 1},
+		{name: "text match applies only to the exact target", query: "user_id=13&keyword=12", wantIDs: []int{13}, total: 1},
+		{name: "nonmatching keyword", query: "user_id=12&keyword=contains"},
+		{name: "nonmatching group", query: "user_id=12&group=default"},
+		{name: "nonmatching role", query: "user_id=12&role=1"},
+		{name: "missing target", query: "user_id=99"},
+		{name: "deleted target remains visible by default", query: "user_id=14", wantIDs: []int{14}, total: 1},
+		{name: "deleted status includes the deleted target", query: "user_id=14&status=-1", wantIDs: []int{14}, total: 1},
+		{name: "deleted status excludes an active target", query: "user_id=12&status=-1"},
+		{name: "active status excludes the deleted target", query: "user_id=14&status=1"},
+		{name: "total is independent of page offset", query: "user_id=12&p=2&page_size=1", total: 1},
+		{name: "empty ID", query: "user_id=", invalid: true},
+		{name: "zero ID", query: "user_id=0", invalid: true},
+		{name: "negative ID", query: "user_id=-1", invalid: true},
+		{name: "decimal ID", query: "user_id=12.5", invalid: true},
+		{name: "malformed ID", query: "user_id=12abc", invalid: true},
+		{name: "unsafe integer", query: "user_id=9007199254740992", invalid: true},
+		{name: "repeated ID", query: "user_id=12&user_id=13", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/user/search?"+tc.query, nil)
+			c.Set("role", common.RoleAdminUser)
+			SearchUsers(c)
+
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var response struct {
+				Success bool   `json:"success"`
+				Message string `json:"message"`
+				Data    struct {
+					Items []*model.User `json:"items"`
+					Total int           `json:"total"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			if tc.invalid {
+				assert.False(t, response.Success)
+				assert.Equal(t, "Invalid user ID", response.Message)
+				assert.Empty(t, response.Data.Items)
+				return
+			}
+			require.True(t, response.Success, response.Message)
+			assert.Equal(t, tc.total, response.Data.Total)
+			require.Len(t, response.Data.Items, len(tc.wantIDs))
+			for i, user := range response.Data.Items {
+				assert.Equal(t, tc.wantIDs[i], user.Id)
+				assert.Empty(t, user.Password)
+				assert.Empty(t, user.AccessToken)
+			}
+		})
+	}
 }
 
 func TestManageUserDisableAdvancesAuthVersionOnceAndRevokesSession(t *testing.T) {
@@ -613,7 +692,14 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 				server.Del(quotaKey)
 			}
 			if tc.failCache {
-				server.SetError("ERR quota cache unavailable")
+				// Fail after the transaction has safely prepared the current hash.
+				// A prepare failure must roll SQL back; this case exercises the
+				// committed outbox recovering a failed post-commit cache sync.
+				require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:cache_quota_sync_failure", func(tx *gorm.DB) {
+					if tx.Statement.Table == "users" {
+						server.SetError("ERR quota cache unavailable")
+					}
+				}))
 			}
 			if tc.failUpdate {
 				require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:cache_quota_rollback", func(tx *gorm.DB) {

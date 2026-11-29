@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +25,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,7 +85,12 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			model.DB, model.LOG_DB = db, logDB
 			common.SetDatabaseTypes(dialect.name, dialect.name)
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}))
+			require.NoError(t, db.AutoMigrate(model.UserOperationModels()...))
+			creditConfig := model.DefaultUserCreditConfig()
+			creditConfig.Enabled = false // These cases exercise the existing global billing policy.
+			_, err = model.SaveUserCreditConfig(creditConfig)
+			require.NoError(t, err)
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			versionQuery := "select version()"
 			if dialect.name == common.DatabaseTypeSQLite {
@@ -90,8 +100,238 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db, logDB)
+			t.Run("durable_wallet_finalization", testDurableSyncWalletFinalization)
 		})
 	}
+}
+
+func testDurableSyncWalletFinalization(t *testing.T) {
+	for range 2 {
+		require.NoError(t, model.DB.AutoMigrate(&model.WalletUsageOperation{}))
+	}
+	enableWalletBillingIntegration(t)
+	const userID, tokenID, inviterID, held, actual = 8101, 8102, 8103, 100, 80
+	inviter := model.User{Id: inviterID, Username: "sync-wallet-inviter", AffCode: "swin"}
+	buyer := model.User{Id: userID, Username: "sync-wallet-buyer", AffCode: "swby", InviterId: inviterID, Quota: 1000}
+	require.NoError(t, model.DB.Create(&inviter).Error)
+	require.NoError(t, model.DB.Create(&buyer).Error)
+	seedToken(t, tokenID, userID, "sync-wallet-finalization-token", 1000)
+	require.NoError(t, model.DB.Create(&model.WalletPurchaseLot{
+		UserID: userID, SourceKey: "sync-wallet-paid-lot", CreditedQuota: 1000, AvailableQuota: 1000, CreatedAt: time.Now().Unix(),
+		CommissionInviterID: inviterID, CommissionLevelID: "trusted", CommissionPercentage: common.GetPointer(15.0),
+		CommissionDelaySeconds: 180, CommissionPolicyVersion: 101,
+	}).Error)
+
+	config := model.DefaultUserCreditConfig()
+	config.Referral.Mode = model.UserReferralBasisConsumption
+	config.Referral.Enabled, config.Referral.EffectiveFrom = true, time.Now().Unix()-10
+	config.Levels[0].ReferralPercentage, config.Levels[0].ReferralDelaySeconds = 5, 360
+	config.Levels = append(config.Levels, model.UserCreditLevel{ID: "trusted", Name: "Trusted", MinInvitedPurchasers: 1, ReferralPercentage: 15, ReferralDelaySeconds: 180})
+	writePolicy := func(version int, percentage float64) {
+		t.Helper()
+		config.Levels[1].ReferralPercentage = percentage
+		payload, err := common.Marshal(config)
+		require.NoError(t, err)
+		require.NoError(t, model.DB.Model(&model.UserCreditConfigRecord{}).Where("id = ?", 1).UpdateColumns(map[string]any{
+			"version": version, "config_json": string(payload),
+		}).Error)
+	}
+	writePolicy(101, 15)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		UserId: userID, TokenId: tokenID, TokenKey: "sync-wallet-finalization-token", ForcePreConsume: true, StartTime: time.Now(),
+	}
+	info.UserSetting.BillingPreference = "wallet_only"
+	require.Nil(t, PreConsumeBilling(ctx, held, info))
+	require.NotEmpty(t, info.WalletUsageKey)
+	assertBalances := func(wantWallet, wantToken int) {
+		t.Helper()
+		quota, err := model.GetUserQuota(userID, true)
+		require.NoError(t, err)
+		assert.Equal(t, wantWallet, quota)
+		token, err := model.GetTokenById(tokenID)
+		require.NoError(t, err)
+		assert.Equal(t, wantToken, token.RemainQuota)
+		assert.Equal(t, 1000-wantToken, token.UsedQuota)
+	}
+
+	injected := errors.New("injected settlement SQL failure")
+	failWallet, failToken, failIntent := true, false, false
+	create := model.DB.Callback().Create()
+	update := model.DB.Callback().Update()
+	require.NoError(t, create.Before("gorm:create").Register("test_fail_wallet_commission", func(tx *gorm.DB) {
+		if failWallet && tx.Statement.Table == "user_referral_purchase_events" {
+			_ = tx.AddError(injected)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, create.Remove("test_fail_wallet_commission")) })
+	require.NoError(t, update.Before("gorm:update").Register("test_fail_sync_wallet_updates", func(tx *gorm.DB) {
+		fields, _ := tx.Statement.Dest.(map[string]any)
+		if failToken && tx.Statement.Table == "tokens" || failIntent && fields["sync_actual"] != nil {
+			_ = tx.AddError(injected)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, update.Remove("test_fail_sync_wallet_updates")) })
+
+	// A request with no committed intent cannot be recovered by the worker.
+	failIntent = true
+	err := SettleBilling(ctx, info, actual)
+	require.ErrorIs(t, err, injected)
+	assert.ErrorContains(t, err, "could not confirm settlement intent")
+	pending, err := model.HasPendingSyncWalletSettlements()
+	require.NoError(t, err)
+	assert.False(t, pending)
+	assert.False(t, info.Billing.NeedsRefund())
+	assertBalances(1000-held, 1000-held)
+
+	failIntent = false
+	err = SettleBilling(ctx, info, actual)
+	require.ErrorIs(t, err, injected)
+	assert.ErrorContains(t, err, "wallet settlement pending")
+	assert.False(t, info.Billing.NeedsRefund())
+	info.Billing.Refund(ctx)
+	require.ErrorIs(t, model.CancelWalletUsage(userID, info.WalletUsageKey), model.ErrWalletUsageConflict)
+	require.ErrorIs(t, SettleBilling(ctx, info, actual+1), model.ErrWalletUsageConflict)
+	assertBalances(1000-held, 1000-held)
+
+	// Retry without using the request or its in-memory billing session. An
+	// unrelated held operation belongs to a different settlement path.
+	unrelated := newWalletUsageKey()
+	ok, err := model.ReserveWalletUsage(userID, unrelated, 0)
+	require.NoError(t, err)
+	require.True(t, ok)
+	finalized, failed, err := model.RetrySyncWalletSettlements(t.Context())
+	require.ErrorIs(t, err, injected)
+	assert.Zero(t, finalized)
+	assert.Equal(t, 1, failed)
+
+	// Neither policy edits before the wallet commit nor token retries may
+	// reprice the original lot's commission snapshot.
+	writePolicy(102, 20)
+	require.NoError(t, model.DB.Create(&model.UserCreditProfile{UserID: inviterID, LevelOverride: "trusted"}).Error)
+	failWallet, failToken = false, true
+	finalized, failed, err = model.RetrySyncWalletSettlements(t.Context())
+	require.ErrorIs(t, err, injected)
+	assert.ErrorContains(t, err, "token quota adjustment pending")
+	assert.Zero(t, finalized)
+	assert.Equal(t, 1, failed)
+	assertBalances(1000-actual, 1000-held)
+
+	writePolicy(103, 25)
+	failToken = false
+	finalized, failed, err = model.RetrySyncWalletSettlements(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, finalized)
+	assert.Zero(t, failed)
+	finalized, failed, err = model.RetrySyncWalletSettlements(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, finalized)
+	assert.Zero(t, failed)
+	var usage model.UserCreditUsage
+	require.NoError(t, model.DB.Where("user_id = ? AND request_id = ?", userID, info.WalletUsageKey).Take(&usage).Error)
+	assert.Equal(t, actual, usage.Quota)
+	require.NoError(t, SettleBilling(ctx, info, actual))
+	var usageCount int64
+	require.NoError(t, model.DB.Model(&model.UserCreditUsage{}).Where("user_id = ?", userID).Count(&usageCount).Error)
+	assert.EqualValues(t, 1, usageCount)
+	require.NoError(t, model.CancelWalletUsage(userID, unrelated))
+	assertBalances(1000-actual, 1000-actual)
+
+	var events []model.UserReferralPurchaseEvent
+	require.NoError(t, model.DB.Where("related_user_id = ?", userID).Find(&events).Error)
+	require.Len(t, events, 1)
+	assert.Equal(t, actual, events[0].EligibleConsumptionQuota)
+	assert.EqualValues(t, 101, events[0].PolicyVersion)
+	assert.Equal(t, "trusted", events[0].LevelID)
+	assert.Equal(t, 15.0, events[0].Percentage)
+	assert.EqualValues(t, 180, events[0].DelaySeconds)
+}
+
+func TestDurableWalletTokenCacheRetry(t *testing.T) {
+	truncate(t)
+	enableWalletBillingIntegration(t)
+	_, client, _, _ := useIndependentAuthSessionRedis(t)
+	const userID, tokenID, actual = 8191, 8192, 120
+	const tokenKey = "sync-wallet-token-cache-retry"
+	seedUser(t, userID, 1000)
+	seedToken(t, tokenID, userID, tokenKey, 1000)
+	cacheKey := "token:" + common.GenerateHMAC(tokenKey)
+	require.NoError(t, client.HSet(t.Context(), cacheKey, "Id", tokenID, "RemainQuota", 1000, "UsedQuota", 0).Err())
+	injected := errors.New("injected Redis token cache delivery failure")
+	hook := &syncWalletTokenCacheFailure{before: true, after: true, err: injected}
+	client.AddHook(hook)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{UserId: userID, TokenId: tokenID, TokenKey: tokenKey, StartTime: time.Now()}
+	require.ErrorIs(t, SettleBilling(ctx, info, actual), injected)
+	sqlToken, err := model.GetTokenById(tokenID)
+	require.NoError(t, err)
+	assert.Equal(t, 1000-actual, sqlToken.RemainQuota)
+	assertCacheQuota := func(want int) {
+		t.Helper()
+		remain, err := client.HGet(t.Context(), cacheKey, "RemainQuota").Int()
+		require.NoError(t, err)
+		assert.Equal(t, want, remain)
+		used, err := client.HGet(t.Context(), cacheKey, "UsedQuota").Int()
+		require.NoError(t, err)
+		assert.Equal(t, 1000-want, used)
+	}
+	assertCacheQuota(1000)
+
+	// The next attempt applies the cache delta but loses the response.
+	_, failed, err := model.RetrySyncWalletSettlements(t.Context())
+	require.ErrorIs(t, err, injected)
+	assert.Equal(t, 1, failed)
+	assertCacheQuota(1000 - actual)
+	finalized, failed, err := model.RetrySyncWalletSettlements(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, finalized)
+	assert.Zero(t, failed)
+	require.NoError(t, SettleBilling(ctx, info, actual))
+	assertCacheQuota(1000 - actual)
+	sqlToken, err = model.GetTokenById(tokenID)
+	require.NoError(t, err)
+	assert.Equal(t, 1000-actual, sqlToken.RemainQuota)
+	assert.Equal(t, actual, sqlToken.UsedQuota)
+}
+
+type syncWalletTokenCacheFailure struct {
+	before, after bool
+	err           error
+}
+
+func (h *syncWalletTokenCacheFailure) matches(cmd redis.Cmder) bool {
+	if cmd.Name() != "eval" || len(cmd.Args()) < 7 {
+		return false
+	}
+	marker, _ := cmd.Args()[5].(string)
+	script, _ := cmd.Args()[1].(string)
+	return strings.HasPrefix(marker, "WalletSettlement:") && strings.Contains(script, "HINCRBY")
+}
+
+func (h *syncWalletTokenCacheFailure) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if h.before && h.matches(cmd) {
+		h.before = false
+		return ctx, h.err
+	}
+	return ctx, nil
+}
+
+func (h *syncWalletTokenCacheFailure) AfterProcess(_ context.Context, cmd redis.Cmder) error {
+	if h.after && cmd.Err() == nil && h.matches(cmd) {
+		h.after = false
+		return h.err
+	}
+	return nil
+}
+
+func (*syncWalletTokenCacheFailure) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (*syncWalletTokenCacheFailure) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
 }
 
 func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {

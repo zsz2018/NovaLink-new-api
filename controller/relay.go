@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -712,7 +713,8 @@ func executeTaskSubmissionWith(
 
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
-		if requestErr := c.Request.Context().Err(); requestErr != nil {
+		if requestErr := c.Request.Context().Err(); requestErr != nil &&
+			!(relayInfo.WalletUsageKey != "" && c.Writer.Written() && taskErr == nil && result != nil) {
 			diagnostics.cancelled("after_submit", retryParam.GetRetry()+1)
 			taskErr = service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 			break
@@ -760,7 +762,15 @@ func executeTaskSubmissionWith(
 		diagnostics.failed("submit", "missing_result", taskErr, false)
 		return nil, taskErr
 	}
-	if requestErr := c.Request.Context().Err(); requestErr != nil {
+	billingCtx := c.Request.Context()
+	if relayInfo.WalletUsageKey != "" && c.Writer.Written() {
+		// Native streaming may already have delivered billable work even when
+		// the client disconnects before the task result is ready to persist.
+		var cancel context.CancelFunc
+		billingCtx, cancel = context.WithTimeout(context.WithoutCancel(billingCtx), 10*time.Second)
+		defer cancel()
+	}
+	if requestErr := billingCtx.Err(); requestErr != nil {
 		diagnostics.cancelled("before_reserve", retryParam.GetRetry()+1)
 		return nil, service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 	}
@@ -784,7 +794,7 @@ func executeTaskSubmissionWith(
 			diagnostics.reserve("reserve_complete", result.Quota)
 		}
 	}
-	if requestErr := c.Request.Context().Err(); requestErr != nil {
+	if requestErr := billingCtx.Err(); requestErr != nil {
 		diagnostics.cancelled("before_insert", retryParam.GetRetry()+1)
 		return nil, service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 	}
@@ -794,8 +804,11 @@ func executeTaskSubmissionWith(
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource
+	task.PrivateData.WalletUsageKey = relayInfo.WalletUsageKey
 	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
-	task.PrivateData.TokenId = relayInfo.TokenId
+	if !relayInfo.IsPlayground {
+		task.PrivateData.TokenId = relayInfo.TokenId
+	}
 	task.PrivateData.NodeName = common.NodeName
 	task.PrivateData.BillingContext = &model.TaskBillingContext{
 		ModelPrice:      relayInfo.PriceData.ModelPrice,
@@ -806,7 +819,13 @@ func executeTaskSubmissionWith(
 		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
 		TieredSnapshot:  relayInfo.TieredBillingSnapshot,
 	}
+	if relayInfo.WalletUsageKey != "" {
+		task.PrivateData.BillingContext.SubmitQuota = common.GetPointer(result.Quota)
+	}
 	task.Quota = result.Quota
+	if relayInfo.WalletUsageKey != "" {
+		task.Quota = relayInfo.Billing.GetPreConsumedQuota()
+	}
 	task.Data = result.TaskData
 	if len(result.PluginState) > 0 {
 		task.PrivateData.PluginState = result.PluginState
@@ -857,17 +876,33 @@ func executeTaskSubmissionWith(
 			insertOmits = append(insertOmits, "data")
 		}
 	}
+	if immediateTerminal && relayInfo.WalletUsageKey != "" {
+		actual := result.Quota
+		if task.Status == model.TaskStatusFailure {
+			actual = 0
+		}
+		task.PrivateData.WalletTerminal = &model.TaskWalletTerminal{Status: task.Status, Actual: actual, Inline: true, Clamp: relayInfo.QuotaClamp}
+		task.Status = model.TaskStatusBillingPending
+	}
 	diagnostics.insertStart(task)
-	if insertErr := task.InsertWithContext(c.Request.Context(), insertOmits...); insertErr != nil {
+	if insertErr := task.InsertWithContext(billingCtx, insertOmits...); insertErr != nil {
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
 		diagnostics.failed("insert", "database_error", taskErr, false)
 		// The client of a relayed event stream already holds the vendor's
 		// work, so it is settled and logged without a task row.
 		if c.Writer.Written() {
-			if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
+			actual := result.Quota
+			if task.PrivateData.WalletTerminal != nil {
+				actual = task.PrivateData.WalletTerminal.Actual
+			}
+			if settleErr := service.SettleBilling(c, relayInfo, actual); settleErr != nil {
 				common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 				return nil, taskErr
+			}
+			if task.PrivateData.WalletTerminal != nil {
+				task.Status = task.PrivateData.WalletTerminal.Status
+				task.Quota = task.PrivateData.WalletTerminal.Actual
 			}
 			service.LogTaskConsumption(c, relayInfo, task)
 		}
@@ -875,15 +910,33 @@ func executeTaskSubmissionWith(
 	}
 	durable = true
 	requestplugin.TaskCreated(c)
-	if immediateTerminal {
-		// Reported once settled, whatever the settlement did.
-		defer requestplugin.ReportTask(task)
-	}
 	stage = "settle"
 	diagnostics.durable(task)
 	diagnostics.settleStart(task, result.Quota)
 
-	if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
+	var settleErr error
+	logConsumption := task.PrivateData.WalletUsageKey == "" || immediateTerminal
+	if task.PrivateData.WalletTerminal != nil {
+		var won bool
+		won, settleErr = service.FinishWalletTaskBilling(billingCtx, task, true)
+		if settleErr == nil && !won {
+			// A worker may have completed the same intent. Keep the inline data
+			// in memory for a submit route that deliberately discarded it.
+			var stored *model.Task
+			var exists bool
+			stored, exists, settleErr = model.GetByTaskId(task.UserId, task.TaskID)
+			if settleErr == nil && (!exists || stored.Status != task.PrivateData.WalletTerminal.Status) {
+				settleErr = errors.New("task settlement result unavailable")
+			}
+			if settleErr == nil {
+				task.Status, task.Quota, task.PrivateData = stored.Status, stored.Quota, stored.PrivateData
+				logConsumption = false
+			}
+		}
+	} else if task.PrivateData.WalletUsageKey == "" {
+		settleErr = service.SettleBilling(c, relayInfo, result.Quota)
+	}
+	if settleErr != nil {
 		common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to settle task billing"), "task_billing_settlement_failed", http.StatusInternalServerError)
 		diagnostics.failed("settle", "billing_error", taskErr, true)
@@ -895,7 +948,14 @@ func executeTaskSubmissionWith(
 	} else {
 		policy.AddEvent(service.PolicyEvent{Decision: service.PolicyDecision{Action: "stop", Reason: "task_failed", Source: "upstream"}})
 	}
-	service.LogTaskConsumption(c, relayInfo, task)
+	if logConsumption {
+		if task.PrivateData.WalletUsageKey == "" || task.Status == model.TaskStatusSuccess {
+			service.LogTaskConsumption(c, relayInfo, task)
+		}
+		if immediateTerminal {
+			requestplugin.ReportTask(task)
+		}
+	}
 	diagnostics.complete(task, result.Quota)
 
 	return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil

@@ -44,6 +44,13 @@ export type SecurityProofScope =
   | 'admin.user.update'
   | 'admin.user.delete'
   | 'admin.user.manage'
+  | 'admin.user.bulk'
+  | 'admin.user.credit_config'
+  | 'admin.user.credit'
+  | 'admin.user.collection_run'
+  | 'admin.user.reward'
+  | 'user.referral.change'
+  | 'admin.user.withdrawal'
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
@@ -72,6 +79,32 @@ export type VerificationOperation =
       context: { user_id: number; action: AdminUserManageAction }
     }
   | {
+      scope: 'admin.user.bulk'
+      context:
+        | { user_ids: number[]; action: 'enable' | 'disable' }
+        | { user_ids: number[]; action: 'add_quota'; quota: number }
+    }
+  | {
+      scope: 'admin.user.credit_config'
+      context: { version: number; policy_hash: string }
+    }
+  | {
+      scope: 'admin.user.credit'
+      context: { user_id: number; change_hash: string }
+    }
+  | {
+      scope: 'admin.user.collection_run'
+      context: { run_id: string; change_hash: string }
+    }
+  | {
+      scope: 'admin.user.reward'
+      context: { reward_id: number; change_hash: string }
+    }
+  | {
+      scope: 'user.referral.change' | 'admin.user.withdrawal'
+      context: { change_hash: string }
+    }
+  | {
       scope: 'admin.user.binding.clear'
       context:
         | { user_id: number; binding_type: string }
@@ -93,6 +126,7 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
+        | 'user.referral.change'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'

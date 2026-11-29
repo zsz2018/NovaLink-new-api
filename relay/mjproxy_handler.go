@@ -29,7 +29,7 @@ import (
 func RelayMidjourneyImage(c *gin.Context) {
 	taskId := c.Param("id")
 	midjourneyTask := model.GetByOnlyMJId(taskId)
-	if midjourneyTask == nil {
+	if midjourneyTask == nil || midjourneyTask.Status == model.TaskStatusBillingPending {
 		c.JSON(400, gin.H{
 			"error": "midjourney_task_not_found",
 		})
@@ -118,6 +118,10 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 			Result:      "",
 		}
 	}
+	// Wallet billing uses the authenticated poll result to complete this task.
+	if midjourneyTask.WalletUsageKey != "" {
+		return &dto.MidjourneyResponse{Code: 1, Description: "success"}
+	}
 	midjourneyTask.Progress = midjRequest.Progress
 	midjourneyTask.PromptEn = midjRequest.PromptEn
 	midjourneyTask.State = midjRequest.State
@@ -148,6 +152,11 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 	midjourneyTask.State = originTask.State
 	midjourneyTask.SubmitTime = originTask.SubmitTime
 	midjourneyTask.StartTime = originTask.StartTime
+	if originTask.Status == model.TaskStatusBillingPending {
+		midjourneyTask.Progress, midjourneyTask.Status = "", model.TaskStatusInProgress
+		midjourneyTask.Action, midjourneyTask.Prompt = originTask.Action, originTask.Prompt
+		return midjourneyTask
+	}
 	midjourneyTask.FinishTime = originTask.FinishTime
 	midjourneyTask.ImageUrl = ""
 	if originTask.ImageUrl != "" && setting.MjForwardUrlEnabled {
@@ -226,6 +235,15 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			Description: "quota_not_enough",
 		}
 	}
+	if billingErr := service.ReserveMidjourneyWallet(c, info, priceData.Quota); billingErr != nil {
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, billingErr.Error())
+	}
+	walletStored := false
+	defer func() {
+		if !walletStored && info.Billing != nil {
+			info.Billing.Refund(c)
+		}
+	}()
 	requestURL := getMjRequestPath(c.Request.URL.String())
 	baseURL := c.GetString("base_url")
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
@@ -258,7 +276,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		info,
 		midjourneyTask,
 		priceData.Quota,
-		mjResp.StatusCode == http.StatusOK && midjResponse.Code == 1,
+		mjResp.StatusCode == http.StatusOK && midjResponse.Code == 1 && (info.WalletUsageKey == "" || accepted),
 	)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
@@ -267,9 +285,13 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	if err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
+	walletStored = midjourneyTask.WalletUsageKey != ""
 	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(info, midjourneyTask, billingPrepared)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
+		if walletStored {
+			return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_billing_settlement_failed")
+		}
 	}
 	if accepted {
 		service.MarkRequestPolicySuccess(c, nil)
@@ -550,6 +572,17 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 
+	walletStored := false
+	if consumeQuota {
+		if billingErr := service.ReserveMidjourneyWallet(c, relayInfo, priceData.Quota); billingErr != nil {
+			return service.MidjourneyErrorWrapper(constant.MjRequestError, billingErr.Error())
+		}
+		defer func() {
+			if !walletStored && relayInfo.Billing != nil {
+				relayInfo.Billing.Refund(c)
+			}
+		}()
+	}
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, relayInfo.UsingGroup)
 	midjResponseWithStatus, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
 	accepted := service.RecordMidjourneyPolicyResponse(c, midjResponseWithStatus, err)
@@ -633,7 +666,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		relayInfo,
 		midjourneyTask,
 		priceData.Quota,
-		consumeQuota && midjResponseWithStatus.StatusCode == http.StatusOK,
+		consumeQuota && midjResponseWithStatus.StatusCode == http.StatusOK && (relayInfo.WalletUsageKey == "" || accepted),
 	)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
@@ -645,9 +678,13 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			Description: "insert_midjourney_task_failed",
 		}
 	}
+	walletStored = midjourneyTask.WalletUsageKey != ""
 	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
+		if walletStored {
+			return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_billing_settlement_failed")
+		}
 	}
 	if accepted {
 		service.MarkRequestPolicySuccess(c, nil)

@@ -47,13 +47,16 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 }
 
 func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
+	return common.QuotaFromDecimalChecked(audioQuotaAmount(info))
+}
+
+func audioQuotaAmount(info QuotaInfo) decimal.Decimal {
 	if info.UsePrice {
 		modelPrice := decimal.NewFromFloat(info.ModelPrice)
 		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 		groupRatio := decimal.NewFromFloat(info.GroupRatio)
 
-		quota := modelPrice.Mul(quotaPerUnit).Mul(groupRatio)
-		return common.QuotaFromDecimalChecked(quota)
+		return modelPrice.Mul(quotaPerUnit).Mul(groupRatio)
 	}
 
 	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(info.ModelName))
@@ -82,25 +85,20 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 		quota = decimal.NewFromInt(1)
 	}
 
-	return common.QuotaFromDecimalChecked(quota)
+	return quota
 }
 
-// PreWssConsumeQuota charges the usage of one Realtime response and returns
-// the quota it charged.
+func usesRealtimeWalletSettlement(info *relaycommon.RelayInfo) bool {
+	return walletUsageEnabled(info.StartTime) && info.BillingSource != BillingSourceSubscription &&
+		(info.WalletUsageKey != "" || info.Billing == nil)
+}
+
+// PreWssConsumeQuota reserves the usage of one Realtime response in the active
+// epoch, or charges it directly on the legacy path.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
-	if relayInfo.UsePrice {
+	if relayInfo.UsePrice || walletUsageEnabled(relayInfo.StartTime) && relayInfo.PriceData.UsePrice {
 		return 0, nil
 	}
-	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
-	if err != nil {
-		return 0, err
-	}
-
-	token, err := model.GetTokenByKey(strings.TrimPrefix(relayInfo.TokenKey, "sk-"), false)
-	if err != nil {
-		return 0, err
-	}
-
 	modelName := relayInfo.OriginModelName
 	textInputTokens := usage.InputTokenDetails.TextTokens
 	textOutTokens := usage.OutputTokenDetails.TextTokens
@@ -139,7 +137,39 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 
 	quota, clamp := calculateAudioQuota(quotaInfo)
 	noteQuotaClamp(relayInfo, clamp)
+	if quota < 0 {
+		return 0, errors.New("realtime usage quota cannot be negative")
+	}
 
+	if walletUsageEnabled(relayInfo.StartTime) {
+		if clamp != nil && usesRealtimeWalletSettlement(relayInfo) {
+			return 0, clamp
+		}
+		if relayInfo.PriceData.FreeModel && relayInfo.Billing == nil {
+			return 0, nil
+		}
+		if quota > common.MaxWalletQuota-relayInfo.RealtimeUsageQuota {
+			return 0, fmt.Errorf("realtime usage quota exceeds the wallet limit")
+		}
+		target := relayInfo.RealtimeUsageQuota + quota
+		if relayInfo.Billing == nil {
+			if err := PreConsumeBilling(ctx, target, relayInfo); err != nil {
+				return 0, err
+			}
+		} else if err := relayInfo.Billing.ReserveBeforeSubmit(target); err != nil {
+			return 0, err
+		}
+		relayInfo.RealtimeUsageQuota = target
+		return quota, nil
+	}
+	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
+	if err != nil {
+		return 0, err
+	}
+	token, err := model.GetTokenByKey(strings.TrimPrefix(relayInfo.TokenKey, "sk-"), false)
+	if err != nil {
+		return 0, err
+	}
 	if userQuota < quota {
 		return 0, fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota(userQuota), logger.FormatQuota(quota))
 	}
@@ -148,7 +178,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		return 0, fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
 	}
 
-	err = PostConsumeQuota(relayInfo, quota, 0, false)
+	_, err = postConsumeQuotaWithResult(relayInfo, quota, 0, false)
 	if err != nil {
 		return 0, err
 	}
@@ -201,10 +231,42 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		GroupRatio: groupRatio,
 	}
 
-	quota, clamp := calculateAudioQuota(quotaInfo)
-	noteQuotaClamp(relayInfo, clamp)
-	if tieredOk {
+	var quota int
+	walletSettlement := usesRealtimeWalletSettlement(relayInfo)
+	switch {
+	case tieredOk:
 		quota = tieredQuota
+		if walletSettlement && tieredResult != nil && tieredResult.Clamp != nil && tieredResult.Clamp.Kind == common.QuotaClampOverflow {
+			quota = max(quota, relayInfo.RealtimeUsageQuota)
+		}
+	case walletSettlement && !usePrice:
+		// A socket can contain multiple int32-bounded responses. Settle
+		// the aggregate in the wallet domain so their holds aren't lost.
+		limit := common.MaxWalletQuota
+		if clamp := relayInfo.QuotaClamp; clamp != nil && clamp.Kind == common.QuotaClampOverflow {
+			// An oversized response closed the socket. Its unreserved
+			// contribution can cost at most one response's limit.
+			limit = min(limit, relayInfo.RealtimeUsageQuota+common.MaxQuota)
+		}
+		var err error
+		quota, err = common.WalletQuotaFromDecimalStrict(audioQuotaAmount(quotaInfo))
+		if err != nil {
+			var clamp *common.QuotaClamp
+			if !errors.As(err, &clamp) || clamp.Kind != common.QuotaClampOverflow {
+				logger.LogError(ctx, err.Error())
+				return
+			}
+			noteQuotaClamp(relayInfo, clamp)
+			quota = clamp.Clamped
+		}
+		quota = min(quota, limit)
+	default:
+		if walletUsageEnabled(relayInfo.StartTime) {
+			quotaInfo.ModelPrice = modelPrice
+		}
+		var clamp *common.QuotaClamp
+		quota, clamp = calculateAudioQuota(quotaInfo)
+		noteQuotaClamp(relayInfo, clamp)
 	}
 
 	totalTokens := usage.TotalTokens
@@ -232,13 +294,14 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
-
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+		return
+	}
+	if totalTokens > 0 {
+		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
+		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
 	logModel := modelName
@@ -371,13 +434,14 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
-
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+		return
+	}
+	if totalTokens > 0 || fixedPriceBilling {
+		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
+		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
 	logModel := billingModelName
@@ -432,6 +496,7 @@ type postConsumeQuotaResult struct {
 	TokenApplied   bool
 }
 
+// PostConsumeQuota moves quota for non-usage charges or pre-cutover operations.
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
 	_, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail)
 	return err

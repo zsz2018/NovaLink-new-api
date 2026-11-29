@@ -50,6 +50,7 @@ type StaticDataTableDataProps<TData = unknown> = StaticDataTableBaseProps & {
   empty?: boolean
   emptyContent?: React.ReactNode
   emptyClassName?: string
+  bodyClassName?: string
   headerRowClassName?: string
 }
 
@@ -102,6 +103,7 @@ function StaticDataTableWithColumns<TData>({
   emptyContent,
   emptyClassName,
   headerRowClassName,
+  bodyClassName,
 }: StaticDataTableDataProps<TData>) {
   const isEmpty = empty ?? (data !== undefined && data.length === 0)
   const bodyRows = data.map((row, index) => (
@@ -126,7 +128,7 @@ function StaticDataTableWithColumns<TData>({
           ))}
         </TableRow>
       </TableHeader>
-      <TableBody>
+      <TableBody className={bodyClassName}>
         {isEmpty ? (
           <StaticDataTableEmptyRow
             colSpan={columns.length}

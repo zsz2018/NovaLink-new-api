@@ -872,8 +872,8 @@ func newAuditTestDatabase(t *testing.T, kind, dsn string) (*gorm.DB, string) {
 			original = clickhouse.Open(dsn)
 			isolated = clickhouse.Open(newDSN)
 		} else {
-			original = postgres.Open(dsn)
-			isolated = postgres.Open(newDSN)
+			original = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+			isolated = postgres.New(postgres.Config{DSN: newDSN, PreferSimpleProtocol: true})
 		}
 	}
 	admin, err := gorm.Open(original, &gorm.Config{})

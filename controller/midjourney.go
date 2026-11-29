@@ -48,6 +48,20 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 	taskM := make(map[string]*model.Midjourney)
 	nullTaskIds := make([]int, 0)
 	for _, task := range tasks {
+		if task.Status == model.TaskStatusBillingPending {
+			if _, err := service.FinishMidjourneyWalletBilling(ctx, task, false); err != nil {
+				logger.LogError(ctx, common.LogText("failed to retry Midjourney wallet settlement: %v", err))
+			}
+			continue
+		}
+		if task.WalletUsageKey != "" && (task.MjId == "" || task.SubmitTime > 0 && time.Now().UnixMilli()-task.SubmitTime > int64(time.Hour/time.Millisecond)) {
+			fromStatus := task.Status
+			task.Status, task.Progress, task.FailReason = model.TaskStatusFailure, "100%", "Upstream task timed out (over 1 hour)"
+			if err := service.StageMidjourneyWalletBilling(ctx, task, fromStatus); err != nil {
+				logger.LogError(ctx, common.LogText("failed to settle expired Midjourney task: %v", err))
+			}
+			continue
+		}
 		if task.MjId == "" {
 			// 统计失败的未完成任务
 			nullTaskIds = append(nullTaskIds, task.Id)
@@ -90,8 +104,22 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		midjourneyChannel, err := model.CacheGetChannel(channelId)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("CacheGetChannel: %v", err))
-			err := model.MjBulkUpdate(taskIds, map[string]any{
-				"fail_reason": "Failed to get the channel information. Please contact the administrator",
+			reason := "Failed to get the channel information. Please contact the administrator"
+			var legacyIDs []int
+			for _, id := range taskIds {
+				task := taskM[id]
+				if task.WalletUsageKey == "" {
+					legacyIDs = append(legacyIDs, task.Id)
+					continue
+				}
+				fromStatus := task.Status
+				task.Status, task.Progress, task.FailReason = model.TaskStatusFailure, "100%", reason
+				if err := service.StageMidjourneyWalletBilling(ctx, task, fromStatus); err != nil {
+					logger.LogError(ctx, common.LogText("failed to cancel Midjourney task billing: %v", err))
+				}
+			}
+			err := model.MjBulkUpdateByTaskIds(legacyIDs, map[string]any{
+				"fail_reason": reason,
 				"status":      "FAILURE",
 				"progress":    "100%",
 			})
@@ -207,6 +235,18 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 				task.Progress = "100%"
 				if task.Quota != 0 {
 					shouldReturnQuota = true
+				}
+			}
+			if task.WalletUsageKey != "" {
+				if task.FailReason != "" {
+					task.Status = model.TaskStatusFailure
+				}
+				if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+					task.Progress = "100%"
+					if err := service.StageMidjourneyWalletBilling(ctx, task, preStatus); err != nil {
+						logger.LogError(ctx, common.LogText("failed to settle Midjourney task wallet: %v", err))
+					}
+					continue
 				}
 			}
 			won, err := task.UpdateWithStatus(preStatus)

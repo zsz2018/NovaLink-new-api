@@ -20,12 +20,13 @@ import { useQueryClient, useIsFetching, useQuery } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
 import { Eye, EyeOff } from 'lucide-react'
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
+import { Field, FieldError } from '@/components/ui/field'
 import {
   Select,
   SelectContent,
@@ -45,7 +46,7 @@ import { getUserGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
-import { buildSearchParams } from '../lib/filter'
+import { buildSearchParams, isValidLogUserId } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
 import { CommonLogsStats } from './common-logs-stats'
@@ -92,6 +93,7 @@ function buildSearchSourceKey(values: {
   token?: unknown
   group?: unknown
   username?: unknown
+  userId?: unknown
   requestId?: unknown
   upstreamRequestId?: unknown
   type?: unknown
@@ -104,6 +106,7 @@ function buildSearchSourceKey(values: {
     values.token,
     values.group,
     values.username,
+    JSON.stringify(values.userId),
     values.requestId,
     values.upstreamRequestId,
     Array.isArray(values.type) ? values.type.join(',') : values.type,
@@ -125,6 +128,8 @@ export function CommonLogsFilterBar<TData>(
   const queryClient = useQueryClient()
   const searchParams = route.useSearch()
   const { isAdminView: isAdmin } = useLogsViewScope()
+  const appliedUserId = isAdmin ? searchParams.userId : undefined
+  const userIdErrorId = useId()
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
   const { data: adminGroups } = useQuery({
@@ -156,6 +161,7 @@ export function CommonLogsFilterBar<TData>(
       token: searchParams.token,
       group: searchParams.group,
       username: searchParams.username,
+      userId: appliedUserId,
       requestId: searchParams.requestId,
       upstreamRequestId: searchParams.upstreamRequestId,
       type: searchParams.type,
@@ -170,6 +176,7 @@ export function CommonLogsFilterBar<TData>(
       token: searchParams.token || undefined,
       group: searchParams.group || undefined,
       username: searchParams.username || undefined,
+      userId: appliedUserId,
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
     }
@@ -186,6 +193,7 @@ export function CommonLogsFilterBar<TData>(
     searchParams.token,
     searchParams.group,
     searchParams.username,
+    appliedUserId,
     searchParams.requestId,
     searchParams.upstreamRequestId,
     searchParams.type,
@@ -195,6 +203,8 @@ export function CommonLogsFilterBar<TData>(
     draft.sourceKey === searchState.sourceKey ? draft : searchState
   const filters = activeDraft.filters
   const logType = activeDraft.logType
+  const invalidUserId =
+    filters.userId !== undefined && !isValidLogUserId(filters.userId)
 
   const handleChange = useCallback(
     (field: keyof CommonLogFilters, value: Date | string | undefined) => {
@@ -213,7 +223,12 @@ export function CommonLogsFilterBar<TData>(
 
   const handleApply = useCallback(
     (nextFilters: CommonLogFilters = filters) => {
-      const filterParams = buildSearchParams(nextFilters, 'common')
+      const userId = isAdmin ? nextFilters.userId : undefined
+      if (userId !== undefined && !isValidLogUserId(userId)) return
+      const filterParams = buildSearchParams(
+        { ...nextFilters, userId },
+        'common'
+      )
       navigate({
         to: '/usage-logs/$section',
         params: { section: 'common' },
@@ -226,7 +241,7 @@ export function CommonLogsFilterBar<TData>(
       queryClient.invalidateQueries({ queryKey: ['logs'] })
       queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
     },
-    [filters, logType, navigate, queryClient]
+    [filters, isAdmin, logType, navigate, queryClient]
   )
 
   const handleReset = useCallback(() => {
@@ -265,6 +280,7 @@ export function CommonLogsFilterBar<TData>(
   const hasExpandedFilters =
     !!filters.token ||
     !!filters.username ||
+    filters.userId !== undefined ||
     !!filters.channel ||
     !!filters.requestId ||
     !!filters.upstreamRequestId
@@ -276,6 +292,7 @@ export function CommonLogsFilterBar<TData>(
   const expandedFilterCount = [
     filters.token,
     isAdmin ? filters.username : undefined,
+    filters.userId !== undefined,
     isAdmin ? filters.channel : undefined,
     filters.requestId,
     filters.upstreamRequestId,
@@ -457,6 +474,27 @@ export function CommonLogsFilterBar<TData>(
       )}
       {isAdmin && (
         <LogsFilterField>
+          <Field data-invalid={invalidUserId || undefined} className='gap-1'>
+            <LogsFilterInput
+              aria-label={t('User ID')}
+              placeholder={t('User ID')}
+              inputMode='numeric'
+              value={filters.userId || ''}
+              aria-invalid={invalidUserId || undefined}
+              aria-describedby={invalidUserId ? userIdErrorId : undefined}
+              onChange={(e) =>
+                handleChange('userId', e.target.value || undefined)
+              }
+              onKeyDown={handleKeyDown}
+            />
+            {invalidUserId && (
+              <FieldError id={userIdErrorId}>{t('Invalid user ID')}</FieldError>
+            )}
+          </Field>
+        </LogsFilterField>
+      )}
+      {isAdmin && (
+        <LogsFilterField>
           <LogsFilterInput
             placeholder={t('Channel ID')}
             value={filters.channel || ''}
@@ -518,6 +556,7 @@ export function CommonLogsFilterBar<TData>(
       hasActiveFilters={hasAdditionalFilters}
       onSearch={() => handleApply()}
       searchLoading={fetchingLogs > 0}
+      searchDisabled={invalidUserId}
       onReset={handleReset}
     />
   )

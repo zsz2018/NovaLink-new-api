@@ -30,10 +30,30 @@ import {
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
+type DateTimeRangePreset =
+  | { label: string; unit: 'day' | 'week' | 'month' }
+  | { label: string; days: number }
+
+const calendarPresets: DateTimeRangePreset[] = [
+  { label: 'Today', unit: 'day' },
+  { label: '7 Days', days: 7 },
+  { label: 'This week', unit: 'week' },
+  { label: '30 Days', days: 30 },
+  { label: 'Current month', unit: 'month' },
+]
+const rollingPresets: DateTimeRangePreset[] = [
+  { label: '7 Days', days: 7 },
+  { label: '30 Days', days: 30 },
+  { label: '90 days', days: 90 },
+  { label: '180 days', days: 180 },
+  { label: '360 days', days: 360 },
+]
+
 interface CompactDateTimeRangePickerProps {
   start?: Date
   end?: Date
   onChange: (range: { start?: Date; end?: Date }) => void
+  presetMode?: 'calendar' | 'rolling'
   className?: string
 }
 
@@ -51,6 +71,7 @@ export function CompactDateTimeRangePicker({
   start,
   end,
   onChange,
+  presetMode = 'calendar',
   className,
 }: CompactDateTimeRangePickerProps) {
   const { t } = useTranslation()
@@ -89,31 +110,23 @@ export function CompactDateTimeRangePicker({
     setOpen(false)
   }
 
-  const applyPreset = (kind: 'today' | '7d' | 'week' | '30d' | 'month') => {
+  const presets = presetMode === 'rolling' ? rollingPresets : calendarPresets
+  const applyPreset = (preset: DateTimeRangePreset) => {
     const now = dayjs()
-    const presets = {
-      today: {
-        start: now.startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
-      },
-      '7d': {
-        start: now.subtract(6, 'day').startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
-      },
-      week: {
-        start: now.startOf('week').toDate(),
-        end: now.endOf('week').toDate(),
-      },
-      '30d': {
-        start: now.subtract(29, 'day').startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
-      },
-      month: {
-        start: now.startOf('month').toDate(),
-        end: now.endOf('month').toDate(),
-      },
+    const unit = 'unit' in preset ? preset.unit : 'day'
+    const range = {
+      start:
+        'days' in preset
+          ? now
+              .subtract(preset.days - 1, 'day')
+              .startOf('day')
+              .toDate()
+          : now.startOf(unit).toDate(),
+      end:
+        presetMode === 'rolling'
+          ? now.add(1, 'hour').toDate()
+          : now.endOf(unit).toDate(),
     }
-    const range = presets[kind]
     setDraftStart(toInputValue(range.start))
     setDraftEnd(toInputValue(range.end))
     onChange(range)
@@ -180,51 +193,18 @@ export function CompactDateTimeRangePicker({
           </div>
 
           <div className='flex flex-wrap gap-1.5'>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('today')}
-            >
-              {t('Today')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('7d')}
-            >
-              {t('7 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('week')}
-            >
-              {t('This week')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('30d')}
-            >
-              {t('30 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('month')}
-            >
-              {t('Current month')}
-            </Button>
+            {presets.map((preset) => (
+              <Button
+                key={preset.label}
+                type='button'
+                variant='secondary'
+                size='sm'
+                className='h-7 flex-1 px-2 text-xs'
+                onClick={() => applyPreset(preset)}
+              >
+                {t(preset.label)}
+              </Button>
+            ))}
           </div>
 
           <div className='flex justify-end'>

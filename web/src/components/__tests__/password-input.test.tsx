@@ -28,10 +28,21 @@ test('the visibility toggle names the action it will take and unmasks the value'
   const input = screen.getByLabelText('Password')
   expect(input).toHaveAttribute('type', 'password')
 
-  await user.click(screen.getByRole('button', { name: 'Show password' }))
+  const toggle = screen.getByRole('button', { name: 'Show password' })
+  expect(toggle).toHaveClass(
+    'inset-y-0',
+    'w-10',
+    'active:not-aria-[haspopup]:translate-y-0'
+  )
+  expect(input).toHaveClass('pe-11', '[&::-ms-reveal]:hidden')
+  await user.click(toggle)
 
   expect(input).toHaveAttribute('type', 'text')
-  expect(
-    screen.getByRole('button', { name: 'Hide password' })
-  ).toBeInTheDocument()
+  expect(input).toHaveValue('secret-value')
+  expect(toggle).toHaveAccessibleName('Hide password')
+  expect(toggle).toHaveFocus()
+
+  await user.keyboard(' ')
+  expect(input).toHaveAttribute('type', 'password')
+  expect(toggle).toHaveAccessibleName('Show password')
 })

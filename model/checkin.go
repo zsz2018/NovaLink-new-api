@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"math/rand"
 	"time"
 
@@ -56,6 +57,10 @@ func UserCheckin(userId int) (*Checkin, error) {
 	if !setting.Enabled {
 		return nil, common.NewMessage("Check-in feature is not enabled")
 	}
+	minQuota, maxQuota := setting.MinQuota, setting.MaxQuota
+	if minQuota < 0 || maxQuota < minQuota || maxQuota > common.MaxWalletQuota {
+		return nil, common.NewMessage("Check-in failed: quota update error")
+	}
 
 	// 检查今天是否已签到
 	hasChecked, err := HasCheckedInToday(userId)
@@ -67,9 +72,9 @@ func UserCheckin(userId int) (*Checkin, error) {
 	}
 
 	// 计算随机额度奖励
-	quotaAwarded := setting.MinQuota
-	if setting.MaxQuota > setting.MinQuota {
-		quotaAwarded = setting.MinQuota + rand.Intn(setting.MaxQuota-setting.MinQuota+1)
+	quotaAwarded := minQuota
+	if maxQuota > minQuota {
+		quotaAwarded += rand.Intn(maxQuota - minQuota + 1)
 	}
 
 	today := time.Now().Format("2006-01-02")
@@ -78,6 +83,27 @@ func UserCheckin(userId int) (*Checkin, error) {
 		CheckinDate:  today,
 		QuotaAwarded: quotaAwarded,
 		CreatedAt:    time.Now().Unix(),
+	}
+
+	if WalletCommissionCutoverAt() > 0 {
+		// Check-in rewards are wallet grants, never verified purchase funding.
+		key := fmt.Sprintf("wallet-checkin:%d:%s", userId, today)
+		if err := DB.Transaction(func(tx *gorm.DB) error {
+			user, err := lockWalletBalanceWithTx(tx, userId)
+			if err != nil {
+				return err
+			}
+			if err := tx.Create(checkin).Error; err != nil {
+				return common.NewMessage("Check-in failed, please try again later")
+			}
+			return writeWalletBalanceWithTx(tx, user, quotaAwarded, key, checkin.CreatedAt)
+		}); err != nil {
+			return nil, err
+		}
+		if quotaAwarded > 0 {
+			syncCreditUserQuotaCache(userId, key, "wallet check-in")
+		}
+		return checkin, nil
 	}
 
 	// 根据数据库类型选择不同的策略

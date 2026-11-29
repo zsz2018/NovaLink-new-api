@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -91,11 +92,11 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	var audioCompletionRatio float64
 	var freeModel bool
 	if !usePrice {
-		preConsumeMultiplier, err := operation_setting.InputPreConsumeMultiplier()
+		policy, err := service.ResolveUserCreditReservation(info)
 		if err != nil {
 			return hosttypes.PriceData{}, err
 		}
-		preConsumedTokens := float64(promptTokens) * preConsumeMultiplier
+		preConsumedTokens := float64(promptTokens) * policy.InputMultiplier
 		var success bool
 		var matchName string
 		modelRatio, success, matchName = ratio_setting.GetModelRatio(billingModelName)
@@ -377,10 +378,11 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, fmt.Errorf("fixed pricing is not supported for Realtime requests")
 	}
 
-	preConsumeMultiplier, err := operation_setting.InputPreConsumeMultiplier()
+	policy, err := service.ResolveUserCreditReservation(info)
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
+	preConsumeMultiplier := policy.InputMultiplier
 
 	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
 	if err != nil {

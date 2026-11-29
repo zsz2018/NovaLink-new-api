@@ -64,16 +64,24 @@ func TestMain(m *testing.M) {
 		&SystemTask{},
 		&SystemTaskLock{},
 		&UserAccessToken{},
+		&Redemption{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
 
+	if err := db.AutoMigrate(UserOperationModels()...); err != nil {
+		panic("failed to migrate user operations: " + err.Error())
+	}
 	os.Exit(m.Run())
 }
 
 func truncateTables(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
+		for _, table := range UserOperationModels() {
+			DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table)
+		}
+		DB.Exec("DELETE FROM redemptions")
 		DB.Exec("DELETE FROM tasks")
 		DB.Exec("DELETE FROM auth_flows")
 		DB.Exec("DELETE FROM external_identity_claims")

@@ -107,6 +107,7 @@ export interface GetUsersResponse {
 }
 
 export interface SearchUsersParams {
+  user_id?: number
   keyword?: string
   group?: string
   role?: string
@@ -135,6 +136,27 @@ export type ManageUserAction =
   | 'disable'
   | 'delete'
   | 'add_quota'
+
+export type BulkUserOperation =
+  | { user_ids: number[]; action: 'enable' | 'disable' }
+  | { user_ids: number[]; action: 'add_quota'; quota: number }
+
+export type BulkUserAction = BulkUserOperation['action']
+export type BulkUserPayload = BulkUserOperation & { batch_key: string }
+export interface BulkUserItemResult {
+  user_id: number
+  success: boolean
+  code: string
+  message: string
+  before_quota?: number
+  after_quota?: number
+}
+export interface BulkUserResult {
+  batch_key: string
+  action: BulkUserAction
+  completed: boolean
+  results: BulkUserItemResult[]
+}
 
 export type QuotaAdjustMode = 'add' | 'subtract' | 'override'
 
