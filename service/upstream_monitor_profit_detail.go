@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -125,6 +126,8 @@ type MonitorProfitTierSample struct {
 	Status        string                   `json:"status"`
 	Reason        string                   `json:"reason"`
 	Components    []MonitorProfitComponent `json:"components,omitempty"`
+	Operating     *MonitorOperatingResult  `json:"operating,omitempty"`
+	nominalSale   *float64
 }
 
 type MonitorProfitDetail struct {
@@ -136,6 +139,7 @@ type MonitorProfitDetail struct {
 	Components        []MonitorProfitComponent  `json:"components"`
 	TierSamples       []MonitorProfitTierSample `json:"tier_samples,omitempty"`
 	PerMillionContext *MonitorProfitNormalized  `json:"per_million_context,omitempty"`
+	OperatingEstimate *MonitorOperatingEstimate `json:"operating_estimate,omitempty"`
 }
 
 func GetMonitorProfitDetail(selection MonitorProfitSelection) (MonitorProfitDetail, error) {
@@ -162,8 +166,12 @@ func GetMonitorProfitDetail(selection MonitorProfitSelection) (MonitorProfitDeta
 	if err := model.DB.Where("account_id = ? AND confirmed = ? AND complete = ?", binding.AccountID, true, true).Order("created_at desc, id desc").Limit(1).Find(&snapshots).Error; err != nil {
 		return MonitorProfitDetail{}, err
 	}
+	operating, err := monitorOperatingEstimate(config.Scenario, time.Now())
+	if err != nil {
+		return MonitorProfitDetail{}, err
+	}
 	var detail MonitorProfitDetail
-	rows, err := monitorProfitRows(config, snapshots, &selection, &detail)
+	rows, err := monitorProfitRows(config, snapshots, &selection, &detail, operating)
 	if err != nil {
 		return detail, err
 	}
@@ -427,7 +435,7 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 			InputTokens: input, ContextTokens: input + cache,
 			LocalTier: result.LocalTier, UpstreamTier: result.UpstreamTier,
 			Revenue: result.Revenue, Cost: result.Cost, Profit: result.Profit, Margin: result.Margin,
-			Status: result.Status, Reason: result.Reason,
+			Status: result.Status, Reason: result.Reason, nominalSale: result.nominalSale,
 		}
 		if includeComponents || result.Status != "ready" {
 			breakdown := monitorProfitScenarioDetail(result, trial, account, site, &price, localExpression)

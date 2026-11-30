@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"math"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -42,7 +43,11 @@ func MonitorState() (map[string]any, error) {
 	if err := model.DB.Where("confirmed = ? AND complete = ?", true, true).Order("created_at desc, id desc").Find(&confirmed).Error; err != nil {
 		return nil, err
 	}
-	rows, err := monitorProfitRows(config, confirmed, nil, nil)
+	operating, err := monitorOperatingEstimate(config.Scenario, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	rows, err := monitorProfitRows(config, confirmed, nil, nil, operating)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +55,11 @@ func MonitorState() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion}, nil
+	state := map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion}
+	if operating != nil {
+		state["operating_estimate"] = operating
+	}
+	return state, nil
 }
 
 func commonGroupColumnMonitor() string {
@@ -60,7 +69,7 @@ func commonGroupColumnMonitor() string {
 	return "`group`"
 }
 
-func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, selection *MonitorProfitSelection, detail *MonitorProfitDetail) ([]MonitorProfitRow, error) {
+func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, selection *MonitorProfitSelection, detail *MonitorProfitDetail, operating *MonitorOperatingEstimate) ([]MonitorProfitRow, error) {
 	rows := []MonitorProfitRow{}
 	latest := map[string]model.MonitorSnapshot{}
 	for _, snapshot := range snapshots {
@@ -156,11 +165,14 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 			}
 			if detail != nil {
 				*detail = monitorExplainProfit(row, config.Scenario, account, site, matchedPrice, entries[ability.Model])
+				operating.apply(&detail.Row, detail.TierSamples)
+				detail.OperatingEstimate = operating
 			} else if matchedPrice != nil {
 				local := entries[ability.Model]
 				expression, _ := monitorLocalExpression(local)
 				row.TierSamples = monitorProfitTierSamples(row, config.Scenario, account, site, *matchedPrice, local, expression, false)
 			}
+			operating.apply(&row, row.TierSamples)
 			rows = append(rows, row)
 		}
 		if !matched && selection == nil {
@@ -198,6 +210,9 @@ func monitorCalculateProfit(row *MonitorProfitRow, scenario MonitorScenario, acc
 	if upstreamFactors.GroupRatio == nil {
 		row.Reason = "Upstream group ratio is unknown"
 		return
+	}
+	if scenario.IncludeOperatingCosts {
+		row.nominalSale = monitorKnownAmount(revenue * row.LocalRatio * scenario.USDExchange)
 	}
 	revenue = localFactors.convert(revenue)
 	cost = upstreamFactors.convert(cost)

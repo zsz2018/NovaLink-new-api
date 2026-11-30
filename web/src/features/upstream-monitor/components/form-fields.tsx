@@ -2,6 +2,7 @@ import type { Control, FieldValues, Path } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { PasswordInput } from '@/components/password-input'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import {
   FormControl,
@@ -75,7 +76,7 @@ export function MonitorField<T extends FieldValues>(props: {
   name: Path<T>
   label: string
   description?: string
-  kind?: 'text' | 'number' | 'password' | 'textarea' | 'switch'
+  kind?: 'text' | 'number' | 'password' | 'textarea' | 'switch' | 'checkbox'
   options?: MonitorOption[]
   searchable?: boolean
   onValueChange?: (value: string) => void
@@ -117,6 +118,16 @@ export function MonitorField<T extends FieldValues>(props: {
               onChange={selectOption}
               options={props.options}
               label={props.label}
+              disabled={props.disabled}
+            />
+          )
+        } else if (props.kind === 'checkbox') {
+          input = (
+            <Checkbox
+              checked={Boolean(field.value)}
+              onCheckedChange={field.onChange}
+              onBlur={field.onBlur}
+              ref={field.ref}
               disabled={props.disabled}
             />
           )

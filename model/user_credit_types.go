@@ -122,6 +122,16 @@ type UserReward struct {
 	PaidAt                int64  `json:"paid_at"`
 }
 
+// UserRegistrationGift records actual immediate gifts in the account creation
+// transaction. It survives account deletion and also records zero grants.
+type UserRegistrationGift struct {
+	UserID       int   `gorm:"primaryKey;autoIncrement:false"`
+	SignupQuota  int   `gorm:"type:bigint;not null"`
+	InviteeQuota int   `gorm:"type:bigint;not null"`
+	InviterQuota int   `gorm:"type:bigint;not null"`
+	GrantedAt    int64 `gorm:"not null;index"`
+}
+
 type UserInvitation struct {
 	ID        int64 `json:"id" gorm:"primaryKey"`
 	InviterID int   `json:"inviter_id" gorm:"index:idx_inviter_created,priority:1"`
@@ -170,5 +180,5 @@ type UserCreditAdminChange struct {
 }
 
 func UserOperationModels() []any {
-	return []any{&UserCreditConfigRecord{}, &UserAnnualLevelEpoch{}, &UserLevelPolicyRevision{}, &UserAnnualLevelState{}, &UserLevelHistory{}, &UserLevelContribution{}, &UserLevelContributionCorrection{}, &UserCreditProfile{}, &UserCreditUsage{}, &UserCreditPurchase{}, &UserReward{}, &UserRewardEvent{}, &UserQuotaAdjustmentSync{}, &UserInvitation{}, &UserRiskRegistration{}, &UserRiskState{}, &UserRiskEvent{}, &UserReferralAccount{}, &UserReferralSequence{}, &UserReferralPurchaseEvent{}, &UserReferralReward{}, &UserReferralModeChange{}, &UserReferralCutover{}, &UserReferralCutoverLot{}, &UserReferralEntry{}, &UserWithdrawal{}, &UserWithdrawalPayment{}, &WalletCommissionEpoch{}, &WalletPurchaseLot{}, &WalletUsageOperation{}, &WalletUsageAllocation{}, &WalletUsageRefund{}}
+	return []any{&UserCreditConfigRecord{}, &UserAnnualLevelEpoch{}, &UserLevelPolicyRevision{}, &UserAnnualLevelState{}, &UserLevelHistory{}, &UserLevelContribution{}, &UserLevelContributionCorrection{}, &UserCreditProfile{}, &UserCreditUsage{}, &UserCreditPurchase{}, &UserRegistrationGift{}, &UserReward{}, &UserRewardEvent{}, &UserQuotaAdjustmentSync{}, &UserInvitation{}, &UserRiskRegistration{}, &UserRiskState{}, &UserRiskEvent{}, &UserReferralAccount{}, &UserReferralSequence{}, &UserReferralPurchaseEvent{}, &UserReferralReward{}, &UserReferralModeChange{}, &UserReferralCutover{}, &UserReferralCutoverLot{}, &UserReferralEntry{}, &UserWithdrawal{}, &UserWithdrawalPayment{}, &WalletCommissionEpoch{}, &WalletPurchaseLot{}, &WalletUsageOperation{}, &WalletUsageAllocation{}, &WalletUsageRefund{}}
 }

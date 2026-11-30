@@ -185,6 +185,7 @@ export const settingsSchema = z.object({
       error: () => t('Choose who pays the fee'),
     }),
     user_group: z.string(),
+    include_operating_costs: z.boolean().optional(),
   }),
 })
 

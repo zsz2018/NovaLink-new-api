@@ -37,6 +37,8 @@ export function SettingsPanel(props: {
     defaultValues: {
       scenario: {
         ...props.config.scenario,
+        include_operating_costs:
+          props.config.scenario.include_operating_costs ?? false,
         fee_bearer:
           props.config.scenario.fee_bearer === 'unknown'
             ? undefined
@@ -71,6 +73,15 @@ export function SettingsPanel(props: {
               'Every procurement route is evaluated with the same quantities. Totals describe this comparison scenario, not historical operating profit.'
             )}
           </p>
+          <MonitorField
+            control={form.control}
+            name='scenario.include_operating_costs'
+            kind='checkbox'
+            label={t('Include operating costs')}
+            description={t(
+              'Estimate net profit using the last 30 complete Beijing calendar days'
+            )}
+          />
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
             <MonitorField
               control={form.control}

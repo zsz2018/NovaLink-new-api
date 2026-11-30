@@ -335,17 +335,18 @@ type MonitorBinding struct {
 }
 
 type MonitorScenario struct {
-	Currency      string  `json:"currency"`
-	USDExchange   float64 `json:"usd_exchange"`
-	InputTokens   int     `json:"input_tokens"` // uncached text tokens
-	OutputTokens  int     `json:"output_tokens"`
-	CacheRead     int     `json:"cache_read"`
-	CacheWrite    int     `json:"cache_write"`
-	Requests      int     `json:"requests"`
-	RevenueFactor float64 `json:"revenue_factor"` // actual receipts / issued face value
-	FeeRate       float64 `json:"fee_rate"`
-	FeeBearer     string  `json:"fee_bearer"`
-	UserGroup     string  `json:"user_group"` // optional special group price
+	Currency              string  `json:"currency"`
+	USDExchange           float64 `json:"usd_exchange"`
+	InputTokens           int     `json:"input_tokens"` // uncached text tokens
+	OutputTokens          int     `json:"output_tokens"`
+	CacheRead             int     `json:"cache_read"`
+	CacheWrite            int     `json:"cache_write"`
+	Requests              int     `json:"requests"`
+	RevenueFactor         float64 `json:"revenue_factor"` // actual receipts / issued face value
+	IncludeOperatingCosts bool    `json:"include_operating_costs,omitempty"`
+	FeeRate               float64 `json:"fee_rate"`
+	FeeBearer             string  `json:"fee_bearer"`
+	UserGroup             string  `json:"user_group"` // optional special group price
 }
 
 type MonitorBalance struct {
@@ -486,4 +487,6 @@ type MonitorProfitRow struct {
 	TierSamples   []MonitorProfitTierSample `json:"tier_samples,omitempty"`
 	Estimated     bool                      `json:"estimated"`
 	PriceSource   *MonitorPriceSource       `json:"price_source,omitempty"`
+	Operating     *MonitorOperatingResult   `json:"operating,omitempty"`
+	nominalSale   *float64
 }

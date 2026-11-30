@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 import { monitorGroupLabel } from '../lib/groups'
 import { latestMonitorSnapshots } from '../lib/jobs'
 import {
+  formatProfitAmount,
   formatProfitPercent,
   hasLossMakingTier,
   resolveProfitSelection,
@@ -38,6 +39,7 @@ import type {
   MonitorState,
 } from '../types'
 import { MonitorSelect } from './form-fields'
+import { OperatingEstimate } from './operating-estimate'
 import { ProfitDetail } from './profit-detail'
 
 export const profitColumnsClassName =
@@ -80,6 +82,9 @@ export function ProfitPanel(props: {
     ).entries(),
   ]
   const currency = props.state.config.scenario.currency
+  const operating = props.state.operating_estimate
+  const sortOrder =
+    !operating && order.startsWith('net_profit') ? 'margin_desc' : order
   const money = (value: number | null) =>
     value === null
       ? '—'
@@ -189,6 +194,9 @@ export function ProfitPanel(props: {
             )}
           </AlertDescription>
         </Alert>
+      )}
+      {operating && (
+        <OperatingEstimate estimate={operating} currency={currency} compact />
       )}
       {!rows.length ? (
         <EmptyState
@@ -349,7 +357,7 @@ export function ProfitPanel(props: {
                   aria-label={t('Filter models or channels...')}
                 />
                 <MonitorSelect
-                  value={order}
+                  value={sortOrder}
                   onChange={setOrder}
                   label={t('Sort model comparisons')}
                   options={[
@@ -357,6 +365,18 @@ export function ProfitPanel(props: {
                     { value: 'margin_asc', label: t('Lowest margin first') },
                     { value: 'cost_asc', label: t('Lowest cost first') },
                     { value: 'cost_desc', label: t('Highest cost first') },
+                    ...(operating
+                      ? [
+                          {
+                            value: 'net_profit_desc',
+                            label: t('Highest operating net profit first'),
+                          },
+                          {
+                            value: 'net_profit_asc',
+                            label: t('Lowest operating net profit first'),
+                          },
+                        ]
+                      : []),
                   ]}
                 />
               </div>
@@ -384,7 +404,7 @@ export function ProfitPanel(props: {
               data-testid='profit-model-scroll'
             >
               <StaticDataTable
-                data={sortProfitRows(filtered, order)}
+                data={sortProfitRows(filtered, sortOrder)}
                 getRowKey={(row) =>
                   JSON.stringify([
                     row.channel_id,
@@ -428,6 +448,21 @@ export function ProfitPanel(props: {
                     cellClassName: 'whitespace-normal',
                     cell: (row) => <ProfitTierMargins row={row} />,
                   },
+                  ...(operating
+                    ? [
+                        {
+                          id: 'operating-profit',
+                          header: t('Estimated operating net profit'),
+                          cellClassName: 'whitespace-normal tabular-nums',
+                          cell: (row: MonitorProfitRow) =>
+                            formatProfitAmount(
+                              row.operating?.net_profit,
+                              currency,
+                              locale
+                            ),
+                        },
+                      ]
+                    : []),
                   {
                     id: 'source',
                     header: t('Evidence'),

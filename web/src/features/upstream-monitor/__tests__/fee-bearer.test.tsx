@@ -92,6 +92,7 @@ test('cost settings save the chosen reporting currency and local user group', as
         ...settings.scenario,
         currency: 'CNY',
         user_group: 'premium',
+        include_operating_costs: false,
       },
     })
   )
@@ -118,7 +119,44 @@ test('a saved group missing from the local list remains selected until cleared',
   await waitFor(() =>
     expect(onSave).toHaveBeenCalledWith({
       ...settings,
-      scenario: { ...settings.scenario, user_group: '' },
+      scenario: {
+        ...settings.scenario,
+        user_group: '',
+        include_operating_costs: false,
+      },
+    })
+  )
+})
+
+test('operating costs are opt-in and can be saved and turned off', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const settings: MonitorConfig = {
+    ...config,
+    scenario: { ...config.scenario, fee_bearer: 'self' },
+  }
+  render(<SettingsPanel config={settings} groups={{}} onSave={onSave} />)
+  const option = screen.getByRole('checkbox', {
+    name: 'Include operating costs',
+  })
+  const save = screen.getByRole('button', { name: 'Save cost settings' })
+  expect(option).not.toBeChecked()
+  option.focus()
+  await user.keyboard(' ')
+  expect(option).toBeChecked()
+  await user.click(save)
+  await waitFor(() =>
+    expect(onSave).toHaveBeenLastCalledWith({
+      ...settings,
+      scenario: { ...settings.scenario, include_operating_costs: true },
+    })
+  )
+  await user.click(option)
+  await user.click(save)
+  await waitFor(() =>
+    expect(onSave).toHaveBeenLastCalledWith({
+      ...settings,
+      scenario: { ...settings.scenario, include_operating_costs: false },
     })
   )
 })

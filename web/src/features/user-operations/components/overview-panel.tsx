@@ -267,7 +267,13 @@ export function OverviewPanel() {
             days={data.days ?? []}
             usageAvailable={data.usage_data_available}
           />
-          <PaymentsPanel payments={data.payments} days={data.days} />
+          <PaymentsPanel
+            payments={data.payments}
+            days={data.days}
+            redeemedQuota={data.redeemed_quota}
+            redemptionCount={data.redemption_count}
+            revenueExchangeRate={data.revenue_usd_exchange_rate}
+          />
           <p className='text-muted-foreground text-sm'>
             {t(
               'Registration cohorts and invitation outcomes are observed until {{time}}',

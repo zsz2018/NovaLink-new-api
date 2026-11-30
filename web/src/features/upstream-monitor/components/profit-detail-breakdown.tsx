@@ -17,11 +17,13 @@ import type {
   MonitorProfitComponent,
   MonitorProfitDetail,
   MonitorProfitSide,
+  MonitorProfitTierSample,
 } from '../types'
 import {
   OfficialEstimateNotice,
   OfficialEstimateSource,
 } from './official-estimate'
+import { OperatingEstimate } from './operating-estimate'
 
 export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
   const { t, i18n } = useTranslation()
@@ -211,6 +213,13 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
               )}
         </p>
       </section>
+      {detail.operating_estimate && (
+        <OperatingEstimate
+          estimate={detail.operating_estimate}
+          result={detail.row.operating}
+          currency={currency}
+        />
+      )}
       {!!detail.tier_samples?.length && (
         <section
           className='space-y-3'
@@ -274,6 +283,16 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
                 header: marginLabel,
                 cell: (sample) => percent(sample.margin),
               },
+              ...(detail.operating_estimate
+                ? [
+                    {
+                      id: 'operating-profit',
+                      header: t('Estimated operating net profit'),
+                      cell: (sample: MonitorProfitTierSample) =>
+                        money(sample.operating?.net_profit),
+                    },
+                  ]
+                : []),
             ]}
           />
         </section>

@@ -648,8 +648,7 @@ func (t *Task) FinishWalletSettlement(ctx context.Context) (bool, error) {
 	delta := intent.Actual - t.Quota
 	privateData := t.PrivateData
 	privateData.WalletTerminal = nil
-	var won bool
-	var token Token
+	var won, cachePending bool
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusBillingPending).Updates(map[string]any{
 			"status": intent.Status, "quota": intent.Actual, "private_data": privateData,
@@ -659,14 +658,16 @@ func (t *Task) FinishWalletSettlement(ctx context.Context) (bool, error) {
 		}
 		won = true
 		var err error
-		token, err = applyTaskTokenDeltaWithTx(tx, t.UserId, t.PrivateData.TokenId, delta)
+		cachePending, err = applyTaskWalletTokenDeltaWithTx(tx, t.UserId, t.PrivateData.TokenId, delta, t.PrivateData.WalletUsageKey)
 		return err
 	})
 	if err != nil || !won {
 		return false, err
 	}
 	t.Status, t.Quota, t.PrivateData = intent.Status, intent.Actual, privateData
-	syncTaskTokenDelta(token, delta)
+	if cachePending {
+		tryFinishTaskWalletTokenCache(ctx, t.UserId, t.PrivateData.WalletUsageKey)
+	}
 	return true, nil
 }
 
@@ -689,12 +690,59 @@ func applyTaskTokenDeltaWithTx(tx *gorm.DB, userID, tokenID, delta int) (Token, 
 	}).Error
 }
 
-func syncTaskTokenDelta(token Token, delta int) {
-	if token.Id > 0 && common.RedisEnabled {
-		if _, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, int64(-delta)); err != nil {
-			common.SysError(common.LogText("failed to synchronize settled task token quota: %s", err.Error()))
-		}
+// applyTaskWalletTokenDeltaWithTx records the SQL delta and leaves a durable
+// cache-only delivery on the same wallet operation as the terminal task.
+func applyTaskWalletTokenDeltaWithTx(tx *gorm.DB, userID, tokenID, delta int, operationKey string) (bool, error) {
+	token, err := applyTaskTokenDeltaWithTx(tx, userID, tokenID, delta)
+	if err != nil || token.Id == 0 || !common.RedisEnabled {
+		return false, err
 	}
+	result := tx.Model(&WalletUsageOperation{}).
+		Where("operation_key = ? AND user_id = ? AND state IN ? AND sync_actual IS NULL", operationKey, userID, []string{walletUsageSettled, walletUsageCancelled}).
+		Where("(sync_pending = ? OR sync_pending IS NULL) AND (sync_token_applied = ? OR sync_token_applied IS NULL)", false, false).
+		UpdateColumns(map[string]any{
+			"sync_token_id": token.Id, "sync_token_delta": delta, "sync_token_applied": true, "sync_pending": true,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return false, ErrWalletUsageConflict
+	}
+	return true, prepareWalletTokenCache(tx.Statement.Context, token, taskWalletTokenCacheMarker(operationKey))
+}
+
+func tryFinishTaskWalletTokenCache(ctx context.Context, userID int, operationKey string) {
+	if err := finishTaskWalletTokenCache(ctx, userID, operationKey); err != nil {
+		common.SysError(common.LogText("failed to synchronize settled task token quota: %s", err.Error()))
+	}
+}
+
+// finishTaskWalletTokenCache replays only cache delivery. A terminal task's
+// wallet and SQL token changes have already committed in the initial attempt.
+func finishTaskWalletTokenCache(ctx context.Context, userID int, operationKey string) error {
+	db := DB.WithContext(ctx)
+	var operation WalletUsageOperation
+	err := db.Where("operation_key = ? AND user_id = ? AND sync_actual IS NULL AND sync_token_applied = ? AND sync_pending = ?", operationKey, userID, true, true).
+		Take(&operation).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !common.RedisEnabled {
+		return errors.New("Redis is disabled during task token quota cache delivery")
+	}
+	var token Token
+	err = db.Select("id", "key").Where("id = ? AND user_id = ?", operation.SyncTokenID, userID).Take(&token).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err := applyPreparedWalletTokenCache(ctx, token, taskWalletTokenCacheMarker(operationKey), operation.SyncTokenDelta); err != nil {
+		return err
+	}
+	return db.Model(&operation).UpdateColumn("sync_pending", false).Error
 }
 
 // TaskBulkUpdateByID performs an unconditional bulk UPDATE by primary key IDs.

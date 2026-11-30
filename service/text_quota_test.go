@@ -101,6 +101,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db, logDB)
 			t.Run("durable_wallet_finalization", testDurableSyncWalletFinalization)
+			t.Run("wallet_hold_reconciliation", testWalletHoldReconciliation)
 		})
 	}
 }
@@ -174,7 +175,7 @@ func testDurableSyncWalletFinalization(t *testing.T) {
 	}))
 	t.Cleanup(func() { require.NoError(t, update.Remove("test_fail_sync_wallet_updates")) })
 
-	// A request with no committed intent cannot be recovered by the worker.
+	// The primary is unavailable when the request tries to persist the known actual.
 	failIntent = true
 	err := SettleBilling(ctx, info, actual)
 	require.ErrorIs(t, err, injected)
@@ -185,10 +186,16 @@ func testDurableSyncWalletFinalization(t *testing.T) {
 	assert.False(t, info.Billing.NeedsRefund())
 	assertBalances(1000-held, 1000-held)
 
+	worked, retry := unstagedWalletSettlements.retryNext(t.Context())
+	assert.True(t, worked)
+	assert.True(t, retry)
 	failIntent = false
-	err = SettleBilling(ctx, info, actual)
-	require.ErrorIs(t, err, injected)
-	assert.ErrorContains(t, err, "wallet settlement pending")
+	worked, retry = unstagedWalletSettlements.retryNext(t.Context())
+	assert.True(t, worked)
+	assert.False(t, retry)
+	pending, err = model.HasPendingSyncWalletSettlements()
+	require.NoError(t, err)
+	assert.True(t, pending)
 	assert.False(t, info.Billing.NeedsRefund())
 	info.Billing.Refund(ctx)
 	require.ErrorIs(t, model.CancelWalletUsage(userID, info.WalletUsageKey), model.ErrWalletUsageConflict)
@@ -217,6 +224,11 @@ func testDurableSyncWalletFinalization(t *testing.T) {
 	assert.Zero(t, finalized)
 	assert.Equal(t, 1, failed)
 	assertBalances(1000-actual, 1000-held)
+	var committed model.WalletUsageOperation
+	require.NoError(t, model.DB.Where("operation_key = ?", info.WalletUsageKey).Take(&committed).Error)
+	var beforeRetry model.UserCreditUsage
+	require.NoError(t, model.DB.Where("user_id = ? AND request_id = ?", userID, info.WalletUsageKey).Take(&beforeRetry).Error)
+	assert.Equal(t, committed.FinalizedAt, beforeRetry.CreatedAt)
 
 	writePolicy(103, 25)
 	failToken = false
@@ -246,6 +258,79 @@ func testDurableSyncWalletFinalization(t *testing.T) {
 	assert.Equal(t, "trusted", events[0].LevelID)
 	assert.Equal(t, 15.0, events[0].Percentage)
 	assert.EqualValues(t, 180, events[0].DelaySeconds)
+}
+
+func testWalletHoldReconciliation(t *testing.T) {
+	enableWalletBillingIntegration(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Task{}, &model.Midjourney{}))
+	const userID, inviterID = 8111, 8103
+	seedUser(t, userID, 1000)
+	lot := model.WalletPurchaseLot{UserID: userID, SourceKey: "reconcile-wallet-lot", CreditedQuota: 1000, AvailableQuota: 1000, CreatedAt: time.Now().Unix(),
+		CommissionInviterID: inviterID, CommissionLevelID: "trusted", CommissionPercentage: common.GetPointer(15.0), CommissionPolicyVersion: 101}
+	require.NoError(t, model.DB.Create(&lot).Error)
+	keys := []string{newWalletUsageKey(), newWalletUsageKey(), newWalletUsageKey(), newWalletUsageKey()}
+	for _, key := range keys {
+		reserved, err := model.ReserveWalletUsage(userID, key, 100)
+		require.NoError(t, err)
+		require.True(t, reserved)
+	}
+	task := model.Task{UserId: userID, TaskID: "reconciliation-active", Status: model.TaskStatusInProgress, PrivateData: model.TaskPrivateData{WalletUsageKey: keys[1]}}
+	require.NoError(t, model.DB.Create(&task).Error)
+	mj := model.Midjourney{UserId: userID, MjId: "reconciliation-midjourney", Status: model.TaskStatusBillingPending, WalletUsageKey: keys[2]}
+	require.NoError(t, model.DB.Create(&mj).Error)
+	require.NoError(t, model.StageSyncWalletSettlement(userID, keys[3], 60, 0, 0))
+
+	config, err := model.GetUserCreditConfig()
+	require.NoError(t, err)
+	config.Referral.Mode = model.UserReferralBasisPurchase
+	before, err := model.PreviewUserCreditPolicyWithCutover(config, 0, 10)
+	require.NoError(t, err)
+	require.NotNil(t, before.CommissionCutover)
+	assert.Equal(t, 4, before.CommissionCutover.BlockingHoldCount)
+
+	held, err := model.ListHeldWalletOperations(t.Context(), 0, 1)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, keys[0], held[0].OperationKey)
+	following, err := model.ListHeldWalletOperations(t.Context(), held[0].ID, 10)
+	require.NoError(t, err)
+	require.Len(t, following, 3)
+	assert.Equal(t, task.ID, following[0].TaskID)
+	assert.Equal(t, mj.Id, following[1].MidjourneyID)
+	require.NotNil(t, following[2].SyncActual)
+	assert.Equal(t, 60, *following[2].SyncActual)
+
+	for _, row := range append(held, following...) {
+		release := model.WalletHoldRelease{ID: row.ID, OperationKey: row.OperationKey, UserID: row.UserID, Quota: row.Quota, Version: row.Version,
+			Operator: "wallet-test-operator", Evidence: "incident-313: upstream confirmed no billable work"}
+		require.ErrorIs(t, model.ReleaseWalletHold(t.Context(), release), model.ErrWalletUsageConflict)
+		release.ConfirmedWritersStopped = true
+		if row.OperationKey != keys[0] {
+			require.ErrorIs(t, model.ReleaseWalletHold(t.Context(), release), model.ErrWalletUsageConflict)
+			continue
+		}
+		release.Version++
+		require.ErrorIs(t, model.ReleaseWalletHold(t.Context(), release), model.ErrWalletUsageConflict)
+		release.Version--
+		require.NoError(t, model.ReleaseWalletHold(t.Context(), release))
+		require.NoError(t, model.ReleaseWalletHold(t.Context(), release))
+		release.Quota--
+		require.ErrorIs(t, model.ReleaseWalletHold(t.Context(), release), model.ErrWalletUsageConflict)
+		var saved model.WalletUsageOperation
+		require.NoError(t, model.DB.First(&saved, row.ID).Error)
+		assert.Equal(t, release.Operator, saved.ReleaseOperator)
+		assert.Equal(t, release.Evidence, saved.ReleaseEvidence)
+		assert.Equal(t, row.Quota, saved.ReleaseQuota)
+	}
+	require.NoError(t, model.DB.First(&lot, lot.ID).Error)
+	assert.Equal(t, 700, lot.AvailableQuota)
+	quota, err := model.GetUserQuota(userID, true)
+	require.NoError(t, err)
+	assert.Equal(t, 700, quota)
+	after, err := model.PreviewUserCreditPolicyWithCutover(config, 0, 10)
+	require.NoError(t, err)
+	require.NotNil(t, after.CommissionCutover)
+	assert.Equal(t, 3, after.CommissionCutover.BlockingHoldCount)
 }
 
 func TestDurableWalletTokenCacheRetry(t *testing.T) {

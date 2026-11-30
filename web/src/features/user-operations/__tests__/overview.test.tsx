@@ -910,6 +910,76 @@ it('shows an empty state for missing daily data and keeps the table view availab
   expect(within(screen.getByRole('table')).getByText('No Data')).toBeVisible()
 })
 
+it('reports successful redemption receipts for the selected period, including a zero total', async () => {
+  const data = { ...overview(), redeemed_quota: 625000, redemption_count: 3 }
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: true, data } })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { ...data, redeemed_quota: 0, redemption_count: 0 },
+      },
+    })
+  renderOverview()
+
+  const receipts = await within(
+    await screen.findByRole('region', { name: 'Payment analysis' })
+  ).findByRole('region', { name: 'Redemption code receipts' })
+  expect(within(receipts).getByText('$1.25')).toBeVisible()
+  expect(within(receipts).getByText('3')).toBeVisible()
+  expect(screen.getByText('No verified payment receipts')).toBeVisible()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Today' }))
+  expect(await within(receipts).findByText('$0')).toBeVisible()
+  expect(within(receipts).getByText('0')).toBeVisible()
+})
+
+it('shows daily CNY revenue, excluded payments and the redemption trend from the same day rows', () => {
+  render(
+    <PaymentsPanel
+      payments={[]}
+      redeemedQuota={500000}
+      redemptionCount={1}
+      revenueExchangeRate={8}
+      days={[
+        operationsDay({
+          redemption_count: 1,
+          revenue: {
+            verified_cny: 80,
+            redemption_cny: 8,
+            total_cny: 88,
+            included_count: 2,
+            excluded_count: 3,
+          },
+        }),
+        operationsDay({
+          date: '2026-11-26',
+          redemption_count: 0,
+          revenue: {
+            verified_cny: 0,
+            redemption_cny: 0,
+            total_cny: 0,
+            included_count: 0,
+            excluded_count: 0,
+          },
+        }),
+      ]}
+    />
+  )
+  const table = screen.getByRole('table', { name: 'Daily total revenue' })
+  const partialDay = within(table).getByRole('row', { name: /^2026-11-25/ })
+  for (const value of ['80', '8', '88', 'Partial total · 3 excluded', '2']) {
+    expect(within(partialDay).getByText(value)).toBeVisible()
+  }
+  expect(
+    within(table).getByRole('row', { name: '2026-11-26 0 0 0 0' })
+  ).toBeVisible()
+  expect(screen.getByText('Site exchange rate: 1 USD = 8 CNY')).toBeVisible()
+  expect(
+    screen.getByLabelText('Daily redemption code receipts (CNY)')
+  ).toBeVisible()
+})
+
 it('keeps verified receipt precision and changes both chart and table to the selected currency', async () => {
   const usd = verifiedPayment()
   const cny = verifiedPayment({
@@ -920,6 +990,8 @@ it('keeps verified receipt precision and changes both chart and table to the sel
   })
   render(
     <PaymentsPanel
+      redeemedQuota={0}
+      redemptionCount={0}
       payments={[usd, cny]}
       days={[
         operationsDay({ payments: [usd, cny] }),
@@ -970,7 +1042,14 @@ it('keeps verified receipt precision and changes both chart and table to the sel
 it('keeps unknown recorded amounts visible without a currency or a verified receipt total', () => {
   const data = overview()
   data.payments[0].recorded_amount = null
-  render(<PaymentsPanel payments={data.payments} days={[]} />)
+  render(
+    <PaymentsPanel
+      payments={data.payments}
+      days={[]}
+      redeemedQuota={0}
+      redemptionCount={0}
+    />
+  )
   const recorded = screen.getByRole('table', {
     name: 'Recorded payment amounts by provider',
   })
@@ -989,6 +1068,8 @@ it('keeps unknown recorded amounts visible without a currency or a verified rece
 it('shows a verified zero amount and an unknown verified amount as different values', () => {
   render(
     <PaymentsPanel
+      redeemedQuota={0}
+      redemptionCount={0}
       payments={[
         verifiedPayment({ verified_amount: 0 }),
         verifiedPayment({ provider: 'creem', verified_amount: null }),

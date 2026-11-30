@@ -51,11 +51,15 @@ export function sortProfitRows(
   rows: MonitorProfitRow[],
   order: string
 ): MonitorProfitRow[] {
-  const field = order.startsWith('cost') ? 'cost' : 'margin'
   const direction = order.endsWith('asc') ? 1 : -1
+  const value = (row: MonitorProfitRow) => {
+    if (order.startsWith('net_profit')) return row.operating?.net_profit ?? null
+    if (order.startsWith('cost')) return row.cost
+    return row.margin
+  }
   return [...rows].sort((left, right) => {
-    const leftValue = left[field]
-    const rightValue = right[field]
+    const leftValue = value(left)
+    const rightValue = value(right)
     if (leftValue === null || !Number.isFinite(leftValue)) {
       return rightValue === null || !Number.isFinite(rightValue) ? 0 : 1
     }

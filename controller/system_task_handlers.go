@@ -27,8 +27,8 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 }
 
-// syncWalletSettlementHandler retries only synchronous intents that have
-// already committed, independently of vendor task polling.
+// syncWalletSettlementHandler retries committed synchronous intents and
+// token cache delivery for terminal tasks, independently of vendor polling.
 type syncWalletSettlementHandler struct{}
 
 func (syncWalletSettlementHandler) Type() string { return model.SystemTaskTypeSyncWalletSettlement }

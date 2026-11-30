@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -38,15 +39,25 @@ type UserOperationsPayments struct {
 	Evidence       string   `json:"evidence"`
 }
 
+type UserOperationsDailyRevenue struct {
+	VerifiedCNY   *float64 `json:"verified_cny"`
+	RedemptionCNY *float64 `json:"redemption_cny"`
+	TotalCNY      *float64 `json:"total_cny"`
+	IncludedCount int64    `json:"included_count"`
+	ExcludedCount int64    `json:"excluded_count"`
+}
+
 type UserOperationsDay struct {
-	Date             string                   `json:"date"`
-	Registrations    int64                    `json:"registrations"`
-	Requests         int64                    `json:"requests"`
-	ConsumedQuota    int64                    `json:"consumed_quota"`
-	RedeemedQuota    int64                    `json:"redeemed_quota"`
-	OnlineTopupQuota int64                    `json:"online_topup_quota"`
-	PurchasedQuota   int64                    `json:"purchased_quota"`
-	Payments         []UserOperationsPayments `json:"payments"`
+	Date             string                      `json:"date"`
+	Registrations    int64                       `json:"registrations"`
+	Requests         int64                       `json:"requests"`
+	ConsumedQuota    int64                       `json:"consumed_quota"`
+	RedeemedQuota    int64                       `json:"redeemed_quota"`
+	RedemptionCount  int64                       `json:"redemption_count"`
+	Revenue          *UserOperationsDailyRevenue `json:"revenue"`
+	OnlineTopupQuota int64                       `json:"online_topup_quota"`
+	PurchasedQuota   int64                       `json:"purchased_quota"`
+	Payments         []UserOperationsPayments    `json:"payments"`
 }
 
 type UserOperationsPurchaseSummary struct {
@@ -100,6 +111,7 @@ type UserOperationsOverview struct {
 	PurchasingUsers            int64                              `json:"purchasing_users"`
 	RedeemedQuota              int64                              `json:"redeemed_quota"`
 	RedemptionCount            int64                              `json:"redemption_count"`
+	RevenueUSDExchangeRate     *float64                           `json:"revenue_usd_exchange_rate"`
 	UsageDataAvailable         bool                               `json:"usage_data_available"`
 	UsageGranularity           string                             `json:"usage_granularity"`
 	Payments                   []UserOperationsPayments           `json:"payments" gorm:"-"`
@@ -131,6 +143,10 @@ func userOperationsWalletPurchases() *gorm.DB {
 		Where("t.status = ? AND t.user_id > 0 AND t.complete_time > 0", common.TopUpStatusSuccess).
 		Where("NOT EXISTS (?)", DB.Model(&SubscriptionOrder{}).Select("1").Where("trade_no = t.trade_no")).
 		Select("t.id, t.user_id, t.complete_time AS timestamp, "+expression+" AS quota", PaymentProviderCreem, PaymentProviderStripe, common.QuotaPerUnit, common.QuotaPerUnit)
+}
+
+func successfulWalletRedemptions(db *gorm.DB) *gorm.DB {
+	return db.Unscoped().Model(&Redemption{}).Where("status = ? AND used_user_id > 0 AND quota > 0 AND redeemed_time > 0", common.RedemptionCodeStatusUsed)
 }
 
 func GetUserOperationsOverview(period UserOperationsRange) (*UserOperationsOverview, error) {
@@ -210,7 +226,7 @@ func GetUserOperationsOverview(period UserOperationsRange) (*UserOperationsOverv
 	for i := range purchases {
 		purchases[i].Kind = "topup"
 	}
-	redemptions := DB.Unscoped().Model(&Redemption{}).Where("status = ? AND used_user_id > 0 AND quota > 0 AND redeemed_time > 0", common.RedemptionCodeStatusUsed)
+	redemptions := successfulWalletRedemptions(DB)
 	var redeemed []operationsPurchase
 	if err = redemptions.Session(&gorm.Session{}).Select("id, used_user_id AS user_id, redeemed_time AS timestamp, quota").Where("redeemed_time >= ? AND redeemed_time < ?", period.Start, cutoff).Scan(&redeemed).Error; err != nil {
 		return nil, err
@@ -219,7 +235,9 @@ func GetUserOperationsOverview(period UserOperationsRange) (*UserOperationsOverv
 		redeemed[i].Kind = "redemption"
 		result.RedeemedQuota += redeemed[i].Quota.IntPart()
 		result.RedemptionCount++
-		byDate[time.Unix(redeemed[i].Timestamp, 0).In(location).Format("2006-01-02")].RedeemedQuota += redeemed[i].Quota.IntPart()
+		day := byDate[time.Unix(redeemed[i].Timestamp, 0).In(location).Format("2006-01-02")]
+		day.RedeemedQuota += redeemed[i].Quota.IntPart()
+		day.RedemptionCount++
 	}
 	purchases = append(purchases, redeemed...)
 	firstPurchase := make(map[int]int64)
@@ -478,6 +496,62 @@ func populateUserOperationsPayments(result *UserOperationsOverview, days map[str
 			result.Payments = rows
 		} else {
 			days[date].Payments = rows
+		}
+	}
+	// Build the CNY report from the same decimal payment groups as the receipt
+	// breakdown, before converting either subtotal to a JSON number.
+	rate := operation_setting.USDExchangeRate
+	exchange := decimal.Zero
+	if finiteCreditNumber(rate, 1e-12, 1e15) {
+		result.RevenueUSDExchangeRate = &rate
+		exchange = decimal.NewFromFloat(rate)
+	}
+	quotaPerUnit := common.QuotaPerUnit
+	validQuotaUnit := finiteCreditNumber(quotaPerUnit, 1e-12, 1e15)
+	if start < end {
+		lastDate := time.Unix(end-1, 0).In(location).Format("2006-01-02")
+		for date, day := range days {
+			if date > lastDate {
+				continue
+			}
+			revenue := &UserOperationsDailyRevenue{}
+			var verifiedCount, excludedPayments int64
+			verified := decimal.Zero
+			for key, sum := range groups[date] {
+				switch {
+				case !sum.Known || key.Evidence != "verified_callback":
+					excludedPayments += sum.Count
+				case key.Currency == "CNY":
+					verified = verified.Add(sum.Amount)
+					verifiedCount += sum.Count
+				case key.Currency == "USD" && exchange.IsPositive():
+					verified = verified.Add(sum.Amount.Mul(exchange))
+					verifiedCount += sum.Count
+				default:
+					excludedPayments += sum.Count
+				}
+			}
+			if verifiedCount > 0 || excludedPayments == 0 {
+				cny := verified.InexactFloat64()
+				revenue.VerifiedCNY = &cny
+			}
+			revenue.IncludedCount, revenue.ExcludedCount = verifiedCount, excludedPayments
+			redemption := decimal.Zero
+			if day.RedemptionCount == 0 || exchange.IsPositive() && validQuotaUnit {
+				if day.RedemptionCount > 0 {
+					redemption = decimal.NewFromInt(day.RedeemedQuota).Mul(exchange).DivRound(decimal.NewFromFloat(quotaPerUnit), 16)
+				}
+				cny := redemption.InexactFloat64()
+				revenue.RedemptionCNY = &cny
+				revenue.IncludedCount += day.RedemptionCount
+			} else {
+				revenue.ExcludedCount += day.RedemptionCount
+			}
+			if revenue.IncludedCount > 0 || revenue.ExcludedCount == 0 {
+				total := verified.Add(redemption).InexactFloat64()
+				revenue.TotalCNY = &total
+			}
+			day.Revenue = revenue
 		}
 	}
 	return nil

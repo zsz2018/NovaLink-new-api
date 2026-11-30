@@ -97,12 +97,16 @@ func (w *WalletFunding) settleActual(actual int) error {
 }
 
 func (w *WalletFunding) settleSyncActual(actual, tokenID, tokenDelta int) error {
-	if err := refundWithRetry(func() error {
-		return model.StageSyncWalletSettlement(w.userId, w.usageKey, actual, tokenID, tokenDelta)
-	}); err != nil {
+	intent := syncWalletIntent{userID: w.userId, operationKey: w.usageKey, actual: actual, tokenID: tokenID, tokenDelta: tokenDelta}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := refundWithRetry(func() error { return intent.stage(ctx) }); err != nil {
+		if !errors.Is(err, model.ErrWalletUsageConflict) && !unstagedWalletSettlements.enqueue(intent) {
+			common.SysError(common.LogText("wallet settlement intent could not enter the retry queue for %s: %s", w.usageKey, err.Error()))
+		}
 		return fmt.Errorf("could not confirm settlement intent for wallet operation %s: %w", w.usageKey, err)
 	}
-	return model.FinishSyncWalletSettlement(context.Background(), w.userId, w.usageKey, actual)
+	return model.FinishSyncWalletSettlement(ctx, w.userId, w.usageKey, actual)
 }
 
 func (w *WalletFunding) adjustHold(target int) error {

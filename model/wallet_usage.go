@@ -139,6 +139,11 @@ type WalletUsageOperation struct {
 	SyncTokenDelta   int `gorm:"type:bigint"`
 	SyncTokenApplied bool
 	SyncPending      bool `gorm:"index:idx_wallet_usage_sync_pending"`
+
+	// An explicit maintenance release writes its evidence in the balance transaction.
+	ReleaseOperator string `gorm:"type:varchar(128)"`
+	ReleaseEvidence string `gorm:"type:varchar(512)"`
+	ReleaseQuota    int    `gorm:"type:bigint"`
 }
 
 // LotID zero represents quota without an eligible funding source, including
@@ -355,7 +360,11 @@ func validWalletUsageTarget(userID int, operationKey string, target int) bool {
 		strings.TrimSpace(operationKey) != "" && len(operationKey) <= 128
 }
 
-func changeWalletUsage(ctx context.Context, userID int, operationKey string, target int, action string) (syncPending bool, err error) {
+func changeWalletUsage(ctx context.Context, userID int, operationKey string, target int, action string) (bool, error) {
+	return changeWalletUsageWithRelease(ctx, userID, operationKey, target, action, nil)
+}
+
+func changeWalletUsageWithRelease(ctx context.Context, userID int, operationKey string, target int, action string, release *WalletHoldRelease) (syncPending bool, err error) {
 	if !validWalletUsageTarget(userID, operationKey, target) {
 		return false, ErrWalletUsageConflict
 	}
@@ -378,9 +387,16 @@ func changeWalletUsage(ctx context.Context, userID int, operationKey string, tar
 			return err
 		}
 		now := common.GetTimestamp()
-		operation, err := walletUsageForUpdate(tx, userID, operationKey, now, !syncSettlement)
+		operation, err := walletUsageForUpdate(tx, userID, operationKey, now, !syncSettlement && release == nil)
 		if err != nil {
 			return err
+		}
+		if release != nil {
+			replayed, err := release.checkWithTx(tx, operation)
+			if err != nil || replayed {
+				return err
+			}
+			operation.ReleaseOperator, operation.ReleaseEvidence, operation.ReleaseQuota = release.Operator, release.Evidence, operation.Quota
 		}
 		if syncSettlement {
 			if operation.SyncActual == nil || *operation.SyncActual != target {
@@ -392,6 +408,16 @@ func changeWalletUsage(ctx context.Context, userID int, operationKey string, tar
 		if operation.State != walletUsageHeld {
 			if operation.State == action && operation.Quota == target {
 				syncPending = syncSettlement && operation.SyncPending
+				if syncPending && target > 0 {
+					// Older pending settlements may have committed the wallet
+					// before recording usage. Keep their original settlement day.
+					var usage UserCreditUsage
+					err := tx.Select("id").Where("user_id = ? AND request_id = ?", userID, operationKey).Take(&usage).Error
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return recordSyncWalletUsageWithTx(tx, operation)
+					}
+					return err
+				}
 				return nil
 			}
 			return ErrWalletUsageConflict
@@ -438,6 +464,13 @@ func changeWalletUsage(ctx context.Context, userID int, operationKey string, tar
 			if err := recordWalletUsageCommissionWithTx(tx, operation, config, now); err != nil {
 				return err
 			}
+			if syncSettlement {
+				// Usage and the settlement timestamp commit together, before
+				// independently retryable token accounting and cache delivery.
+				if err := recordSyncWalletUsageWithTx(tx, operation); err != nil {
+					return err
+				}
+			}
 		}
 		if delta != 0 && common.RedisEnabled {
 			cacheKey = key
@@ -478,10 +511,14 @@ func CancelWalletUsage(userID int, operationKey string) error {
 // StageSyncWalletSettlement commits the actual charge before attempting any
 // final wallet or token mutations. The same wallet lock serializes cancellation.
 func StageSyncWalletSettlement(userID int, operationKey string, actual, tokenID, tokenDelta int) error {
+	return StageSyncWalletSettlementContext(context.Background(), userID, operationKey, actual, tokenID, tokenDelta)
+}
+
+func StageSyncWalletSettlementContext(ctx context.Context, userID int, operationKey string, actual, tokenID, tokenDelta int) error {
 	if !validWalletUsageTarget(userID, operationKey, actual) || tokenDelta < -common.MaxWalletQuota || tokenDelta > actual || (tokenDelta != 0 && tokenID <= 0) {
 		return ErrWalletUsageConflict
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := lockWalletBalanceWithTx(tx, userID); err != nil {
 			return err
 		}
@@ -504,8 +541,19 @@ func StageSyncWalletSettlement(userID int, operationKey string, actual, tokenID,
 	})
 }
 
-// FinishSyncWalletSettlement retries wallet settlement, token accounting, and
-// the durable usage fact until all three have succeeded.
+func recordSyncWalletUsageWithTx(tx *gorm.DB, operation WalletUsageOperation) error {
+	if operation.FinalizedAt <= 0 {
+		return ErrWalletUsageConflict
+	}
+	var user User
+	if err := tx.First(&user, operation.UserID).Error; err != nil {
+		return err
+	}
+	return recordUserCreditUsageWithTx(tx, user, operation.OperationKey, operation.Quota, operation.FinalizedAt)
+}
+
+// FinishSyncWalletSettlement commits wallet and usage facts together and
+// retries token accounting and cache delivery independently.
 func FinishSyncWalletSettlement(ctx context.Context, userID int, operationKey string, actual int) error {
 	syncPending, err := changeWalletUsage(ctx, userID, operationKey, actual, walletUsageSyncSettle)
 	if err != nil {
@@ -533,7 +581,7 @@ func FinishSyncWalletSettlement(ctx context.Context, userID int, operationKey st
 		if !common.RedisEnabled || token.Id == 0 {
 			return nil
 		}
-		return prepareSyncWalletTokenCache(ctx, token, operationKey)
+		return prepareWalletTokenCache(ctx, token, syncWalletTokenCacheMarker(operationKey))
 	})
 	if err != nil {
 		return fmt.Errorf("token quota adjustment pending for wallet operation %s: %w", operationKey, err)
@@ -541,29 +589,9 @@ func FinishSyncWalletSettlement(ctx context.Context, userID int, operationKey st
 	if err := finishSyncWalletTokenCache(ctx, userID, operationKey); err != nil {
 		return fmt.Errorf("token quota cache delivery pending for wallet operation %s: %w", operationKey, err)
 	}
-	if actual > 0 {
-		if err := RecordUserOperationsUsage(userID, operationKey, actual, common.GetTimestamp()); err != nil {
-			return fmt.Errorf("usage fact pending for wallet operation %s: %w", operationKey, err)
-		}
-	}
 	return DB.WithContext(ctx).Model(&WalletUsageOperation{}).
 		Where("operation_key = ? AND user_id = ? AND sync_pending = ? AND sync_token_applied = ?", operationKey, userID, true, true).
 		UpdateColumn("sync_pending", false).Error
-}
-
-// Mark the exact warm hash before SQL commits. The existing hydration fence
-// prevents a replacement hash from loading a pre-commit balance while we write.
-func prepareSyncWalletTokenCache(ctx context.Context, token Token, operationKey string) error {
-	const script = `
-redis.call('SET', KEYS[2], '1', 'EX', ARGV[3])
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') == tonumber(ARGV[1])
-  and redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 1
-  and redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 1 then
-  redis.call('HSETNX', KEYS[1], ARGV[2], 'prepared')
-end
-return 1`
-	return common.RDB.Eval(ctx, script, []string{getTokenCacheKey(token.Key), getTokenCacheFenceKey(token.Key)},
-		token.Id, "WalletSettlement:"+operationKey, tokenCacheFenceSeconds).Err()
 }
 
 // The marker shares the hash lifetime. Retrying a lost Redis response or a
@@ -586,23 +614,7 @@ func finishSyncWalletTokenCache(ctx context.Context, userID int, operationKey st
 		}
 	}
 	if token.Id > 0 {
-		const script = `
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[1])
-  or redis.call('HGET', KEYS[1], ARGV[2]) ~= 'prepared' then
-  return 0
-end
-redis.call('HINCRBY', KEYS[1], 'RemainQuota', ARGV[3])
-local used = redis.pcall('HINCRBY', KEYS[1], 'UsedQuota', ARGV[4])
-if type(used) == 'table' and used.err then
-  redis.call('HINCRBY', KEYS[1], 'RemainQuota', ARGV[4])
-  return used
-end
-redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[5], ARGV[2], 'applied')
-return 1`
-		if err := common.RDB.Eval(ctx, script, []string{getTokenCacheKey(token.Key)},
-			token.Id, "WalletSettlement:"+operationKey, -operation.SyncTokenDelta, operation.SyncTokenDelta, common.GetTimestamp()).Err(); err != nil {
-			return err
-		}
+		return applyPreparedWalletTokenCache(ctx, token, syncWalletTokenCacheMarker(operationKey), operation.SyncTokenDelta)
 	}
 	return nil
 }
@@ -623,7 +635,7 @@ func RetrySyncWalletSettlements(ctx context.Context) (finalized, failed int, err
 	var firstErr error
 	for {
 		var batch []WalletUsageOperation
-		if err := DB.WithContext(ctx).Select("id", "operation_key", "user_id", "sync_actual").
+		if err := DB.WithContext(ctx).Select("id", "operation_key", "user_id", "sync_actual", "sync_token_applied").
 			Where("sync_pending = ? AND id > ?", true, afterID).Order("id").Limit(100).Find(&batch).Error; err != nil {
 			return finalized, failed, errors.Join(firstErr, err)
 		}
@@ -636,10 +648,13 @@ func RetrySyncWalletSettlements(ctx context.Context) (finalized, failed int, err
 			}
 			afterID = operation.ID
 			var err error
-			if operation.SyncActual == nil {
-				err = fmt.Errorf("missing actual quota for wallet operation %s", operation.OperationKey)
-			} else {
+			switch {
+			case operation.SyncActual != nil:
 				err = FinishSyncWalletSettlement(ctx, operation.UserID, operation.OperationKey, *operation.SyncActual)
+			case operation.SyncTokenApplied:
+				err = finishTaskWalletTokenCache(ctx, operation.UserID, operation.OperationKey)
+			default:
+				err = fmt.Errorf("missing actual quota for wallet operation %s", operation.OperationKey)
 			}
 			if err != nil {
 				failed++

@@ -166,6 +166,7 @@ export interface MonitorScenario {
   cache_write: number
   requests: number
   revenue_factor: number
+  include_operating_costs?: boolean
   fee_rate: number
   fee_bearer: FeeBearer
   user_group: string
@@ -338,7 +339,34 @@ export interface MonitorProfitRow {
   snapshot_id: string
   captured_at: number
   tier_samples?: MonitorProfitTierSample[]
+  operating?: MonitorOperatingResult
 }
+
+export interface MonitorOperatingResult {
+  nominal_sale: number
+  net_revenue: number
+  net_profit: number
+}
+
+export interface MonitorOperatingEstimate {
+  start: string
+  end: string
+  status: 'ready' | 'partial' | 'pending'
+  issues: string[]
+  included: number
+  excluded: number
+  gross_receipts_cny: number
+  paid_face_cny: number
+  gifts_cny: number
+  released_commission_cny: number
+  pending_commission_cny: number
+  pending_gifts_cny: number
+  subscription_receipts_cny: number
+  collection_fees_cny: number | null
+  collection_fee_estimated: boolean
+  factor: number | null
+}
+
 export interface MonitorProfitSide {
   currency: string
   unit?: 'token' | 'request' | 'expression'
@@ -388,6 +416,7 @@ export type MonitorProfitTierSample = Pick<
   | 'margin'
   | 'status'
   | 'reason'
+  | 'operating'
 > & {
   input_tokens: number
   context_tokens: number
@@ -396,6 +425,7 @@ export type MonitorProfitTierSample = Pick<
 
 export interface MonitorProfitDetail {
   row: MonitorProfitRow
+  operating_estimate?: MonitorOperatingEstimate
   scenario: MonitorScenario
   context_tokens: number
   local?: MonitorProfitSide
@@ -429,6 +459,7 @@ export interface MonitorState {
   }[]
   groups: Record<string, number>
   profit_rows: MonitorProfitRow[]
+  operating_estimate?: MonitorOperatingEstimate
   key_ready: boolean
 }
 export interface MonitorJobDetail {

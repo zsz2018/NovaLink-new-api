@@ -10,7 +10,7 @@ import {
 
 export function OperationsMetricChart(props: {
   label: string
-  points: { date: string; value: number | null }[]
+  points: { date: string; value: number | null; detail?: string }[]
   formatValue: (value: number) => string
   formatTick: (value: number) => string
   available?: boolean
@@ -71,7 +71,7 @@ export function OperationsMetricChart(props: {
             <ChartTooltipContent
               className='max-w-[min(20rem,80vw)] [overflow-wrap:anywhere]'
               indicator='line'
-              formatter={(value) => (
+              formatter={(value, _name, _item, _index, point) => (
                 <div className='flex flex-wrap items-center gap-2'>
                   <span
                     aria-hidden='true'
@@ -81,6 +81,13 @@ export function OperationsMetricChart(props: {
                     {props.formatValue(Number(value))}
                   </strong>
                   <span className='text-muted-foreground'>{props.label}</span>
+                  {point &&
+                    'detail' in point &&
+                    typeof point.detail === 'string' && (
+                      <span className='text-muted-foreground basis-full'>
+                        {point.detail}
+                      </span>
+                    )}
                 </div>
               )}
             />

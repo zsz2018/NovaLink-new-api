@@ -938,6 +938,14 @@ func executeTaskSubmissionWith(
 	}
 	if settleErr != nil {
 		common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
+		if intent := task.PrivateData.WalletTerminal; task.PrivateData.ResultDiscarded && intent != nil && intent.Status == model.TaskStatusSuccess {
+			// The durable intent will be retried by the poller. The submit
+			// response is the only place we can deliver the result.
+			presentation := *task
+			presentation.Status, presentation.Quota = intent.Status, intent.Actual
+			service.MarkRequestPolicySuccess(c, nil)
+			return &taskSubmissionOutcome{Result: result, Task: &presentation, RelayInfo: relayInfo}, nil
+		}
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to settle task billing"), "task_billing_settlement_failed", http.StatusInternalServerError)
 		diagnostics.failed("settle", "billing_error", taskErr, true)
 		return nil, taskErr

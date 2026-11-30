@@ -3,7 +3,13 @@ import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -14,18 +20,24 @@ import {
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import type { OperationsDay, OperationsPayment } from '../types'
+import { DailyRevenueTable } from './daily-revenue-table'
 import { OperationsMetricChart } from './operations-metric-chart'
 
 export function PaymentsPanel(props: {
   payments: OperationsPayment[]
   days: OperationsDay[]
+  redeemedQuota: number
+  redemptionCount: number
+  revenueExchangeRate?: number | null
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currencyId = useId()
+  const redemptionTitleId = useId()
   const [selectedCurrency, setSelectedCurrency] = useState<string | null>(null)
   const currencies = [
     ...new Set(
@@ -63,11 +75,68 @@ export function PaymentsPanel(props: {
       }
     })
   )
+  const redemptionTrend = t('Daily redemption code receipts (CNY)')
   return (
     <section
       className='@container/payments min-w-0 space-y-4'
       aria-label={t('Payment analysis')}
     >
+      <DailyRevenueTable
+        days={props.days}
+        exchangeRate={props.revenueExchangeRate}
+      />
+      <Card
+        className='min-w-0'
+        role='region'
+        aria-labelledby={redemptionTitleId}
+      >
+        <CardHeader>
+          <CardTitle id={redemptionTitleId}>
+            {t('Redemption code receipts')}
+          </CardTitle>
+          <CardDescription>
+            {t('Counted on the redemption date at the credited amount')}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className='space-y-4'>
+          <dl className='flex flex-wrap gap-x-8 gap-y-3'>
+            <div>
+              <dt className='text-muted-foreground'>{t('Redeemed quota')}</dt>
+              <dd className='font-semibold tabular-nums'>
+                {formatQuotaWithCurrency(props.redeemedQuota, {
+                  locale,
+                  fullPrecision: true,
+                })}
+              </dd>
+            </div>
+            <div>
+              <dt className='text-muted-foreground'>{t('Payments')}</dt>
+              <dd className='font-semibold tabular-nums'>
+                {formatNumber(props.redemptionCount, locale)}
+              </dd>
+            </div>
+          </dl>
+          <h4 className='text-sm font-medium'>{redemptionTrend}</h4>
+          <OperationsMetricChart
+            label={redemptionTrend}
+            points={props.days.flatMap((day) =>
+              day.revenue
+                ? [
+                    {
+                      date: day.date,
+                      value: day.revenue.redemption_cny,
+                      detail: t('Redemptions: {{count}}', {
+                        count: number(day.redemption_count ?? null),
+                      }),
+                    },
+                  ]
+                : []
+            )}
+            formatValue={(value) => `${number(value)} CNY`}
+            formatTick={number}
+          />
+        </CardContent>
+      </Card>
       <div className='flex flex-wrap items-end justify-between gap-3'>
         <div className='min-w-0 flex-1 basis-72 space-y-1 [overflow-wrap:anywhere]'>
           <h3 className='font-semibold'>{t('Verified payment receipts')}</h3>

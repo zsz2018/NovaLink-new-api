@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2568,6 +2569,59 @@ func TestMonitorUnboundCoverageAndConfirmedSnapshotOutsideHistoryLimit(t *testin
 			assert.Nil(t, row.Cost)
 		}
 	}
+}
+
+func TestMonitorOperatingProfitUsesMatchedReceiptsAndNominalScenarioSale(t *testing.T) {
+	db := monitorTestDB(t)
+	tables := []any{&model.TopUp{}, &model.SubscriptionOrder{}, &model.PaymentReceipt{}, &model.UserCreditPurchase{}, &model.Redemption{}, &model.UserRegistrationGift{}, &model.UserInvitation{}, &model.UserReward{}, &model.UserReferralEntry{}, &model.UserReferralReward{}, &model.UserReferralPurchaseEvent{}, &model.UserReferralCutover{}, &model.UserReferralCutoverLot{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	for _, table := range tables {
+		require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(table).Error)
+	}
+	previousRate, previousUnit := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 1, 100
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = previousRate, previousUnit })
+
+	// 16:00 UTC is midnight in Beijing. Today is excluded from the window.
+	now := time.Date(2026, 11, 29, 16, 0, 0, 0, time.UTC)
+	yesterday := now.Unix() - 1
+	sale := model.TopUp{UserId: 1, TradeNo: "operating-sale", PaymentProvider: model.PaymentProviderStripe, Status: common.TopUpStatusSuccess, CreateTime: yesterday - 1, CompleteTime: yesterday}
+	require.NoError(t, db.Create(&sale).Error)
+	require.NoError(t, db.Create(&model.PaymentReceipt{TradeNo: sale.TradeNo, OrderKind: "wallet", UserID: sale.UserId, PaymentProvider: sale.PaymentProvider, Amount: "80", Currency: "CNY", Source: "test callback", PaidAt: yesterday, VerifiedAt: yesterday}).Error)
+	require.NoError(t, db.Create(&model.UserCreditPurchase{SourceKey: "operating-sale-purchase", SourceKind: "topup", SourceID: sale.Id, UserID: sale.UserId, CreditedQuota: 10000}).Error)
+	require.NoError(t, db.Create(&model.UserRegistrationGift{UserID: 1, SignupQuota: 1000, GrantedAt: yesterday}).Error)
+	require.NoError(t, db.Create(&model.UserRegistrationGift{UserID: 2, SignupQuota: 10000, GrantedAt: now.Unix()}).Error)
+	require.NoError(t, db.Create(&model.UserReferralEntry{UserID: 2, BusinessKey: "operating-commission", Kind: "release", Quota: 1000, RelatedID: 1, CreatedAt: yesterday}).Error)
+
+	scenario := MonitorScenario{Requests: 1, USDExchange: 1, RevenueFactor: 0.5, FeeBearer: "self", FeeRate: 0.02}
+	disabled, err := monitorOperatingEstimate(scenario, now)
+	require.NoError(t, err)
+	assert.Nil(t, disabled)
+	scenario.IncludeOperatingCosts = true
+	estimate, err := monitorOperatingEstimate(scenario, now)
+	require.NoError(t, err)
+	require.NotNil(t, estimate.Factor)
+	assert.Equal(t, "2026-10-31", estimate.Start)
+	assert.Equal(t, "2026-11-29", estimate.End)
+	assert.Equal(t, "partial", estimate.Status)
+	assert.Equal(t, 10.0, estimate.GiftsCNY)
+	assert.Equal(t, 1.6, *estimate.CollectionFeesCNY)
+	assert.InDelta(t, 68.4/110, *estimate.Factor, 1e-12)
+
+	local := model.ModelPricingEntry{ModelName: "test", ModelPricingDescription: model.ModelPricingDescription{Effective: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("request", fixed(100))`}}}
+	price := MonitorModelPrice{Currency: "CNY", BillingUnit: "request", RequestPrice: new(60.0), IncludesGroup: new(true)}
+	account := MonitorAccount{PurchaseFactor: 1, FeeBearer: "other"}
+	site := MonitorSite{Currency: "CNY", FXRate: 1}
+	row := MonitorProfitRow{LocalRatio: 1}
+	monitorCalculateProfit(&row, scenario, account, site, price, local)
+	samples := []MonitorProfitTierSample{{nominalSale: new(200.0), Cost: new(120.0)}, {nominalSale: new(100.0)}}
+	estimate.apply(&row, samples)
+	require.NotNil(t, row.Operating)
+	assert.Equal(t, 49.0, *row.Revenue)
+	assert.InDelta(t, 100*68.4/110-60, row.Operating.NetProfit, 1e-12)
+	require.NotNil(t, samples[0].Operating)
+	assert.InDelta(t, row.Operating.NetProfit*2, samples[0].Operating.NetProfit, 1e-12)
+	assert.Nil(t, samples[1].Operating)
 }
 
 func TestMonitorProfitFeesAndUnknownCosts(t *testing.T) {

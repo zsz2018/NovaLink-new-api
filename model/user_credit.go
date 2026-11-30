@@ -553,28 +553,29 @@ func RecordUserCreditUsage(userID int, requestID string, quota int, now int64) e
 		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
 			return err
 		}
-		profile, err := userCreditProfileWithTx(tx, user, "", 0)
-		if err != nil {
-			return err
-		}
-		giftUsed := min(quota, profile.RewardPrincipalRemaining)
-		usage := UserCreditUsage{UserID: userID, RequestID: requestID, Quota: quota, NormalQuota: quota - giftUsed, CreatedAt: now}
-		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&usage)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return nil
-		}
-		profile.RewardPrincipalRemaining -= giftUsed
-		profile.NormalConsumptionQuota += min(usage.NormalQuota, common.MaxWalletQuota-profile.NormalConsumptionQuota)
-		profile.SuccessfulRequests = min(common.MaxQuota, profile.SuccessfulRequests+1)
-		if profile.FirstUsageAt == 0 || now < profile.FirstUsageAt {
-			profile.FirstUsageAt = now
-		}
-		profile.LastUsageAt = max(profile.LastUsageAt, now)
-		return tx.Save(&profile).Error
+		return recordUserCreditUsageWithTx(tx, user, requestID, quota, now)
 	})
+}
+
+func recordUserCreditUsageWithTx(tx *gorm.DB, user User, requestID string, quota int, now int64) error {
+	profile, err := userCreditProfileWithTx(tx, user, "", 0)
+	if err != nil {
+		return err
+	}
+	giftUsed := min(quota, profile.RewardPrincipalRemaining)
+	usage := UserCreditUsage{UserID: user.Id, RequestID: requestID, Quota: quota, NormalQuota: quota - giftUsed, CreatedAt: now}
+	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&usage)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
+	}
+	profile.RewardPrincipalRemaining -= giftUsed
+	profile.NormalConsumptionQuota += min(usage.NormalQuota, common.MaxWalletQuota-profile.NormalConsumptionQuota)
+	profile.SuccessfulRequests = min(common.MaxQuota, profile.SuccessfulRequests+1)
+	if profile.FirstUsageAt == 0 || now < profile.FirstUsageAt {
+		profile.FirstUsageAt = now
+	}
+	profile.LastUsageAt = max(profile.LastUsageAt, now)
+	return tx.Save(&profile).Error
 }
 
 func ApplyUserCreditAdminChange(userID, actorID int, change UserCreditAdminChange, authorizations ...*AuthFlowAuthorization) error {

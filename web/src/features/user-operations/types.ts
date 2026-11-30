@@ -296,12 +296,22 @@ export interface OperationsPayment {
   evidence: 'unknown' | 'verified_callback'
 }
 
+export interface OperationsDailyRevenue {
+  verified_cny: number | null
+  redemption_cny: number | null
+  total_cny: number | null
+  included_count: number
+  excluded_count: number
+}
+
 export interface OperationsDay {
   date: string
   registrations: number
   requests: number
   consumed_quota: number
   redeemed_quota: number
+  redemption_count?: number
+  revenue?: OperationsDailyRevenue | null
   online_topup_quota: number
   purchased_quota: number
   payments: OperationsPayment[]
@@ -358,6 +368,7 @@ export interface UserOperationsOverview {
   purchasing_users: number
   redeemed_quota: number
   redemption_count: number
+  revenue_usd_exchange_rate?: number | null
   usage_data_available: boolean
   usage_granularity: string
   payments: OperationsPayment[]

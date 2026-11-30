@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -416,6 +417,220 @@ func TestUserOperationsOverviewDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Where("run_id = ?", currentID).Order("start_at").Find(&intervals).Error)
 				require.Len(t, intervals, 2)
 				assert.Equal(t, now+15, intervals[1].StartAt, "resumed writers begin a new coverage segment")
+			})
+
+			t.Run("daily_revenue_uses_verified_receipts_and_retained_redemptions", func(t *testing.T) {
+				reset(t)
+				originalRate := operation_setting.USDExchangeRate
+				operation_setting.USDExchangeRate = 8
+				t.Cleanup(func() { operation_setting.USDExchangeRate = originalRate })
+				midnight := start + 16*3600 // Next date at UTC+08:00.
+				for i, money := range []string{"64", "2", "100", ""} {
+					trade := fmt.Sprintf("revenue-%d", i)
+					order := TopUp{UserId: 101, TradeNo: trade, PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, Money: 1, CompleteTime: midnight - 1, Status: common.TopUpStatusSuccess}
+					require.NoError(t, db.Create(&order).Error)
+					if money != "" {
+						currency := []string{"CNY", "USD", "JPY"}[i]
+						require.NoError(t, db.Create(&PaymentReceipt{TradeNo: trade, Amount: money, Currency: currency, Source: "verified", VerifiedAt: midnight, PaidAt: midnight - 1, PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe}).Error)
+					}
+				}
+				codes := []Redemption{
+					{Key: "revenue-retained", Quota: int(common.QuotaPerUnit * 12.5), UsedUserId: 101, RedeemedTime: midnight - 1, Status: common.RedemptionCodeStatusUsed},
+					{Key: "revenue-current", Quota: int(common.QuotaPerUnit), UsedUserId: 101, RedeemedTime: midnight, Status: common.RedemptionCodeStatusUsed},
+					{Key: "revenue-unused", Quota: 500, Status: common.RedemptionCodeStatusEnabled},
+				}
+				require.NoError(t, db.Create(&codes).Error)
+				require.NoError(t, db.Delete(&codes[0]).Error)
+				period := UserOperationsRange{Start: start, End: midnight + 2*86400, TimezoneOffset: 480}
+				result, err := GetUserOperationsOverview(period)
+				require.NoError(t, err)
+				require.NotNil(t, result.RevenueUSDExchangeRate)
+				assert.Equal(t, 8.0, *result.RevenueUSDExchangeRate)
+				require.Len(t, result.Days, 3)
+				for i, expected := range []struct {
+					date                            string
+					verified, redeemed, total       float64
+					redemptions, included, excluded int64
+				}{
+					{"2025-12-01", 80, 100, 180, 1, 3, 2},
+					{"2025-12-02", 0, 8, 8, 1, 1, 0},
+					{"2025-12-03", 0, 0, 0, 0, 0, 0},
+				} {
+					day := result.Days[i]
+					assert.Equal(t, expected.date, day.Date)
+					assert.Equal(t, expected.redemptions, day.RedemptionCount)
+					require.NotNil(t, day.Revenue)
+					require.NotNil(t, day.Revenue.VerifiedCNY)
+					require.NotNil(t, day.Revenue.RedemptionCNY)
+					require.NotNil(t, day.Revenue.TotalCNY)
+					assert.Equal(t, expected.verified, *day.Revenue.VerifiedCNY)
+					assert.Equal(t, expected.redeemed, *day.Revenue.RedemptionCNY)
+					assert.Equal(t, expected.total, *day.Revenue.TotalCNY)
+					assert.Equal(t, expected.included, day.Revenue.IncludedCount)
+					assert.Equal(t, expected.excluded, day.Revenue.ExcludedCount)
+				}
+
+				operation_setting.USDExchangeRate = 0
+				result, err = GetUserOperationsOverview(period)
+				require.NoError(t, err)
+				assert.Nil(t, result.RevenueUSDExchangeRate)
+				require.NotNil(t, result.Days[0].Revenue.TotalCNY)
+				assert.Equal(t, 64.0, *result.Days[0].Revenue.TotalCNY)
+				assert.EqualValues(t, 4, result.Days[0].Revenue.ExcludedCount)
+				assert.Nil(t, result.Days[1].Revenue.RedemptionCNY)
+				assert.Nil(t, result.Days[1].Revenue.TotalCNY)
+			})
+
+			t.Run("monitor_operating_matched_sales_and_ledger", func(t *testing.T) {
+				reset(t)
+				oldUnit := common.QuotaPerUnit
+				common.QuotaPerUnit = 100
+				t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+				end := start + 100
+				for i, sale := range []struct {
+					trade, amount, currency string
+					quota, purchaseUser     int
+					at                      int64
+				}{
+					{"verified-usd", "12.34", "USD", 200, 501, start},
+					{"verified-cny", "5.50", "CNY", 300, 501, start + 1},
+					{"unsupported-eur", "99", "EUR", 800, 501, start + 2},
+					{"legacy-no-receipt", "", "", 800, 501, start + 3},
+					{"legacy-no-face", "90", "CNY", 0, 501, start + 4},
+					{"different-purchase-user", "90", "CNY", 800, 502, start + 5},
+					{"outside", "90", "CNY", 800, 501, end},
+				} {
+					order := TopUp{UserId: 501, TradeNo: sale.trade, PaymentProvider: PaymentProviderStripe, Money: 999, Amount: 999, CreateTime: start - 1, CompleteTime: sale.at, Status: common.TopUpStatusSuccess}
+					require.NoError(t, db.Create(&order).Error)
+					if sale.quota > 0 {
+						require.NoError(t, db.Create(&UserCreditPurchase{UserID: sale.purchaseUser, SourceKind: "topup", SourceID: order.Id, SourceKey: fmt.Sprintf("topup:%d", order.Id), CreditedQuota: sale.quota, CreatedAt: sale.at}).Error)
+					}
+					if sale.amount != "" {
+						require.NoError(t, db.Create(&PaymentReceipt{TradeNo: sale.trade, OrderKind: "wallet", UserID: order.UserId, PaymentProvider: order.PaymentProvider,
+							Amount: sale.amount, Currency: sale.currency, PaidAt: sale.at, VerifiedAt: end + int64(i), Source: "authenticated callback"}).Error)
+					}
+				}
+				require.NoError(t, db.Create(&SubscriptionOrder{UserId: 501, TradeNo: "separate-sub", CompleteTime: start, Status: common.TopUpStatusSuccess, PaymentProvider: PaymentProviderStripe}).Error)
+				require.NoError(t, db.Create(&TopUp{UserId: 501, TradeNo: "separate-sub", CompleteTime: start, Status: common.TopUpStatusSuccess}).Error)
+				require.NoError(t, db.Create(&PaymentReceipt{TradeNo: "separate-sub", OrderKind: "subscription", UserID: 501, PaymentProvider: PaymentProviderStripe,
+					Amount: "4", Currency: "USD", PaidAt: start, VerifiedAt: start, Source: "authenticated callback"}).Error)
+				code := Redemption{Key: "monitor-retained-code", Quota: 50, Status: common.RedemptionCodeStatusUsed, UsedUserId: 501, RedeemedTime: start}
+				require.NoError(t, db.Create(&code).Error)
+				require.NoError(t, db.Delete(&code).Error)
+				require.NoError(t, db.Create(&Redemption{Key: "monitor-unused-code", Quota: 800, Status: common.RedemptionCodeStatusEnabled, RedeemedTime: start}).Error)
+				legacy := User{Id: 501, Username: "monitor-historic-user", AffCode: "monitor-legacy", CreatedAt: start + 1}
+				require.NoError(t, db.Create(&legacy).Error)
+				require.NoError(t, db.Delete(&legacy).Error)
+				require.NoError(t, db.Create(&UserRegistrationGift{UserID: 502, SignupQuota: 20, InviteeQuota: 50, InviterQuota: 100, GrantedAt: start}).Error)
+				require.NoError(t, db.Create(&[]UserReward{
+					{RewardKey: "paid-first", Kind: "first_purchase", Quota: 30, Status: UserRewardPaid, CreatedAt: start - 1, PaidAt: start},
+					{RewardKey: "paid-sub", Kind: "first_subscription", Quota: 40, Status: UserRewardPaid, CreatedAt: start - 1, PaidAt: start},
+					{RewardKey: "pending-first", Kind: "first_purchase", Quota: 30, Status: UserRewardPending, CreatedAt: start},
+					{RewardKey: "paused-sub", Kind: "first_subscription", Quota: 20, Status: UserRewardPaused, CreatedAt: start},
+					{RewardKey: "cancelled-sub", Kind: "first_subscription", Quota: 400, Status: UserRewardCancelled, CreatedAt: start},
+				}).Error)
+				for i, entry := range []UserReferralEntry{
+					{UserID: 501, RelatedID: 1, Kind: "release", Quota: 100, CreatedAt: start - 1},
+					{UserID: 501, RelatedID: 2, Kind: "reverse", Quota: 7, CreatedAt: start},
+					{UserID: 501, RelatedID: 2, Kind: "release", Quota: 50, CreatedAt: start},
+					{UserID: 501, RelatedID: 2, Kind: "reverse", Quota: 5, CreatedAt: start},
+					{UserID: 501, RelatedID: 2, Kind: "refund_reward", Quota: 8, CreatedAt: start + 1},
+					{UserID: 501, RelatedID: 2, Kind: "usage_refund", Quota: 4, CreatedAt: start + 1},
+					{UserID: 501, RelatedID: 1, Kind: "reverse", Quota: 10, CreatedAt: start + 1},
+					{UserID: 501, RelatedID: 2, Kind: "reverse", Quota: 1, CreatedAt: end},
+					{UserID: 502, RelatedID: 2, Kind: "reverse", Quota: 4, CreatedAt: start + 1},
+					{UserID: 501, RelatedID: 2, Kind: "transfer", Quota: 15, CreatedAt: start + 1},
+					{UserID: 501, RelatedID: 2, Kind: "withdrawal_paid", Quota: 15, CreatedAt: start + 1},
+					{UserID: 501, RelatedID: 2, Kind: userReferralPurchaseRefund, PurchaseQuota: 10, CreatedAt: start + 1},
+				} {
+					entry.BusinessKey = fmt.Sprintf("monitor-entry:%d", i)
+					require.NoError(t, db.Create(&entry).Error)
+				}
+				require.NoError(t, db.Create(&UserReferralReward{SourceKey: "live-pending", Quota: 20, ReversedQuota: 3, Status: UserReferralPending, CreatedAt: end}).Error)
+				require.NoError(t, db.Create(&[]UserReferralPurchaseEvent{
+					{SourceKey: "live-pending", Basis: UserReferralBasisPurchase, Processed: true, CreatedAt: start},
+					{SourceKey: "queued-consumption", Basis: UserReferralBasisConsumption, EligibleConsumptionQuota: 150, PendingUsageReversalQuota: 20, Percentage: 10, CreatedAt: start},
+				}).Error)
+				cutover := UserReferralCutover{ConfigVersion: 9, EffectiveAt: start}
+				require.NoError(t, db.Create(&cutover).Error)
+				require.NoError(t, db.Create(&UserReferralCutoverLot{CutoverID: cutover.ID, LotID: 100, SourceKey: "queued-cutover", RemainingQuota: 20}).Error)
+				require.NoError(t, db.Create(&UserReferralCutoverLot{CutoverID: cutover.ID, LotID: 101, SourceKey: "materialized-cutover", RemainingQuota: 15, Materialized: true}).Error)
+				require.NoError(t, db.Create(&UserReferralReward{SourceKey: "materialized-cutover", CutoverID: cutover.ID, Quota: 15, ReversedQuota: 5, Status: UserReferralPending, CreatedAt: end}).Error)
+				legacyRelease := UserReferralReward{UserID: 503, SourceKey: "legacy-release", Quota: 200, Status: UserReferralAvailable, CreatedAt: start - 2, ReleasedAt: start - 1}
+				require.NoError(t, db.Create(&legacyRelease).Error)
+				require.NoError(t, db.Create(&UserReferralEntry{UserID: legacyRelease.UserID, RelatedID: legacyRelease.ID,
+					BusinessKey: "legacy-release-reversal", Kind: "reverse", Quota: 20, CreatedAt: start}).Error)
+
+				facts, err := GetMonitorOperatingFacts(start, end, 7)
+				require.NoError(t, err)
+				assert.Equal(t, "91.88", facts.OnlineReceiptsCNY.String())
+				assert.Equal(t, "95.38", facts.GrossReceiptsCNY.String())
+				assert.Equal(t, "38.5", facts.PaidFaceCNY.String())
+				assert.Equal(t, "28", facts.SubscriptionReceiptsCNY.String())
+				assert.Equal(t, "16.8", facts.GiftsCNY.String())
+				assert.Equal(t, "3.5", facts.PendingGiftsCNY.String())
+				assert.Equal(t, "1.61", facts.ReleasedCommissionCNY.String())
+				assert.Equal(t, "4.2", facts.PendingCommissionCNY.String())
+				assert.Equal(t, 3, facts.Included)
+				assert.Equal(t, 4, facts.Excluded)
+				assert.Equal(t, []string{"cash_refund_amount_unknown", "cash_refund_coverage_unknown", "commission_history_unknown", "gift_history_unknown", "missing_paid_face", "missing_verified_receipt", "payment_fee_coverage_unknown", "redemption_cash_unknown", "subscription_face_unknown", "unsupported_receipt_currency"}, facts.Issues)
+				common.QuotaPerUnit = 0
+				facts, err = GetMonitorOperatingFacts(start, end, 7)
+				require.NoError(t, err)
+				assert.True(t, facts.GrossReceiptsCNY.IsZero())
+				assert.True(t, facts.PaidFaceCNY.IsZero())
+				assert.Equal(t, "28", facts.SubscriptionReceiptsCNY.String())
+				assert.Zero(t, facts.Included)
+				assert.Equal(t, 7, facts.Excluded)
+				assert.Contains(t, facts.Issues, "quota_face_unavailable")
+			})
+
+			t.Run("monitor_operating_immediate_gifts_at_write", func(t *testing.T) {
+				reset(t)
+				oldSignup, oldInvitee, oldInviter, oldUnit := common.QuotaForNewUser, common.QuotaForInvitee, common.QuotaForInviter, common.QuotaPerUnit
+				payment := operation_setting.GetPaymentSetting()
+				oldPayment := *payment
+				common.QuotaForNewUser, common.QuotaForInvitee, common.QuotaForInviter, common.QuotaPerUnit = 30, 20, 50, 100
+				payment.ComplianceConfirmed, payment.ComplianceTermsVersion = true, operation_setting.CurrentComplianceTermsVersion
+				t.Cleanup(func() {
+					common.QuotaForNewUser, common.QuotaForInvitee, common.QuotaForInviter, common.QuotaPerUnit = oldSignup, oldInvitee, oldInviter, oldUnit
+					*payment = oldPayment
+				})
+				inviter := User{Username: "monitor-gifts-inviter", CreatedAt: start, AffCode: "monitor-inviter", Status: common.UserStatusEnabled}
+				require.NoError(t, db.Create(&inviter).Error)
+				child := User{Username: "monitor-gift-invitee", Status: common.UserStatusEnabled}
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return child.InsertWithTx(tx, inviter.Id) }))
+				var grant UserRegistrationGift
+				require.NoError(t, db.First(&grant, "user_id = ?", child.Id).Error)
+				assert.Equal(t, UserRegistrationGift{UserID: child.Id, SignupQuota: 30, InviteeQuota: 20, InviterQuota: 50, GrantedAt: grant.GrantedAt}, grant)
+				require.NoError(t, db.Delete(&child).Error)
+
+				rollback := fmt.Errorf("rollback account creation")
+				require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+					other := User{Username: "monitor-gift-rollback", Status: common.UserStatusEnabled}
+					require.NoError(t, other.InsertWithTx(tx, inviter.Id))
+					return rollback
+				}), rollback)
+				// Record known zero even when payment compliance precludes all invitation gifts.
+				common.QuotaForNewUser = 0
+				payment.ComplianceConfirmed = false
+				zero := User{Username: "monitor-gift-zero", Status: common.UserStatusEnabled}
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return zero.InsertWithTx(tx, inviter.Id) }))
+				for range 2 {
+					require.NoError(t, db.AutoMigrate(&UserRegistrationGift{}))
+				}
+				var count int64
+				require.NoError(t, db.Model(&UserRegistrationGift{}).Count(&count).Error)
+				assert.EqualValues(t, 2, count)
+				common.QuotaForNewUser, common.QuotaForInvitee, common.QuotaForInviter = 800, 900, 1000
+				facts, err := GetMonitorOperatingFacts(grant.GrantedAt, common.GetTimestamp()+1, 7)
+				require.NoError(t, err)
+				assert.Equal(t, "7", facts.GiftsCNY.String())
+				assert.NotContains(t, facts.Issues, "gift_history_unknown")
+				history, err := GetMonitorOperatingFacts(start, common.GetTimestamp()+1, 7)
+				require.NoError(t, err)
+				assert.Equal(t, "7", history.GiftsCNY.String())
+				assert.Contains(t, history.Issues, "gift_history_unknown")
 			})
 
 			t.Run("receipts_currencies_idempotency_and_atomicity", func(t *testing.T) {

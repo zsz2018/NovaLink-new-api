@@ -659,6 +659,55 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 	}
 }
 
+func TestImmediateDiscardedWalletResultSurvivesSettlementFailure(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Channel{}, &model.Task{})
+	previousDB, previousDialect, previousRedis := model.DB, common.MainDatabaseType(), common.RedisEnabled
+	model.DB, common.RedisEnabled = db, false
+	common.SetMainDatabaseType(dialect)
+	t.Cleanup(func() {
+		assert.NoError(t, db.Delete(&model.WalletCommissionEpoch{}, 1).Error)
+		assert.NoError(t, model.InitWalletCommissionEpoch())
+		model.DB, common.RedisEnabled = previousDB, previousRedis
+		common.SetMainDatabaseType(previousDialect)
+	})
+	require.NoError(t, db.Create(&model.WalletCommissionEpoch{ID: 1, StartedAt: common.GetTimestamp()}).Error)
+	require.NoError(t, model.InitWalletCommissionEpoch())
+	user := model.User{Id: 1, Username: "image-user", Quota: 500, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	const usageKey = "inline-image-failure"
+	reserved, err := model.ReserveWalletUsage(user.Id, usageKey, 25)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test_fail_image_wallet_settlement", func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Task" {
+			_ = tx.AddError(errors.New("injected terminal task write failure"))
+		}
+	}))
+	c := taskSubmissionTestContext()
+	retain := false
+	c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{
+		Plugin: &pluginruntime.LoadedPlugin{Meta: pluginruntime.Meta{Key: "sync-images"}},
+		Route:  pluginruntime.Route{Type: pluginruntime.RouteTypeSubmit, RetainResult: &retain},
+	})
+	events := []string{}
+	info := taskSubmissionRelayInfo(&taskSubmissionTestBilling{events: &events})
+	info.WalletUsageKey = usageKey
+	image := []byte(`{"data":[{"url":"https://cdn.example/a.png"}]}`)
+	outcome, taskErr := executeTaskSubmissionWith(c, info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+		return &relay.TaskSubmitResult{Platform: "sync-images", Quota: 25, TaskData: image, Immediate: &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: "100%"}}, nil
+	})
+	require.Nil(t, taskErr)
+	require.NotNil(t, outcome)
+	assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), outcome.Task.Status)
+	assert.JSONEq(t, string(image), string(outcome.Task.Data))
+	var stored model.Task
+	require.NoError(t, db.Where("task_id = ?", outcome.Task.TaskID).Take(&stored).Error)
+	assert.Equal(t, model.TaskStatus(model.TaskStatusBillingPending), stored.Status)
+	assert.Empty(t, stored.Data)
+	require.NotNil(t, stored.PrivateData.WalletTerminal)
+	assert.Equal(t, 25, stored.PrivateData.WalletTerminal.Actual)
+}
+
 func TestAcceptedSubmitStreamNeverRetries(t *testing.T) {
 	c := taskSubmissionTestContext()
 	assert.Equal(t, service.PolicyDecision{Action: "stop", Reason: "task_accepted", Source: "system"}, decideTaskRetry(c, &dto.TaskError{StatusCode: 502, LocalError: true, NoRetry: true}, 3))

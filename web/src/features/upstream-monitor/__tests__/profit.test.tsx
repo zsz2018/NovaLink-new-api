@@ -104,6 +104,63 @@ function renderProfitDetails(row: MonitorProfitRow) {
 }
 
 describe('profit comparisons', () => {
+  test('operating profit appears beside gross margin and unknown net results sort last', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([
+      { ...baseRow, local_model: 'unknown-net' },
+      {
+        ...baseRow,
+        local_model: 'known-net',
+        operating: { nominal_sale: 10, net_revenue: 5, net_profit: -1 },
+      },
+    ])
+    const view = render(<ProfitPanel state={state} onSnapshot={vi.fn()} />)
+    expect(
+      screen.queryByRole('columnheader', {
+        name: 'Estimated operating net profit',
+      })
+    ).not.toBeInTheDocument()
+    view.rerender(
+      <ProfitPanel
+        state={{
+          ...state,
+          operating_estimate: {
+            start: '2026-10-31',
+            end: '2026-11-29',
+            status: 'partial',
+            issues: ['unknown_cash_refund'],
+            included: 3,
+            excluded: 1,
+            gross_receipts_cny: 80,
+            paid_face_cny: 100,
+            gifts_cny: 10,
+            released_commission_cny: 10,
+            pending_commission_cny: 3,
+            pending_gifts_cny: 2,
+            subscription_receipts_cny: 0,
+            collection_fees_cny: 0,
+            collection_fee_estimated: false,
+            factor: 0.5,
+          },
+        }}
+        onSnapshot={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Partial operating estimate')).toBeVisible()
+    expect(
+      screen.getByRole('columnheader', { name: 'Estimated gross margin' })
+    ).toBeVisible()
+    expect(screen.getByRole('cell', { name: '-1 USD' })).toBeVisible()
+    await user.click(
+      screen.getByRole('combobox', { name: 'Sort model comparisons' })
+    )
+    await user.click(
+      screen.getByRole('option', { name: 'Highest operating net profit first' })
+    )
+    const rows = within(screen.getByRole('table')).getAllByRole('row')
+    expect(rows[1]).toHaveTextContent('known-net')
+    expect(rows[2]).toHaveTextContent('unknown-net')
+  })
   test('the empty comparison describes its purpose without requiring captured prices or manual confirmation', () => {
     render(<ProfitPanel state={stateWithRows([])} onSnapshot={vi.fn()} />)
     expect(

@@ -232,8 +232,7 @@ func (m *Midjourney) FinishWalletSettlement(ctx context.Context) (bool, error) {
 		actual = 0
 	}
 	delta := actual - m.Quota
-	var won bool
-	var token Token
+	var won, cachePending bool
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&Midjourney{}).Where("id = ? AND status = ?", m.Id, TaskStatusBillingPending).Updates(map[string]any{
 			"status": status, "quota": actual, "wallet_terminal_status": "",
@@ -243,14 +242,16 @@ func (m *Midjourney) FinishWalletSettlement(ctx context.Context) (bool, error) {
 		}
 		won = true
 		var err error
-		token, err = applyTaskTokenDeltaWithTx(tx, m.UserId, m.TokenId, delta)
+		cachePending, err = applyTaskWalletTokenDeltaWithTx(tx, m.UserId, m.TokenId, delta, m.WalletUsageKey)
 		return err
 	})
 	if err != nil || !won {
 		return false, err
 	}
 	m.Status, m.Quota, m.WalletTerminalStatus = status, actual, ""
-	syncTaskTokenDelta(token, delta)
+	if cachePending {
+		tryFinishTaskWalletTokenCache(ctx, m.UserId, m.WalletUsageKey)
+	}
 	return true, nil
 }
 

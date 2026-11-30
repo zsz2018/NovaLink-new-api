@@ -65,6 +65,55 @@ func invalidateTokenCacheForMutation(key string) error {
 	return common.RDB.Del(ctx, getTokenCacheKey(key)).Err()
 }
 
+func syncWalletTokenCacheMarker(operationKey string) string {
+	return "WalletSettlement:" + operationKey
+}
+
+func taskWalletTokenCacheMarker(operationKey string) string {
+	return "TaskWalletSettlement:" + operationKey
+}
+
+// prepareWalletTokenCache marks the exact warm hash and fences hydration before
+// the SQL delta commits. Delivery must skip a replacement hydrated from SQL.
+func prepareWalletTokenCache(ctx context.Context, token Token, marker string) error {
+	if !common.RedisEnabled || token.Id == 0 {
+		return nil
+	}
+	const script = `
+redis.call('SET', KEYS[2], '1', 'EX', ARGV[3])
+if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') == tonumber(ARGV[1])
+  and redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 1
+  and redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 1 then
+  redis.call('HSETNX', KEYS[1], ARGV[2], 'prepared')
+end
+return 1`
+	return common.RDB.Eval(ctx, script, []string{getTokenCacheKey(token.Key), getTokenCacheFenceKey(token.Key)},
+		token.Id, marker, tokenCacheFenceSeconds).Err()
+}
+
+// applyPreparedWalletTokenCache delivers a committed SQL delta. The applied
+// marker shares the hash lifetime so a lost Redis response can be retried.
+func applyPreparedWalletTokenCache(ctx context.Context, token Token, marker string, delta int) error {
+	if !common.RedisEnabled || token.Id == 0 {
+		return nil
+	}
+	const script = `
+if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[1])
+  or redis.call('HGET', KEYS[1], ARGV[2]) ~= 'prepared' then
+  return 0
+end
+redis.call('HINCRBY', KEYS[1], 'RemainQuota', ARGV[3])
+local used = redis.pcall('HINCRBY', KEYS[1], 'UsedQuota', ARGV[4])
+if type(used) == 'table' and used.err then
+  redis.call('HINCRBY', KEYS[1], 'RemainQuota', ARGV[4])
+  return used
+end
+redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[5], ARGV[2], 'applied')
+return 1`
+	return common.RDB.Eval(ctx, script, []string{getTokenCacheKey(token.Key)},
+		token.Id, marker, -delta, delta, common.GetTimestamp()).Err()
+}
+
 // cacheInitToken publishes database metadata when the hash is cold or fails
 // verification. Existing quota counters survive repairs because pre-consume
 // can update Redis before the database catches up; counters that are no

@@ -3,8 +3,10 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -115,7 +118,8 @@ func insertTask(t *testing.T, task *Task) {
 	require.NoError(t, DB.Create(task).Error)
 }
 
-func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
+func runTaskDatabaseMatrix(t *testing.T, run func(*testing.T), tables ...any) {
+	t.Helper()
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			var driver gorm.Dialector
@@ -135,19 +139,23 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 				}
 				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
 			}
-			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("task_polling_%d_", time.Now().UnixNano())}})
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("task_matrix_%d_", time.Now().UnixNano())}})
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
-			previousDB := DB
+			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			initCol()
 			t.Cleanup(func() {
 				DB = previousDB
-				assert.NoError(t, db.Migrator().DropTable(&Task{}))
+				common.SetMainDatabaseType(previousType)
+				initCol()
+				assert.NoError(t, db.Migrator().DropTable(tables...))
 				assert.NoError(t, sqlDB.Close())
 			})
-			require.NoError(t, db.AutoMigrate(&Task{}))
+			require.NoError(t, db.AutoMigrate(tables...))
 			var version string
 			versionQuery := "SELECT version()"
 			if dialect == "sqlite" {
@@ -155,34 +163,185 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database version: %s", version)
-			assert.False(t, HasUnfinishedSyncTasks())
-
-			const cutoff int64 = 1_800_000_000
-			for _, status := range []TaskStatus{TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusSuccess, TaskStatusFailure} {
-				for _, progress := range []string{"99%", "100%"} {
-					t.Run(string(status)+"/"+progress, func(t *testing.T) {
-						task := &Task{TaskID: "query_candidate", Status: status, Progress: progress, SubmitTime: cutoff - 1}
-						insertTask(t, task)
-						t.Cleanup(func() { assert.NoError(t, db.Delete(task).Error) })
-						unfinished := status != TaskStatusSuccess && status != TaskStatusFailure
-						assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
-						if unfinished {
-							require.Len(t, GetAllUnFinishSyncTasks(1), 1)
-							assert.Equal(t, task.ID, GetAllUnFinishSyncTasks(1)[0].ID)
-							require.Len(t, GetTimedOutUnfinishedTasks(cutoff, 1), 1)
-							assert.Equal(t, task.ID, GetTimedOutUnfinishedTasks(cutoff, 1)[0].ID)
-						} else {
-							assert.Empty(t, GetAllUnFinishSyncTasks(1))
-							assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1))
-						}
-						require.NoError(t, db.Model(task).Update("submit_time", cutoff).Error)
-						assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1), "the timeout cutoff is exclusive")
-						assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
-					})
-				}
-			}
+			run(t)
 		})
 	}
+}
+
+func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
+	runTaskDatabaseMatrix(t, func(t *testing.T) {
+		db := DB
+		assert.False(t, HasUnfinishedSyncTasks())
+
+		const cutoff int64 = 1_800_000_000
+		for _, status := range []TaskStatus{TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusSuccess, TaskStatusFailure} {
+			for _, progress := range []string{"99%", "100%"} {
+				t.Run(string(status)+"/"+progress, func(t *testing.T) {
+					task := &Task{TaskID: "query_candidate", Status: status, Progress: progress, SubmitTime: cutoff - 1}
+					insertTask(t, task)
+					t.Cleanup(func() { assert.NoError(t, db.Delete(task).Error) })
+					unfinished := status != TaskStatusSuccess && status != TaskStatusFailure
+					assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
+					if unfinished {
+						require.Len(t, GetAllUnFinishSyncTasks(1), 1)
+						assert.Equal(t, task.ID, GetAllUnFinishSyncTasks(1)[0].ID)
+						require.Len(t, GetTimedOutUnfinishedTasks(cutoff, 1), 1)
+						assert.Equal(t, task.ID, GetTimedOutUnfinishedTasks(cutoff, 1)[0].ID)
+					} else {
+						assert.Empty(t, GetAllUnFinishSyncTasks(1))
+						assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1))
+					}
+					require.NoError(t, db.Model(task).Update("submit_time", cutoff).Error)
+					assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1), "the timeout cutoff is exclusive")
+					assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
+				})
+			}
+		}
+	}, &Task{})
+}
+
+func TestWalletTaskTokenCacheSettlementDatabaseMatrix(t *testing.T) {
+	runTaskDatabaseMatrix(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name, walletState string
+			actual            int
+			midjourney        bool
+		}{
+			{name: "async_charge", walletState: walletUsageSettled, actual: 120},
+			{name: "midjourney_refund", walletState: walletUsageCancelled, midjourney: true},
+		} {
+			for _, replaceHash := range []bool{false, true} {
+				name := tc.name + "/retry_delivery"
+				if replaceHash {
+					name = tc.name + "/rehydrated_hash"
+				}
+				t.Run(name, func(t *testing.T) {
+					server := useUserCacheMiniRedis(t)
+					ctx := t.Context()
+					const userID, initial, held, concurrentHold = 13, 1000, 80, 17
+					want, wantUsed := initial-tc.actual, tc.actual
+					token := Token{UserId: userID, Key: common.GetUUID(), Status: common.TokenStatusEnabled, RemainQuota: initial - held, UsedQuota: held}
+					operation := WalletUsageOperation{OperationKey: common.GetUUID(), UserID: userID, State: tc.walletState, Quota: tc.actual}
+					require.NoError(t, DB.Create(&token).Error)
+					require.NoError(t, DB.Create(&operation).Error)
+					_, err := GetTokenByKey(token.Key, false)
+					require.NoError(t, err)
+					if !replaceHash {
+						result, err := cacheTryReserveTokenQuota(token.Id, token.Key, concurrentHold)
+						require.NoError(t, err)
+						require.Equal(t, cacheQuotaOK, result)
+					}
+
+					injected := errors.New("injected task token cache delivery error")
+					hook := &taskTokenCacheDeliveryHook{key: getTokenCacheKey(token.Key)}
+					if replaceHash {
+						hook.before = func() error {
+							server.Del(hook.key)
+							loaded, err := GetTokenByKey(token.Key, false)
+							require.NoError(t, err)
+							assert.Equal(t, want, loaded.RemainQuota)
+							assert.False(t, server.Exists(hook.key), "hydration must wait while the fence exists")
+							server.FastForward(time.Duration(tokenCacheFenceSeconds+1) * time.Second)
+							_, err = GetTokenByKey(token.Key, false)
+							require.NoError(t, err)
+							require.True(t, server.Exists(hook.key))
+							return nil
+						}
+					} else {
+						hook.before = func() error { return injected }
+						hook.after = injected
+					}
+					common.RDB.AddHook(hook)
+
+					if tc.midjourney {
+						task := Midjourney{UserId: userID, Quota: held, Status: TaskStatusBillingPending, TokenId: token.Id,
+							WalletUsageKey: operation.OperationKey, WalletTerminalStatus: TaskStatusFailure}
+						require.NoError(t, task.Insert())
+						won, err := task.FinishWalletSettlement(ctx)
+						require.NoError(t, err)
+						require.True(t, won)
+						assert.Equal(t, TaskStatusFailure, GetMjByuId(task.Id).Status)
+					} else {
+						task := Task{UserId: userID, Quota: held, Status: TaskStatusBillingPending,
+							PrivateData: TaskPrivateData{TokenId: token.Id, WalletUsageKey: operation.OperationKey,
+								WalletTerminal: &TaskWalletTerminal{Status: TaskStatusSuccess, Actual: tc.actual}}}
+						insertTask(t, &task)
+						won, err := task.FinishWalletSettlement(ctx)
+						require.NoError(t, err)
+						require.True(t, won)
+						require.NoError(t, task.ReloadWalletTask(ctx))
+						assert.EqualValues(t, TaskStatusSuccess, task.Status)
+					}
+
+					assertCache := func(remain, used int) {
+						t.Helper()
+						cached, err := cacheGetTokenByKey(token.Key)
+						require.NoError(t, err)
+						assert.Equal(t, remain, cached.RemainQuota)
+						assert.Equal(t, used, cached.UsedQuota)
+					}
+					if replaceHash {
+						assertCache(want, wantUsed)
+					} else {
+						assertCache(initial-held-concurrentHold, held+concurrentHold)
+						_, failed, err := RetrySyncWalletSettlements(ctx)
+						require.ErrorIs(t, err, injected)
+						assert.Equal(t, 1, failed)
+						assertCache(want-concurrentHold, wantUsed+concurrentHold)
+						finalized, failed, err := RetrySyncWalletSettlements(ctx)
+						require.NoError(t, err)
+						assert.Equal(t, 1, finalized)
+						assert.Zero(t, failed)
+						assertCache(want-concurrentHold, wantUsed+concurrentHold)
+					}
+					pending, err := HasPendingSyncWalletSettlements()
+					require.NoError(t, err)
+					assert.False(t, pending)
+					stored, err := GetTokenById(token.Id)
+					require.NoError(t, err)
+					assert.Equal(t, want, stored.RemainQuota)
+					assert.Equal(t, wantUsed, stored.UsedQuota)
+				})
+			}
+		}
+	}, &Task{}, &Midjourney{}, &Token{}, &WalletUsageOperation{})
+}
+
+type taskTokenCacheDeliveryHook struct {
+	key    string
+	before func() error
+	after  error
+}
+
+func (h *taskTokenCacheDeliveryHook) matches(cmd redis.Cmder) bool {
+	args := cmd.Args()
+	return cmd.Name() == "eval" && len(args) > 3 && args[3] == h.key && strings.Contains(args[1].(string), "HINCRBY")
+}
+
+func (h *taskTokenCacheDeliveryHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if h.before == nil || !h.matches(cmd) {
+		return ctx, nil
+	}
+	before := h.before
+	h.before = nil
+	return ctx, before()
+}
+
+func (h *taskTokenCacheDeliveryHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
+	if cmd.Err() != nil || !h.matches(cmd) {
+		return nil
+	}
+	err := h.after
+	h.after = nil
+	return err
+}
+
+func (*taskTokenCacheDeliveryHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (*taskTokenCacheDeliveryHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
 }
 
 func TestGetTaskForProtocolObservationScopesOwnerAndPlatform(t *testing.T) {

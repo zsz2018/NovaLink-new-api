@@ -36,8 +36,11 @@ func createRegistrationRewardsWithTx(tx *gorm.DB, user *User, inviterID int) err
 	if err := tx.Create(&profile).Error; err != nil {
 		return err
 	}
+	// Keep a fact even when every gift is zero, so later reports can tell
+	// covered registrations from registrations whose amounts were never recorded.
+	gifts := UserRegistrationGift{UserID: user.Id, SignupQuota: max(0, user.Quota), GrantedAt: now}
 	if inviterID == 0 {
-		return nil
+		return tx.Create(&gifts).Error
 	}
 	if inviterID < 0 || inviterID == user.Id || !canInviteUser(*user) {
 		return ErrUserInvitationUnavailable
@@ -60,7 +63,7 @@ func createRegistrationRewardsWithTx(tx *gorm.DB, user *User, inviterID int) err
 		return err
 	}
 	if !operation_setting.IsPaymentComplianceConfirmed() {
-		return nil
+		return tx.Create(&gifts).Error
 	}
 	if quota := common.QuotaForInvitee; quota > 0 {
 		if quota > common.MaxWalletQuota || user.Quota > common.MaxWalletQuota-quota {
@@ -74,19 +77,23 @@ func createRegistrationRewardsWithTx(tx *gorm.DB, user *User, inviterID int) err
 				return err
 			}
 			user.Quota += quota
+			gifts.InviteeQuota = quota
 		}
 	}
 	if quota := common.QuotaForInviter; quota > 0 {
 		if quota > common.MaxWalletQuota || inviter.AffQuota > common.MaxWalletQuota-quota || inviter.AffHistoryQuota > common.MaxWalletQuota-quota {
 			common.SysLog(common.LogText("Skipped invitation gift for inviter %d: affiliate quota limit", inviterID))
-			return nil
+		} else {
+			if err := tx.Model(&inviter).Updates(map[string]any{
+				"aff_quota":   gorm.Expr("aff_quota + ?", quota),
+				"aff_history": gorm.Expr("aff_history + ?", quota),
+			}).Error; err != nil {
+				return err
+			}
+			gifts.InviterQuota = quota
 		}
-		return tx.Model(&inviter).Updates(map[string]any{
-			"aff_quota":   gorm.Expr("aff_quota + ?", quota),
-			"aff_history": gorm.Expr("aff_history + ?", quota),
-		}).Error
 	}
-	return nil
+	return tx.Create(&gifts).Error
 }
 
 func topUpCreditedQuota(topUp *TopUp) (int, error) {
