@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -697,6 +698,17 @@ func TestGeminiStreamHandlerWithoutUsageMetadataEstimatesInlineOutput(t *testing
 			wantAudioTokens:      8,
 		},
 		{
+			name: "text and audio in separate frames without usage metadata",
+			frames: []string{
+				`{"candidates":[{"content":{"parts":[{"text":"Hello from Gemini."}]}}]}`,
+				l16Chunk,
+				l16Chunk,
+				l16Chunk,
+			},
+			wantCompletionTokens: tokenkit.Estimate("gemini-3.8-flash", "Hello from Gemini.") + 8,
+			wantAudioTokens:      8,
+		},
+		{
 			// 1 s of audio in the Gemini API's own mimeType form.
 			name:                 "pcm audio with codec parameter",
 			frames:               []string{geminiInlineFrame("audio/L16;codec=pcm;rate=24000", strings.Repeat(pcm100ms, 10))},
@@ -790,6 +802,9 @@ func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) 
 
 	audioPart := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "audio/l16; rate=24000; channels=1", Data: pcm100ms}}
 	imagePart := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "iVBORw0KGgo="}}
+	textPart := dto.GeminiPart{Text: "Hello from Gemini."}
+	textTokens := tokenkit.Estimate("gemini-3.8-flash", textPart.Text)
+	require.Positive(t, textTokens)
 
 	for _, tc := range []struct {
 		name                 string
@@ -799,21 +814,28 @@ func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) 
 	}{
 		{"audio", []dto.GeminiPart{audioPart, audioPart, audioPart}, 8, 8},
 		{"image", []dto.GeminiPart{imagePart, imagePart}, 2 * 1400, 0},
+		{"text and audio", []dto.GeminiPart{textPart, audioPart, audioPart, audioPart}, textTokens + 8, 8},
 	} {
 		for _, metadata := range []struct {
-			name                 string
-			usageMetadata        dto.GeminiUsageMetadata
-			wantPromptTokens     int
-			overrideCompletion   int
-			hasUpstreamUsageComp bool
+			name             string
+			usageMetadata    dto.GeminiUsageMetadata
+			wantPromptTokens int
 		}{
-			{"prompt-only usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, TotalTokenCount: 151}, 151, 0, false},
-			{"no usage", dto.GeminiUsageMetadata{}, 20, 0, false},
-			{"upstream completion usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, CandidatesTokenCount: 42, TotalTokenCount: 193}, 151, 42, true},
+			{"prompt-only usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, TotalTokenCount: 151}, 151},
+			{"thoughts without candidate usage", dto.GeminiUsageMetadata{PromptTokenCount: 151, ThoughtsTokenCount: 7, TotalTokenCount: 158}, 151},
+			{"no usage", dto.GeminiUsageMetadata{}, 20},
+			{"upstream candidate usage", dto.GeminiUsageMetadata{
+				PromptTokenCount: 151, CandidatesTokenCount: 42, ThoughtsTokenCount: 7, TotalTokenCount: 200,
+				CandidatesTokensDetails: []dto.GeminiPromptTokensDetails{{Modality: "AUDIO", TokenCount: 5}},
+			}, 151},
 		} {
+			parts := tc.parts
+			if metadata.usageMetadata.ThoughtsTokenCount > 0 {
+				parts = append([]dto.GeminiPart{{Thought: true, Text: "A reasoning summary."}}, parts...)
+			}
 			payload := dto.GeminiChatResponse{
 				Candidates: []dto.GeminiChatCandidate{
-					{Content: dto.GeminiChatContent{Role: "model", Parts: tc.parts}},
+					{Content: dto.GeminiChatContent{Role: "model", Parts: parts}},
 				},
 				UsageMetadata: metadata.usageMetadata,
 			}
@@ -851,21 +873,29 @@ func TestGeminiHandlersWithoutCompletionUsageEstimateInlineOutput(t *testing.T) 
 					}
 					require.Nil(t, newAPIError)
 					require.NotNil(t, usage)
-					wantCompletion := tc.wantCompletionTokens
+					wantCandidates := tc.wantCompletionTokens
 					wantAudio := tc.wantAudioTokens
-					if metadata.hasUpstreamUsageComp {
-						wantCompletion = metadata.overrideCompletion
-						wantAudio = 0
+					if metadata.usageMetadata.CandidatesTokenCount > 0 {
+						wantCandidates = metadata.usageMetadata.CandidatesTokenCount
+						wantAudio = 5
 					}
+					wantReasoning := metadata.usageMetadata.ThoughtsTokenCount
+					wantCompletion := wantCandidates + wantReasoning
 					assert.Equal(t, metadata.wantPromptTokens, usage.PromptTokens)
 					assert.Equal(t, wantCompletion, usage.CompletionTokens)
 					assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
 					require.NotNil(t, usage.BillingUsage)
 					require.NotNil(t, usage.BillingUsage.GeminiUsageMetadata)
-					assert.Equal(t, usage.CompletionTokens, usage.BillingUsage.GeminiUsageMetadata.CandidatesTokenCount)
+					assert.Equal(t, wantCandidates, usage.BillingUsage.GeminiUsageMetadata.CandidatesTokenCount)
+					assert.Equal(t, metadata.usageMetadata.CandidatesTokenCount == 0, usage.BillingUsage.Estimated)
 					settled, ok := usage.BillingUsage.CanonicalUsage()
 					require.True(t, ok)
+					assert.Equal(t, wantCompletion, settled.CompletionTokens)
+					assert.Equal(t, wantReasoning, settled.CompletionTokenDetails.ReasoningTokens)
 					assert.Equal(t, wantAudio, settled.CompletionTokenDetails.AudioTokens)
+					params := service.BuildTieredTokenParams(settled, false, map[string]bool{"ao": true})
+					assert.Equal(t, float64(wantAudio), params.AO)
+					assert.Equal(t, float64(wantCompletion-wantAudio), params.C)
 				})
 			}
 		}
