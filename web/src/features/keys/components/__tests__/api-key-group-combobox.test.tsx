@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
+import type { ApiKeyGroupOption } from '../api-key-group-combobox'
+
 let shouldReduceMotion = false
 const reducedMotionMediaQuery = window.matchMedia('(prefers-reduced-motion)')
 Object.defineProperty(reducedMotionMediaQuery, 'matches', {
@@ -67,13 +69,16 @@ const options = [
   { value: 'vip', label: 'vip', desc: 'Priority group', ratio: 3 },
 ]
 
-function Harness(props: { initialValue: string }) {
+function Harness(props: {
+  initialValue: string
+  options?: ApiKeyGroupOption[]
+}) {
   const [value, setValue] = useState(props.initialValue)
 
   return (
     <I18nextProvider i18n={i18n}>
       <ApiKeyGroupCombobox
-        options={options}
+        options={props.options ?? options}
         value={value}
         onValueChange={setValue}
       />
@@ -95,6 +100,57 @@ function getCommandItem(label: string): HTMLElement {
   }
   return item
 }
+
+describe('API key group description readability', () => {
+  test.each([
+    {
+      kind: 'a long multiline description',
+      description:
+        '特殊渠道，适合指定客户端调用。完整说明需要显示全部内容，不能省略使用限制。\n请确认客户端支持后再选择此分组。',
+    },
+    {
+      kind: 'an unbroken identifier',
+      description:
+        'supported-client-identifier-without-spaces-that-must-wrap-inside-a-narrow-group-selector',
+    },
+  ])('shows $kind in full before and after selection', ({ description }) => {
+    render(
+      <Harness
+        initialValue=''
+        options={[
+          {
+            value: 'detailed',
+            label: 'Detailed group',
+            desc: description,
+            ratio: 0.083,
+          },
+        ]}
+      />
+    )
+
+    fireEvent.click(getTrigger())
+    const option = screen.getByRole('option', { name: /Detailed group/ })
+    const optionDescription = within(option).getByText(description, {
+      normalizer: (text) => text,
+    })
+    expect(optionDescription).toHaveClass(
+      'whitespace-pre-wrap',
+      '[overflow-wrap:anywhere]'
+    )
+    expect(optionDescription).not.toHaveClass('truncate')
+    fireEvent.click(option)
+    const selectedDescription = within(getTrigger()).getByText(description, {
+      normalizer: (text) => text,
+    })
+    expect(selectedDescription).toHaveClass(
+      'whitespace-pre-wrap',
+      '[overflow-wrap:anywhere]'
+    )
+    expect(selectedDescription).not.toHaveClass('truncate')
+    expect(getTrigger()).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('selected-group')).toHaveTextContent('detailed')
+  })
+})
 
 describe('API key group combobox Auto effect', () => {
   test('uses the compact table capsules in the selected group and dropdown options', () => {
