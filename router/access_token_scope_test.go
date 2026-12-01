@@ -33,6 +33,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user-agreement",
 	"GET /api/privacy-policy",
 	"GET /api/about",
+	"GET /api/docs",
+	"GET /api/docs/:slug",
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
@@ -191,6 +193,51 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 			engine.ServeHTTP(recorder, req)
 			assert.Equal(t, tc.want, recorder.Code)
 			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+func TestSiteDocRoutesKeepDraftsPrivate(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SiteDocDirectory{}, &model.SiteDocArticle{}, &model.UserAccessToken{}, &model.AuditLog{}))
+	require.NoError(t, model.DB.Create(&model.SiteDocDirectory{ID: 1, Revision: 1, Contents: `[{"id":"intro","title":"Intro","article_ids":[]}]`}).Error)
+	draft, err := model.SaveSiteDocArticle(0, model.SiteDocArticleEdit{GroupID: "intro", Slug: "draft", Title: "Private title", Body: "Private body"})
+	require.NoError(t, err)
+	engine := gin.New()
+	SetApiRouter(engine)
+	for i, tc := range []struct {
+		name, method, path, scope string
+		role, want                int
+	}{
+		{"public catalog", "GET", "/api/docs", "", 0, http.StatusOK},
+		{"private slug", "GET", "/api/docs/draft", "", 0, http.StatusNotFound},
+		{"private directory", "GET", "/api/option/site-docs/directory", "", 0, http.StatusUnauthorized},
+		{"admin role", "GET", "/api/option/site-docs/directory", "option:read", common.RoleAdminUser, http.StatusForbidden},
+		{"read-only cannot publish", "PUT", "/api/option/site-docs/articles/" + strconv.Itoa(draft.ID), "option:read", common.RoleRootUser, http.StatusForbidden},
+		{"root reads draft", "GET", "/api/option/site-docs/articles/" + strconv.Itoa(draft.ID), "option:read", common.RoleRootUser, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.role > 0 {
+				suffix, err := common.GenerateRandomCharsKey(43)
+				require.NoError(t, err)
+				raw := model.AccessTokenPrefix + suffix
+				user := model.User{Username: "docs" + strconv.Itoa(i), AffCode: "d" + strconv.Itoa(i), Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
+				require.NoError(t, model.DB.Create(&user).Error)
+				token := model.UserAccessToken{Name: "docs", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+				require.NoError(t, token.SetScopes([]string{tc.scope}))
+				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+				req.Header.Set("Authorization", "Bearer "+raw)
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			assert.Equal(t, tc.want, recorder.Code)
+			if tc.name == "root reads draft" {
+				assert.Contains(t, recorder.Body.String(), "Private body")
+			} else {
+				assert.NotContains(t, recorder.Body.String(), "Private title")
+				assert.NotContains(t, recorder.Body.String(), "Private body")
+			}
 		})
 	}
 }

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useParams } from '@tanstack/react-router'
+
 import { SettingsPage } from '../components/settings-page'
 import type { SiteSettings } from '../types'
 import {
@@ -33,7 +35,6 @@ const defaultSiteSettings: SiteSettings = {
   HomePageContent: '',
   ServerAddress: '',
   TaskPublicAddress: '',
-  'general_setting.docs_link': '',
   'legal.user_agreement': '',
   'legal.privacy_policy': '',
   HeaderNavModules: '',
@@ -41,6 +42,13 @@ const defaultSiteSettings: SiteSettings = {
 }
 
 export function SiteSettings() {
+  const { section } = useParams({
+    from: '/_authenticated/system-settings/site/$section',
+  })
+  if (section === 'docs') {
+    return getSiteSectionContent('docs', defaultSiteSettings)
+  }
+
   return (
     <SettingsPage
       routePath='/_authenticated/system-settings/site/$section'

@@ -85,7 +85,7 @@ type CodeBlockEditorProps = Omit<
   onChange: (value: string) => void
   onKeyDown?: (event: globalThis.KeyboardEvent) => void
   placeholder?: string
-  rows?: number
+  rows?: number | 'fill'
   title?: ReactNode
   value: string
 }
@@ -98,7 +98,7 @@ type CodeMirrorCodeViewProps = {
   onKeyDown?: (event: globalThis.KeyboardEvent) => void
   placeholder?: string
   readOnly?: boolean
-  rows?: number
+  rows?: number | 'fill'
   showLineNumbers?: boolean
   value: string
 }
@@ -330,7 +330,7 @@ function CodeMirrorCodeView({
   const initialValueRef = useRef(value)
   const onChangeRef = useRef(onChange)
   const onKeyDownRef = useRef(onKeyDown)
-  const editorMinHeight = `${Math.max(4, rows) * 1.5 + 2}rem`
+  const editorMinHeight = rows === 'fill' ? '0px' : getCodeBlockHeight(rows)
   // onKeyDown is delivered through a ref so a new handler identity from the
   // parent (recreated on every keystroke-driven render) does not invalidate
   // the extensions and tear down the EditorView, which would reset the cursor
@@ -409,7 +409,11 @@ function CodeMirrorCodeView({
     <div
       aria-label={ariaLabel}
       aria-readonly={readOnly}
-      className='min-h-(--code-editor-min-height)'
+      className={
+        rows === 'fill'
+          ? 'h-full [&>.cm-editor]:h-full'
+          : 'min-h-(--code-editor-min-height)'
+      }
       ref={editorHostRef}
       role='textbox'
       style={
@@ -612,8 +616,12 @@ export const CodeBlockEditor = ({
 }: CodeBlockEditorProps) => {
   return (
     <CodeBlockFrame
-      bodyClassName='p-0'
-      className={className}
+      bodyClassName={cn('p-0', rows === 'fill' && 'h-full overflow-hidden')}
+      className={cn(
+        rows === 'fill' &&
+          'my-0 grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)]',
+        className
+      )}
       endActions={actions}
       showToolbar
       title={title}

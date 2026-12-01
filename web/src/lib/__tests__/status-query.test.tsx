@@ -22,6 +22,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { useStatus } from '@/hooks/use-status'
+import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { api } from '@/lib/api'
 import {
   getModuleAccessForGuard,
@@ -87,6 +88,27 @@ afterEach(() => {
   apiClient.get = originalGet
   window.localStorage.clear()
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
+})
+
+describe('document navigation on upgraded sites', () => {
+  test.each([true, false])(
+    'respects the documentation switch (%s) with a legacy URL',
+    (enabled) => {
+      const client = createQueryClient()
+      client.setQueryData(STATUS_QUERY_KEY, {
+        docs_link: 'https://old-docs.example.com',
+        HeaderNavModules: { docs: enabled },
+      })
+      const hook = renderHook(useTopNavLinks, { wrapper: wrapper(client) })
+      const links = hook.result.current
+      expect(
+        links.some((link) => link.href === '/docs' && !link.external)
+      ).toBe(enabled)
+      expect(
+        links.some((link) => link.href === 'https://old-docs.example.com')
+      ).toBe(false)
+    }
+  )
 })
 
 describe('shared status query deduplication', () => {

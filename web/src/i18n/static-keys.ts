@@ -19,6 +19,21 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Site documents',
+  'Enter a document title',
+  'Titles can contain up to 200 characters',
+  'Document addresses can contain up to 96 characters',
+  'Use lowercase letters, numbers and single hyphens',
+  'Document content cannot exceed 1 MiB',
+  'Enter document content before publishing',
+  'Document unavailable',
+  'This document address is already in use',
+  'This document address is locked after publication',
+  'This document has changed. Reload it before saving',
+  'The document directory has changed. Reload it before saving',
+  'Invalid document title, address or content',
+  'Invalid document directory',
+  'Failed to load or save site documents',
   'Invalid referral level benefits or requirements',
   'credit level contribution requirements must increase without decreasing either threshold',
   'Higher referral levels cannot reduce benefits',

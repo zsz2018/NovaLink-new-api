@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { lazy, Suspense } from 'react'
+
+import { LoadingState } from '@/components/loading-state'
+
 import { SystemInfoSection } from '../general/system-info-section'
 import {
   parseHeaderNavModules,
@@ -28,6 +32,10 @@ import { NoticeSection } from '../maintenance/notice-section'
 import { SidebarModulesSection } from '../maintenance/sidebar-modules-section'
 import type { SiteSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+
+const SiteDocsAdmin = lazy(async () => ({
+  default: (await import('@/features/site-docs/admin')).SiteDocsAdmin,
+}))
 
 const SITE_SECTIONS = [
   {
@@ -43,15 +51,21 @@ const SITE_SECTIONS = [
           HomePageContent: settings.HomePageContent,
           ServerAddress: settings.ServerAddress,
           TaskPublicAddress: settings.TaskPublicAddress,
-          general_setting: {
-            docs_link: settings['general_setting.docs_link'],
-          },
           legal: {
             user_agreement: settings['legal.user_agreement'],
             privacy_policy: settings['legal.privacy_policy'],
           },
         }}
       />
+    ),
+  },
+  {
+    id: 'docs',
+    titleKey: 'Site documents',
+    build: () => (
+      <Suspense fallback={<LoadingState />}>
+        <SiteDocsAdmin />
+      </Suspense>
     ),
   },
   {

@@ -188,6 +188,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/subscription/admin/user_subscriptions/:id":          accessTokenScopeRule("billing:write"),
 
 	// router/api-router.go: /api/option
+	"GET /api/option/site-docs/directory":                        accessTokenScopeRule("option:read"),
+	"PUT /api/option/site-docs/directory":                        accessTokenScopeRule("option:write"),
+	"GET /api/option/site-docs/articles/:id":                     accessTokenScopeRule("option:read"),
+	"POST /api/option/site-docs/articles":                        accessTokenScopeRule("option:write"),
+	"PUT /api/option/site-docs/articles/:id":                     accessTokenScopeRule("option:write"),
+	"POST /api/option/site-docs/articles/:id/unpublish":          accessTokenScopeRule("option:write"),
 	"GET /api/option/":                                           accessTokenScopeRule("option:read"),
 	"GET /api/option/request_policy":                             accessTokenScopeRule("option:read"),
 	"PATCH /api/option/request_policy":                           accessTokenScopeRule("option:write"),

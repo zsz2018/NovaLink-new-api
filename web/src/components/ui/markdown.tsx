@@ -28,6 +28,8 @@ import { cn } from '@/lib/utils'
 interface MarkdownProps {
   /** Resolve relative document links against their source, never the dashboard URL. */
   baseUrl?: string
+  /** Keep local navigation in the reader and resolve document media against baseUrl. */
+  siteDocument?: boolean
   breaks?: boolean
   children: string
   className?: string
@@ -720,7 +722,11 @@ const markdownParser = new Marked({
 
 markdownParser.use(...markdownExtensions)
 
-function addExternalLinkAttributes(html: string, baseUrl?: string): string {
+function resolveMarkdownLinks(
+  html: string,
+  baseUrl?: string,
+  siteDocument?: boolean
+): string {
   if (typeof window === 'undefined') {
     return html
   }
@@ -734,6 +740,10 @@ function addExternalLinkAttributes(html: string, baseUrl?: string): string {
         const url = new URL(link.getAttribute('href') ?? '', baseUrl)
         if (['http:', 'https:', 'mailto:'].includes(url.protocol)) {
           link.setAttribute('href', url.href)
+          if (siteDocument && url.origin === window.location.origin) {
+            link.removeAttribute('target')
+            return
+          }
         } else {
           link.removeAttribute('href')
         }
@@ -745,13 +755,28 @@ function addExternalLinkAttributes(html: string, baseUrl?: string): string {
     link.setAttribute('rel', 'noopener noreferrer')
   })
 
+  if (siteDocument && baseUrl) {
+    template.content.querySelectorAll('img[src]').forEach((image) => {
+      try {
+        const source = new URL(image.getAttribute('src') ?? '', baseUrl)
+        if (['http:', 'https:'].includes(source.protocol)) {
+          image.setAttribute('src', source.href)
+          return
+        }
+      } catch {
+        /* Invalid image URL. */
+      }
+      image.removeAttribute('src')
+    })
+  }
   return template.innerHTML
 }
 
 function renderMarkdown(
   markdown: string,
   breaks = false,
-  baseUrl?: string
+  baseUrl?: string,
+  siteDocument?: boolean
 ): string {
   const parsedHtml = markdownParser.parse(markdown, {
     ...markdownOptions,
@@ -759,13 +784,20 @@ function renderMarkdown(
   })
   const html = DOMPurify.sanitize(parsedHtml, sanitizeOptions)
 
-  return addExternalLinkAttributes(html, baseUrl)
+  return resolveMarkdownLinks(html, baseUrl, siteDocument)
 }
 
 export function Markdown(props: MarkdownProps) {
-  const html = useMemo(
-    () => renderMarkdown(props.children, props.breaks, props.baseUrl),
-    [props.breaks, props.children, props.baseUrl]
+  const markup = useMemo(
+    () => ({
+      __html: renderMarkdown(
+        props.children,
+        props.breaks,
+        props.baseUrl,
+        props.siteDocument
+      ),
+    }),
+    [props.breaks, props.children, props.baseUrl, props.siteDocument]
   )
 
   return (
@@ -801,7 +833,7 @@ export function Markdown(props: MarkdownProps) {
         '[overflow-wrap:anywhere]',
         props.className
       )}
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={markup}
     />
   )
 }
