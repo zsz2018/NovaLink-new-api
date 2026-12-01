@@ -125,10 +125,11 @@ func testDurableSyncWalletFinalization(t *testing.T) {
 	}).Error)
 
 	config := model.DefaultUserCreditConfig()
+	config.Enabled = false // Keep level benefits disabled throughout the billing fixture.
 	config.Referral.Mode = model.UserReferralBasisConsumption
 	config.Referral.Enabled, config.Referral.EffectiveFrom = true, time.Now().Unix()-10
 	config.Levels[0].ReferralPercentage, config.Levels[0].ReferralDelaySeconds = 5, 360
-	config.Levels = append(config.Levels, model.UserCreditLevel{ID: "trusted", Name: "Trusted", MinInvitedPurchasers: 1, ReferralPercentage: 15, ReferralDelaySeconds: 180})
+	config.Levels = append(config.Levels, model.UserCreditLevel{ID: "trusted", Name: "Trusted", MinReferralPurchaseQuota: 100, ReferralPercentage: 15, ReferralDelaySeconds: 180})
 	writePolicy := func(version int, percentage float64) {
 		t.Helper()
 		config.Levels[1].ReferralPercentage = percentage

@@ -534,6 +534,7 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 	models = append(models, model.UserOperationModels()...)
 	models = append(models, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{})
 	require.NoError(t, db.AutoMigrate(models...))
+	require.NoError(t, db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error)
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(models...)) })
 	var version string
 	if dialect == common.DatabaseTypeSQLite {
