@@ -25,6 +25,8 @@ export function PolicyPreviewDialog(props: {
   pending: boolean
   error: Error | null
   canWrite: boolean
+  weightedContribution: boolean
+  publishesWeightedContribution?: boolean
   onClose: () => void
   onSave: (cutoverToken?: string) => void
   onRepreview: () => void
@@ -159,6 +161,13 @@ export function PolicyPreviewDialog(props: {
       <p>
         {t('Referral earnings policy')}: {modeLabel}
       </p>
+      {props.publishesWeightedContribution && (
+        <p>
+          {t(
+            'Preview uses the weighted contribution rule. Saving the policy activates it.'
+          )}
+        </p>
+      )}
       {!details && preview.isPending && <LoadingState />}
       {!cutover && previewError && (
         <ErrorState description={previewError.message} onRetry={repreview} />
@@ -180,7 +189,10 @@ export function PolicyPreviewDialog(props: {
       {details && (!preview.isError || cutover) && (
         <ConfigImpactPreview preview={details} />
       )}
-      <WithdrawalQuotePreview config={props.reviewed.config} />
+      <WithdrawalQuotePreview
+        config={props.reviewed.config}
+        weightedContribution={props.weightedContribution}
+      />
       {props.pending && <p role='status'>{t('Saving...')}</p>}
       {refreshConfig.isPending && <LoadingState />}
       {refreshConfig.error && (

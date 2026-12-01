@@ -31,6 +31,7 @@ export function ConfigField(props: {
   readOnly?: boolean
   name: FieldPath<UserCreditConfig>
   label: string
+  hideLabel?: boolean
   labelAdornment?: ReactNode
   kind?: 'text' | 'number' | 'minutes' | 'currency' | 'switch'
   switchValues?: { on: string; off: string }
@@ -198,7 +199,8 @@ export function ConfigField(props: {
           <FormLabel
             className={cn(
               'min-w-0 leading-5 [overflow-wrap:anywhere]',
-              props.kind !== 'switch' && 'self-end'
+              props.kind !== 'switch' && 'self-end',
+              props.hideLabel && 'sr-only'
             )}
           >
             {t(props.label, { unit: currency.unit })}
@@ -207,10 +209,12 @@ export function ConfigField(props: {
         return (
           <FormItem
             className={cn(
-              'row-span-3 min-w-0 scroll-mt-36 @xl/operations:scroll-mt-20',
+              'min-w-0 scroll-mt-36 @xl/operations:scroll-mt-20',
+              !props.hideLabel && 'row-span-3',
               props.kind === 'switch'
                 ? 'self-start grid-cols-[minmax(0,1fr)_auto] items-center gap-y-1 rounded-lg border px-2 py-1.5'
-                : 'grid-rows-subgrid gap-y-1'
+                : 'gap-y-1',
+              !props.hideLabel && props.kind !== 'switch' && 'grid-rows-subgrid'
             )}
           >
             {props.labelAdornment ? (

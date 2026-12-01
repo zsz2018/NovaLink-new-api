@@ -61,6 +61,7 @@ export interface UserCreditConfig {
 export type UserCreditConfigResponse = UserCreditConfig & {
   readonly commission_basis: ReferralMode
   readonly annual_levels_enabled?: boolean
+  readonly contribution_rule_version?: number
   readonly commission_cutover?: CommissionCutoverStatus
 }
 
@@ -102,12 +103,27 @@ export interface UserCreditSnapshot {
   annual_level?: UserAnnualLevelProgress
 }
 
-export interface UserAnnualLevelProgress {
+interface AnnualLevelProgress {
   effective_purchase_quota: number
   next_level_remaining_quota: number | null
   next_review_at: number
   history_since: number
 }
+
+export interface WeightedContributionProgress extends AnnualLevelProgress {
+  contribution_rule_version: 1
+  levels_enabled: boolean
+  own_purchase_quota: number
+  direct_invitee_purchase_quota: number
+  direct_invitee_contribution_quota: number
+  next_level_quota: number | null
+  next_level_name?: string
+  retained_until_review: boolean
+}
+
+export type UserAnnualLevelProgress =
+  | WeightedContributionProgress
+  | (AnnualLevelProgress & { contribution_rule_version?: 0 })
 
 export interface UserLevelChange {
   id: number
@@ -233,6 +249,7 @@ export interface OperationsConfigPreview {
   generated_at: number
   users_evaluated: number
   level_changes: number
+  retained_until_review_users: number
   referral_benefit_changes: number
   levels: OperationsConfigPreviewLevel[]
   notes: string[]

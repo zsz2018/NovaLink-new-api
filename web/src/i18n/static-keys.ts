@@ -56,6 +56,8 @@ export const STATIC_I18N_KEYS = [
   'Withdrawal amount ({{unit}})',
   'Enter a valid amount within the supported range',
   'Qualifying top-up amount ({{unit}})',
+  'Contribution required for upgrade ({{unit}})',
+  'Contribution required for upgrade must be higher than for the previous level',
   'Qualifying top-up amount must be higher than the previous level',
   'Qualifying top-up amount cannot be lower than the previous level',
   'Enable consumption commission',

@@ -10,7 +10,6 @@ export function CreditRulesEditor(props: {
   disabled: boolean
   historyEnabled: boolean
   consumptionCommissionLocked: boolean
-  onOpenLevels: () => void
 }) {
   const { t } = useTranslation()
   return (
@@ -34,7 +33,6 @@ export function CreditRulesEditor(props: {
             historyEnabled={props.historyEnabled}
             disabled={props.disabled}
             consumptionCommissionLocked={props.consumptionCommissionLocked}
-            onOpenLevels={props.onOpenLevels}
           />
           <WithdrawalPolicyEditor disabled={props.disabled} />
           {(['first_purchase', 'subscription'] as const).map((kind) => {

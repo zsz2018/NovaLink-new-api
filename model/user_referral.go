@@ -35,34 +35,73 @@ func referralBusinessKey(kind string, userID int, requestID string) string {
 	return fmt.Sprintf("referral:%s:%d:%x", kind, userID, sha256.Sum256([]byte(requestID)))
 }
 
-// Wallet credits and verified purchase corrections take the inviter's sequence
-// before locking the buyer's wallet. This makes each pre-contribution level
-// snapshot observe the preceding committed credits, even if the worker lags.
-func lockWalletRechargeInviterWithTx(tx *gorm.DB, topUp TopUp) error {
-	var inviterID int
-	if topUp.Status == common.TopUpStatusSuccess {
-		if err := tx.Model(&UserCreditPurchase{}).Where("source_key = ? AND user_id = ?", fmt.Sprintf("topup:%d", topUp.Id), topUp.UserId).
-			Select("referral_inviter_id").Scan(&inviterID).Error; err != nil {
-			return err
-		}
-	}
-	if inviterID == 0 {
-		if err := tx.Table("users AS buyer").Select("COALESCE(invitation.inviter_id, buyer.inviter_id, 0)").
+// The caller holds the top-up row. Take both participant sequences before the
+// epoch, receipt and wallet locks, including before activation. A completed
+// purchase keeps its frozen attribution, including an inviter ID of zero.
+func lockWalletRechargeParticipantsWithTx(tx *gorm.DB, topUp TopUp, frozen bool) (inviterID int, annualStartedAt int64, err error) {
+	if frozen {
+		err = tx.Model(&UserCreditPurchase{}).Where("source_key = ? AND user_id = ?", fmt.Sprintf("topup:%d", topUp.Id), topUp.UserId).
+			Select("referral_inviter_id").Scan(&inviterID).Error
+	} else {
+		err = tx.Table("users AS buyer").Select("COALESCE(invitation.inviter_id, buyer.inviter_id, 0)").
 			Joins("LEFT JOIN user_invitations AS invitation ON invitation.invitee_id = buyer.id").
-			Where("buyer.id = ?", topUp.UserId).Scan(&inviterID).Error; err != nil {
-			return err
+			Where("buyer.id = ?", topUp.UserId).Scan(&inviterID).Error
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	participants := []int{topUp.UserId}
+	if inviterID > 0 && inviterID != topUp.UserId {
+		participants = append(participants, inviterID)
+	}
+	slices.Sort(participants)
+	for _, id := range participants {
+		if err := lockUserReferralSequence(tx, id); err != nil {
+			return 0, 0, err
 		}
 	}
-	if inviterID <= 0 || inviterID == topUp.UserId {
-		return nil
+	epoch, err := readAnnualLevelEpoch(lockForUpdate(tx))
+	return inviterID, epoch.StartedAt, err
+}
+
+type annualRechargeParticipant struct {
+	state    UserAnnualLevelState
+	override string
+}
+
+// Advance reviews and policy changes before a new purchase or correction can
+// affect their inputs. Both participants evaluate against the same timestamp.
+func advanceAnnualRechargeLevelsWithTx(tx *gorm.DB, buyerID, inviterID int, at int64) (buyer, inviter annualRechargeParticipant, policy UserCreditConfig, effectiveAt int64, err error) {
+	policy, err = getUserCreditConfigWithTx(tx)
+	if err != nil {
+		return buyer, inviter, policy, 0, err
 	}
-	if err := lockUserReferralSequence(tx, inviterID); err != nil {
-		return err
+	if policy.ContributionRuleVersion != annualLevelWeightedRule {
+		buyerID = 0
 	}
-	if AnnualUserLevelsEnabled() {
-		return lockAnnualLevelPolicyWithTx(tx)
+	participants := [...]struct {
+		id    int
+		level *annualRechargeParticipant
+	}{{inviterID, &inviter}, {buyerID, &buyer}}
+	effectiveAt = at
+	for _, participant := range participants {
+		if participant.id <= 0 {
+			continue
+		}
+		participant.level.override, err = annualLevelOverrideWithTx(tx, participant.id)
+		if err != nil {
+			return buyer, inviter, policy, 0, err
+		}
+		participant.level.state, policy, err = advanceAnnualLevelWithTx(tx, participant.id, effectiveAt, participant.level.override)
+		if err != nil {
+			return buyer, inviter, policy, 0, err
+		}
+		effectiveAt = max(effectiveAt, participant.level.state.EvaluatedAt)
 	}
-	return nil
+	if inviterID > 0 && inviter.state.EvaluatedAt < effectiveAt {
+		inviter.state, policy, err = advanceAnnualLevelWithTx(tx, inviterID, effectiveAt, inviter.override)
+	}
+	return buyer, inviter, policy, effectiveAt, err
 }
 
 func walletRechargeCommissionLevelWithTx(tx *gorm.DB, inviterID int, config UserCreditConfig) (UserCreditLevel, error) {
@@ -105,7 +144,7 @@ func walletRechargeCommissionLevelWithTx(tx *gorm.DB, inviterID int, config User
 	return creditSnapshot(config, User{Id: inviterID}, profile, UserRiskState{}).EffectiveLevel, nil
 }
 
-func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota int, firstCredit bool) error {
+func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota int, firstCredit bool, annualStartedAt int64) error {
 	if topUp.Status != common.TopUpStatusSuccess || topUp.CompleteTime <= 0 {
 		return nil
 	}
@@ -126,7 +165,11 @@ func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota i
 	}
 	var config UserCreditConfig
 	mode := UserReferralModeOff
-	if purchase.ReferralPolicyJSON != "" && purchase.ReferralInviterID > 0 && purchase.ReferralInviterID != topUp.UserId {
+	inviterID := purchase.ReferralInviterID
+	if inviterID == purchase.UserID || inviterID < 0 {
+		inviterID = 0
+	}
+	if purchase.ReferralPolicyJSON != "" && inviterID > 0 {
 		var err error
 		config, err = userCreditConfigFromStoredJSON(purchase.ReferralPolicyJSON)
 		if err != nil {
@@ -147,7 +190,7 @@ func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota i
 	cutover := WalletCommissionCutoverAt()
 	// Late receipts cannot prove that quota from the original credit is unspent.
 	recordLot := firstCredit && cutover > 0 && topUp.CompleteTime >= cutover && (spendableQuota > 0 || purchase.ReferralInviterID > 0)
-	annual := AnnualUserLevelsEnabled() && purchase.ReferralInviterID > 0 && purchase.ReferralInviterID != purchase.UserID
+	annual := annualStartedAt > 0
 	if !contributes && !recordLot && !annual {
 		return nil
 	}
@@ -158,20 +201,11 @@ func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota i
 		}
 		return err
 	}
-	var levelState UserAnnualLevelState
-	var override string
+	var buyer, inviter annualRechargeParticipant
 	var lotID int64
-	now := common.GetTimestamp()
+	effectiveAt := max(common.GetTimestamp(), receipt.VerifiedAt, topUp.CompleteTime, annualStartedAt)
 	if annual {
-		if err := lockAnnualLevelPolicyWithTx(tx); err != nil {
-			return err
-		}
-		now = common.GetTimestamp()
-		override, err = annualLevelOverrideWithTx(tx, purchase.ReferralInviterID)
-		if err != nil {
-			return err
-		}
-		levelState, config, err = advanceAnnualLevelWithTx(tx, purchase.ReferralInviterID, now, override)
+		buyer, inviter, config, effectiveAt, err = advanceAnnualRechargeLevelsWithTx(tx, purchase.UserID, inviterID, effectiveAt)
 		if err != nil {
 			return err
 		}
@@ -184,9 +218,9 @@ func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota i
 		if mode == UserReferralBasisConsumption {
 			var level UserCreditLevel
 			if annual {
-				level = annualEffectiveLevel(config, levelState, override)
+				level = annualEffectiveLevel(config, inviter.state, inviter.override)
 			} else {
-				level, err = walletRechargeCommissionLevelWithTx(tx, purchase.ReferralInviterID, config)
+				level, err = walletRechargeCommissionLevelWithTx(tx, inviterID, config)
 				if err != nil {
 					return err
 				}
@@ -205,18 +239,22 @@ func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota i
 		}
 	}
 	if annual {
-		effectiveAt := max(now, levelState.EvaluatedAt, receipt.VerifiedAt, topUp.CompleteTime)
-		inserted, err := recordAnnualLevelContributionWithTx(tx, purchase, topUp, receipt, effectiveAt)
+		inserted, err := recordAnnualLevelContributionWithTx(tx, purchase, topUp, receipt, effectiveAt, config.contributionReceiptCutoff)
 		if err != nil {
 			return err
 		}
 		if inserted {
-			if err := updateAnnualLevelAfterContributionWithTx(tx, &levelState, config, override, effectiveAt, topUp.Id, lotID); err != nil {
-				return err
+			for _, participant := range []*annualRechargeParticipant{&inviter, &buyer} {
+				if participant.state.UserID == 0 {
+					continue
+				}
+				if err := updateAnnualLevelAfterContributionWithTx(tx, &participant.state, config, participant.override, effectiveAt, topUp.Id, lotID); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	if !contributes && !annual {
+	if inviterID == 0 || (!contributes && !annual) {
 		return nil
 	}
 	basis := UserReferralContribution
@@ -386,6 +424,10 @@ func processUserReferralPurchase(userID int, now int64) error {
 		if err := lockUserReferralSequence(tx, userID); err != nil {
 			return err
 		}
+		// Purchase processing can update the counters used by legacy level snapshots.
+		if _, err := readAnnualLevelEpoch(lockForUpdate(tx)); err != nil {
+			return err
+		}
 		var user User
 		if err := lockForUpdate(tx.Unscoped()).First(&user, userID).Error; err != nil {
 			return err
@@ -466,7 +508,7 @@ func processUserReferralPurchase(userID int, now int64) error {
 			}
 		}
 		return tx.Model(&event).Update("processed", true).Error
-	})
+	}, annualLevelWriteOptions())
 }
 
 func hasUserReferralPurchase(tx *gorm.DB, inviterID, buyerID int) (bool, error) {
@@ -714,6 +756,12 @@ func ReverseUserReferralReward(id int64, actorID int, version int64, quota int, 
 		if err := lockUserReferralSequence(tx, candidate.UserID); err != nil {
 			return err
 		}
+		// A purchase reversal also changes the legacy contribution counters.
+		if candidate.Basis != UserReferralBasisConsumption {
+			if _, err := readAnnualLevelEpoch(lockForUpdate(tx)); err != nil {
+				return err
+			}
+		}
 		user, err := lockUserReferralParticipants(tx, candidate.UserID, actorID)
 		if err != nil {
 			return err
@@ -747,7 +795,7 @@ func ReverseUserReferralReward(id int64, actorID int, version int64, quota int, 
 		}
 		return tx.Create(&UserReferralEntry{UserID: user.Id, BusinessKey: key, RequestID: requestID, Kind: "reverse", RelatedID: id, ActorID: actorID,
 			Quota: delta, PurchaseQuota: purchaseQuota, EligibleConsumptionQuota: consumptionQuota, Version: version, Reason: reason, CreatedAt: common.GetTimestamp()}).Error
-	})
+	}, annualLevelWriteOptions())
 }
 
 func reverseReferralRewardWithTx(tx *gorm.DB, user User, reward *UserReferralReward, quota int) (int, error) {

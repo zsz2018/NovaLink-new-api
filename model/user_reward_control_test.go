@@ -59,7 +59,7 @@ func TestUserRewardControl(t *testing.T) {
 		initCol()
 	})
 	for range 2 {
-		require.NoError(t, DB.AutoMigrate(&User{}, &UserSession{}, &UserAccessToken{}, &Token{}, &TopUp{}, &Redemption{}, &SubscriptionOrder{}, &Log{}))
+		require.NoError(t, DB.AutoMigrate(&User{}, &UserSession{}, &UserAccessToken{}, &Token{}, &TopUp{}, &PaymentReceipt{}, &Redemption{}, &SubscriptionOrder{}, &Log{}))
 		require.NoError(t, DB.AutoMigrate(UserOperationModels()...))
 	}
 	setupUserCreditCore(t)
@@ -242,7 +242,7 @@ func TestUserRewardControl(t *testing.T) {
 		preview, err := PreviewUserCreditPolicy(config)
 		require.NoError(t, err)
 		assert.EqualValues(t, 2, preview.UsersEvaluated)
-		assert.EqualValues(t, 1, preview.LevelChanges)
+		assert.Zero(t, preview.LevelChanges, "legacy profile totals are not verified top-ups")
 		assert.EqualValues(t, 2, preview.ReferralBenefitChanges, "delay-only changes count for the basic level too")
 		var profiles int64
 		require.NoError(t, DB.Model(&UserCreditProfile{}).Count(&profiles).Error)
@@ -260,7 +260,8 @@ func TestUserRewardControl(t *testing.T) {
 		require.NoError(t, err)
 		var fields map[string]any
 		require.NoError(t, common.Unmarshal(payload, &fields))
-		assert.Len(t, fields, 6)
+		assert.Len(t, fields, 7)
+		assert.Equal(t, 0.0, fields["retained_until_review_users"])
 		for _, name := range []string{"reservation_changes", "potential_risk_disables", "invitation_eligibility_changes"} {
 			assert.NotContains(t, fields, name)
 		}

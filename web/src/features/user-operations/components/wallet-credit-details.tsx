@@ -12,7 +12,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
+import {
+  formatQuotaWithCurrency,
+  isCurrencyDisplayEnabled,
+} from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import { getSelfRewards } from '../api'
@@ -22,6 +25,7 @@ import { formatPolicyDelay } from '../lib/delay'
 import type { SelfRewardStatus, UserCreditSelf } from '../types'
 import { OperationsTable } from './operations-table'
 import { RewardTable } from './reward-table'
+import { WalletContributionProgress } from './wallet-contribution-progress'
 
 export function WalletCreditDetails(props: {
   data: UserCreditSelf
@@ -35,26 +39,52 @@ export function WalletCreditDetails(props: {
   const quota = (value: number) =>
     formatQuotaWithCurrency(value, { locale, fullPrecision: true })
   const date = annualLevelDateFormatter(locale)
-  const annualStats = annual
-    ? [
-        [
-          t('Effective invitee top-ups'),
-          quota(annual.effective_purchase_quota),
-        ],
-        [
-          t('Quota to next level'),
-          annual.next_level_remaining_quota === null
-            ? t('Highest level reached')
-            : quota(annual.next_level_remaining_quota),
-        ],
-        [t('Next annual review'), date.format(annual.next_review_at * 1000)],
-      ]
-    : [[t('Invited purchase quota'), quota(snapshot.referral_purchase_quota)]]
+  const weighted = annual?.contribution_rule_version === 1 ? annual : undefined
+  const contributionQuota = (value: number) =>
+    isCurrencyDisplayEnabled()
+      ? quota(value)
+      : formatNumber(value, locale, { fullPrecision: true })
+  let purchaseStats: string[][] = []
+  let upgradeExplanation = t(
+    'Meet every requirement for a level to upgrade automatically — An administrator may apply a level override'
+  )
+  if (weighted) {
+    upgradeExplanation = t(
+      'Verified net wallet top-ups count for 365 days after crediting: your own at 100% and those of direct invitees at 50%. Reaching a higher threshold can upgrade your level immediately. Automatic downgrades happen at the annual review.'
+    )
+  } else if (annual) {
+    purchaseStats = [
+      [t('Effective invitee top-ups'), quota(annual.effective_purchase_quota)],
+      [
+        t('Quota to next level'),
+        annual.next_level_remaining_quota === null
+          ? t('Highest level reached')
+          : quota(annual.next_level_remaining_quota),
+      ],
+      [t('Next annual review'), date.format(annual.next_review_at * 1000)],
+    ]
+    upgradeExplanation = t(
+      'Verified top-ups from direct invitees count for 365 days after crediting, even across calendar years. You can upgrade as soon as you meet a higher threshold. Automatic downgrades happen at the annual review.'
+    )
+  } else {
+    purchaseStats = [
+      [t('Invited purchase quota'), quota(snapshot.referral_purchase_quota)],
+    ]
+  }
   return (
     <div className='min-w-0 space-y-4'>
       <div className='space-y-4'>
-        <div className='flex flex-wrap items-center gap-3'>
-          <Badge variant='secondary'>{snapshot.effective_level.name}</Badge>
+        {weighted && (
+          <WalletContributionProgress
+            progress={weighted}
+            currentLevel={snapshot.effective_level.name}
+            formatQuota={contributionQuota}
+          />
+        )}
+        <div className='flex flex-wrap items-center gap-3 empty:hidden'>
+          {!weighted && (
+            <Badge variant='secondary'>{snapshot.effective_level.name}</Badge>
+          )}
           {(snapshot.earnings_paused || props.referralActive !== false) && (
             <Badge
               variant={snapshot.earnings_paused ? 'destructive' : 'outline'}
@@ -79,7 +109,7 @@ export function WalletCreditDetails(props: {
               `${formatNumber(snapshot.benefits.referral_percentage, locale, { fullPrecision: true })}%`,
             ],
             [t('Invited purchasers'), number(snapshot.invited_purchasers)],
-            ...annualStats,
+            ...purchaseStats,
           ].map(([label, value]) => (
             <div key={label} className='min-w-0 rounded-lg border p-3'>
               <dt className='text-muted-foreground text-xs'>{label}</dt>
@@ -101,13 +131,7 @@ export function WalletCreditDetails(props: {
         <h4 className='flex items-center gap-1 text-sm font-medium'>
           {t('Upgrade requirements')}
           <InfoTooltip label={t('Upgrade requirements')}>
-            {annual
-              ? t(
-                  'Verified top-ups from direct invitees count for 365 days after crediting, even across calendar years. You can upgrade as soon as you meet a higher threshold. Automatic downgrades happen at the annual review.'
-                )
-              : t(
-                  'Meet every requirement for a level to upgrade automatically — An administrator may apply a level override'
-                )}
+            {upgradeExplanation}
           </InfoTooltip>
         </h4>
         <StaticDataTable
@@ -138,10 +162,19 @@ export function WalletCreditDetails(props: {
                 ]
               : []),
             {
-              id: 'invited-purchase',
-              header: t('Minimum invited purchase quota'),
-              cell: (level) =>
-                `${quota(annual?.effective_purchase_quota ?? snapshot.referral_purchase_quota ?? 0)} / ${quota(level.min_referral_purchase_quota ?? 0)}`,
+              id: 'purchase-requirement',
+              header: weighted
+                ? t('Contribution required for upgrade')
+                : t('Minimum invited purchase quota'),
+              cell: (level) => {
+                const threshold = level.min_referral_purchase_quota ?? 0
+                if (weighted) return contributionQuota(threshold)
+                const amount =
+                  annual?.effective_purchase_quota ??
+                  snapshot.referral_purchase_quota ??
+                  0
+                return `${quota(amount)} / ${quota(threshold)}`
+              },
             },
             {
               id: 'cashback',

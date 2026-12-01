@@ -92,7 +92,8 @@ export function CollectionRunsPanel() {
         pageSize={pageSize}
         onPageChange={setPage}
         label={t('Collection status')}
-        tableClassName='min-w-[56rem]'
+        tableClassName='min-w-[56rem] [&_td]:align-middle'
+        bodyClassName='[&>tr]:h-auto [&_td]:py-1.5'
         getRowKey={(row) => row.id}
         columns={[
           {

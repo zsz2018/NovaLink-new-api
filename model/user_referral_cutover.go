@@ -328,10 +328,6 @@ func referralCutoverBlocksConsumption(tx *gorm.DB) (bool, error) {
 }
 
 func GetUserCreditConfigAndCutover(includeCutover bool) (UserCreditConfig, *ReferralCutoverStatus, error) {
-	if !includeCutover {
-		config, err := GetUserCreditConfig()
-		return config, nil, err
-	}
 	var config UserCreditConfig
 	var status *ReferralCutoverStatus
 	options := &sql.TxOptions{ReadOnly: true}
@@ -343,6 +339,14 @@ func GetUserCreditConfigAndCutover(includeCutover bool) (UserCreditConfig, *Refe
 		config, err = getUserCreditConfigWithTx(tx)
 		if err != nil {
 			return err
+		}
+		epoch, err := readAnnualLevelEpoch(tx)
+		if err != nil {
+			return err
+		}
+		config.annualLevelsEnabled = epoch.StartedAt > 0
+		if !includeCutover {
+			return nil
 		}
 		status, err = latestReferralCutoverStatus(tx, common.GetTimestamp())
 		return err

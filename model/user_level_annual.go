@@ -1,6 +1,7 @@
 package model
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +13,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var annualLevelEpoch atomic.Int64
+const annualLevelWeightedRule = 1
+
 var annualLevelWorkerCursor atomic.Int64
 var annualLevelZone = time.FixedZone("UTC+08:00", 8*3600)
 
@@ -22,6 +24,12 @@ type UserAnnualLevelEpoch struct {
 	LastPurchaseID int64 `gorm:"not null"`
 	LastReceiptID  int64 `gorm:"not null"`
 	LastRefundID   int64 `gorm:"not null"`
+}
+
+// UserAnnualLevelRetention freezes a qualifying legacy automatic level at the first annual publication.
+type UserAnnualLevelRetention struct {
+	UserID  int    `gorm:"primaryKey;autoIncrement:false"`
+	LevelID string `gorm:"type:varchar(64);not null"`
 }
 
 type UserLevelPolicyRevision struct {
@@ -43,8 +51,9 @@ type UserAnnualLevelState struct {
 	OverrideSequence int64   `gorm:"not null"`
 
 	// Present only when a read-only evaluation has simulated the initial seed.
-	unseeded *annualLevelSeed
-	readOnly bool
+	unseeded     *annualLevelSeed
+	readOnly     bool
+	historySince int64
 }
 
 type UserLevelHistory struct {
@@ -66,75 +75,105 @@ type UserLevelHistory struct {
 }
 
 type UserAnnualLevelProgress struct {
-	EffectivePurchaseQuota  int   `json:"effective_purchase_quota"`
-	NextLevelRemainingQuota *int  `json:"next_level_remaining_quota"`
-	NextReviewAt            int64 `json:"next_review_at"`
-	HistorySince            int64 `json:"history_since"`
+	LevelsEnabled                  bool     `json:"levels_enabled"`
+	ContributionRuleVersion        int      `json:"contribution_rule_version"`
+	OwnPurchaseQuota               int      `json:"own_purchase_quota"`
+	DirectInviteePurchaseQuota     int      `json:"direct_invitee_purchase_quota"`
+	DirectInviteeContributionQuota float64  `json:"direct_invitee_contribution_quota"`
+	EffectivePurchaseQuota         float64  `json:"effective_purchase_quota"`
+	NextLevelRemainingQuota        *float64 `json:"next_level_remaining_quota"`
+	NextLevelQuota                 *int     `json:"next_level_quota"`
+	NextLevelName                  string   `json:"next_level_name,omitempty"`
+	RetainedUntilReview            bool     `json:"retained_until_review"`
+	NextReviewAt                   int64    `json:"next_review_at"`
+	HistorySince                   int64    `json:"history_since"`
 }
 
-func annualLevelsStartedAt() int64  { return annualLevelEpoch.Load() }
-func AnnualUserLevelsEnabled() bool { return annualLevelsStartedAt() > 0 }
+type annualLevelPolicyPayload struct {
+	UserCreditConfig
+	ContributionReceiptCutoff *annualLevelWeightedCutoff `json:"contribution_receipt_cutoff,omitempty"`
+}
 
-func InitAnnualUserLevels(activate bool) error {
-	if activate && !common.IsMasterNode {
-		return errors.New("annual user level activation requires the master node")
+func annualLevelPolicyFromRevision(revision UserLevelPolicyRevision) (UserCreditConfig, error) {
+	config, err := userCreditConfigFromStoredJSON(revision.ConfigJSON)
+	if err != nil {
+		return config, err
 	}
-	if activate {
-		if err := DB.Transaction(func(tx *gorm.DB) error {
-			epoch := UserAnnualLevelEpoch{ID: 1}
-			err := lockForUpdate(tx).First(&epoch, 1).Error
-			if err == nil {
-				return nil
-			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-			config, err := getUserCreditConfigWithTx(tx)
-			if err != nil {
-				return err
-			}
-			for _, source := range []struct {
-				query *gorm.DB
-				last  *int64
-			}{
-				{tx.Model(&UserCreditPurchase{}), &epoch.LastPurchaseID},
-				{tx.Model(&PaymentReceipt{}), &epoch.LastReceiptID},
-				{tx.Model(&UserReferralEntry{}).Where("kind = ?", userReferralPurchaseRefund), &epoch.LastRefundID},
-			} {
-				if err := source.query.Select("COALESCE(MAX(id), 0)").Scan(source.last).Error; err != nil {
-					return err
-				}
-			}
-			epoch.StartedAt = common.GetTimestamp()
-			if err := saveUserLevelPolicyRevisionWithTx(tx, config.Version, epoch.StartedAt, config); err != nil {
-				return err
-			}
-			return tx.Create(&epoch).Error
-		}); err != nil {
-			return err
+	if config.ContributionRuleVersion == annualLevelWeightedRule {
+		var policy struct {
+			ContributionReceiptCutoff *annualLevelWeightedCutoff `json:"contribution_receipt_cutoff"`
 		}
+		if err := common.UnmarshalJsonStr(revision.ConfigJSON, &policy); err != nil {
+			return config, err
+		}
+		if policy.ContributionReceiptCutoff == nil {
+			return config, errors.New("annual level contribution cutoff is missing")
+		}
+		config.contributionReceiptCutoff = policy.ContributionReceiptCutoff
 	}
+	config.Version = revision.Version
+	return config, nil
+}
+
+func captureAnnualLevelWeightedCutoff(tx *gorm.DB, at int64) (*annualLevelWeightedCutoff, error) {
+	cutoff := &annualLevelWeightedCutoff{EffectiveAt: at}
+	if err := tx.Model(&PaymentReceipt{}).Select("COALESCE(MAX(id), 0)").Scan(&cutoff.LastReceiptID).Error; err != nil {
+		return nil, err
+	}
+	return cutoff, nil
+}
+
+func InitAnnualUserLevels() error {
+	if common.IsMasterNode {
+		epoch := UserAnnualLevelEpoch{ID: 1}
+		return DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&epoch).Error
+	}
+	_, err := readAnnualLevelEpoch(DB)
+	return err
+}
+
+func readAnnualLevelEpoch(tx *gorm.DB) (UserAnnualLevelEpoch, error) {
 	var epoch UserAnnualLevelEpoch
-	err := DB.First(&epoch, 1).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		annualLevelEpoch.Store(0)
-		annualLevelWorkerCursor.Store(0)
+	err := tx.Take(&epoch, 1).Error
+	return epoch, err
+}
+
+// Read committed gives writers a current view of facts after acquiring the
+// publication lock, even when MySQL's default isolation is repeatable read.
+func annualLevelWriteOptions() *sql.TxOptions {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		return nil
 	}
-	if err != nil {
-		return err
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+}
+
+// The caller holds the publication lock or uses a consistent read-only snapshot.
+func captureAnnualLevelActivation(tx *gorm.DB, at int64) (UserAnnualLevelEpoch, error) {
+	epoch := UserAnnualLevelEpoch{ID: 1, StartedAt: at}
+	for _, source := range []struct {
+		query *gorm.DB
+		last  *int64
+	}{
+		{tx.Model(&UserCreditPurchase{}), &epoch.LastPurchaseID},
+		{tx.Model(&PaymentReceipt{}), &epoch.LastReceiptID},
+		{tx.Model(&UserReferralEntry{}).Where("kind = ?", userReferralPurchaseRefund), &epoch.LastRefundID},
+	} {
+		if err := source.query.Select("COALESCE(MAX(id), 0)").Scan(source.last).Error; err != nil {
+			return UserAnnualLevelEpoch{}, err
+		}
 	}
-	if annualLevelEpoch.Swap(epoch.StartedAt) != epoch.StartedAt {
-		annualLevelWorkerCursor.Store(0)
-	}
-	return nil
+	return epoch, nil
+}
+
+func annualLevelActivationCutoff(epoch UserAnnualLevelEpoch) *annualLevelWeightedCutoff {
+	return &annualLevelWeightedCutoff{EffectiveAt: epoch.StartedAt, LastReceiptID: epoch.LastReceiptID, LastPurchaseID: &epoch.LastPurchaseID}
 }
 
 // Policy publishers hold the epoch lock. Version breaks ties between policies
 // published in the same second, including seconds repeated by clock skew.
 func saveUserLevelPolicyRevisionWithTx(tx *gorm.DB, version, at int64, config UserCreditConfig) error {
 	var previous UserLevelPolicyRevision
-	err := lockForUpdate(tx).Select("version", "effective_at").Order("version DESC").Take(&previous).Error
+	err := lockForUpdate(tx).Order("version DESC").Take(&previous).Error
 	if err == nil {
 		if version != previous.Version+1 {
 			return ErrUserCreditConfigConflict
@@ -144,7 +183,26 @@ func saveUserLevelPolicyRevisionWithTx(tx *gorm.DB, version, at int64, config Us
 		return err
 	}
 	config.Version = version
-	payload, err := common.Marshal(config)
+	var cutoff *annualLevelWeightedCutoff
+	if config.ContributionRuleVersion == annualLevelWeightedRule {
+		if previous.ConfigJSON != "" {
+			oldConfig, err := annualLevelPolicyFromRevision(previous)
+			if err != nil {
+				return err
+			}
+			cutoff = oldConfig.contributionReceiptCutoff
+		}
+		if cutoff == nil {
+			cutoff = config.contributionReceiptCutoff
+		}
+		if cutoff == nil {
+			cutoff, err = captureAnnualLevelWeightedCutoff(tx, at)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	payload, err := common.Marshal(annualLevelPolicyPayload{UserCreditConfig: config, ContributionReceiptCutoff: cutoff})
 	if err != nil {
 		return err
 	}
@@ -152,8 +210,42 @@ func saveUserLevelPolicyRevisionWithTx(tx *gorm.DB, version, at int64, config Us
 }
 
 func lockAnnualLevelPolicyWithTx(tx *gorm.DB) error {
-	var epoch UserAnnualLevelEpoch
-	return lockForUpdate(tx).First(&epoch, 1).Error
+	_, err := readAnnualLevelEpoch(lockForUpdate(tx))
+	return err
+}
+
+func legacyAnnualLevelFloor(previous, next UserCreditConfig, profile UserCreditProfile) string {
+	if !previous.Enabled || len(previous.Levels) == 0 {
+		return ""
+	}
+	profile.LevelOverride = ""
+	level := creditSnapshot(previous, User{}, profile, UserRiskState{}).EffectiveLevel.ID
+	if level == previous.Levels[0].ID || annualLevelIndex(next, level) <= 0 {
+		return ""
+	}
+	return level
+}
+
+// Only existing above-base automatic levels that survive publication need a row.
+// Legacy purchase writers and configuration saves are serialized by the epoch lock.
+func recordAnnualLevelRetentionWithTx(tx *gorm.DB, previous, next UserCreditConfig) error {
+	if !previous.Enabled || len(previous.Levels) < 2 || len(next.Levels) < 2 {
+		return nil
+	}
+	var profiles []UserCreditProfile
+	return tx.Select("user_id", "invited_purchasers", "referral_purchase_quota").
+		FindInBatches(&profiles, userOperationBatchSize, func(batch *gorm.DB, _ int) error {
+			rows := make([]UserAnnualLevelRetention, 0, len(profiles))
+			for _, profile := range profiles {
+				if id := legacyAnnualLevelFloor(previous, next, profile); id != "" {
+					rows = append(rows, UserAnnualLevelRetention{UserID: profile.UserID, LevelID: id})
+				}
+			}
+			if len(rows) == 0 {
+				return nil
+			}
+			return batch.Create(&rows).Error
+		}).Error
 }
 
 func annualLevelYear(at int64) int {
@@ -168,11 +260,11 @@ func annualLevelIndex(config UserCreditConfig, levelID string) int {
 	return slices.IndexFunc(config.Levels, func(level UserCreditLevel) bool { return level.ID == levelID })
 }
 
-func annualLevelCandidate(config UserCreditConfig, quota int) int {
+func annualLevelCandidate(config UserCreditConfig, halfQuota int64) int {
 	index := 0
 	for i, level := range config.Levels {
 		// Retain the earliest of equal legacy quota thresholds.
-		if i > 0 && level.MinReferralPurchaseQuota > config.Levels[i-1].MinReferralPurchaseQuota && quota >= level.MinReferralPurchaseQuota {
+		if i > 0 && level.MinReferralPurchaseQuota > config.Levels[i-1].MinReferralPurchaseQuota && halfQuota >= 2*int64(level.MinReferralPurchaseQuota) {
 			index = i
 		}
 	}
@@ -190,23 +282,31 @@ func annualEffectiveLevel(config UserCreditConfig, state UserAnnualLevelState, o
 }
 
 func annualLevelRankingEqual(a, b UserCreditConfig) bool {
-	return a.Enabled == b.Enabled && slices.EqualFunc(a.Levels, b.Levels, func(a, b UserCreditLevel) bool {
+	return a.ContributionRuleVersion == b.ContributionRuleVersion && a.Enabled == b.Enabled && slices.EqualFunc(a.Levels, b.Levels, func(a, b UserCreditLevel) bool {
 		return a.ID == b.ID && a.MinReferralPurchaseQuota == b.MinReferralPurchaseQuota
 	})
 }
 
 func annualLevelPolicyEqual(a, b UserCreditConfig) bool {
-	return a.Enabled == b.Enabled && slices.EqualFunc(a.Levels, b.Levels, func(a, b UserCreditLevel) bool {
+	return a.ContributionRuleVersion == b.ContributionRuleVersion && a.Enabled == b.Enabled && slices.EqualFunc(a.Levels, b.Levels, func(a, b UserCreditLevel) bool {
 		a.MinInvitedPurchasers, b.MinInvitedPurchasers = 0, 0
 		return a == b
 	})
 }
 
-func annualLevelForProposedPolicy(config, current UserCreditConfig, state UserAnnualLevelState, override string, quota int) UserCreditLevel {
-	if !annualLevelRankingEqual(config, current) {
-		state.AutomaticLevelID = config.Levels[annualLevelCandidate(config, quota)].ID
+func annualLevelRecalculate(config UserCreditConfig, state *UserAnnualLevelState, halfQuota int64, reset bool) {
+	candidate := annualLevelCandidate(config, halfQuota)
+	if !reset && config.ContributionRuleVersion == annualLevelWeightedRule {
+		// Weighted policy publications and in-year credits can promote. A
+		// level that remains in the policy can drop at the January 1 review.
+		candidate = max(candidate, annualLevelIndex(config, state.AutomaticLevelID))
 	}
-	return annualEffectiveLevel(config, state, override)
+	state.AutomaticLevelID = config.Levels[candidate].ID
+}
+
+func annualLevelRetained(config UserCreditConfig, state UserAnnualLevelState, halfQuota int64) bool {
+	return config.Enabled && config.ContributionRuleVersion == annualLevelWeightedRule &&
+		state.LevelID == state.AutomaticLevelID && annualLevelIndex(config, state.LevelID) > annualLevelCandidate(config, halfQuota)
 }
 
 func saveAnnualLevelHistoryWithTx(tx *gorm.DB, state *UserAnnualLevelState, level UserCreditLevel, at int64, reason, key string, lotID int64) error {
@@ -222,6 +322,43 @@ func saveAnnualLevelHistoryWithTx(tx *gorm.DB, state *UserAnnualLevelState, leve
 	}
 	state.LevelID, state.LevelName, state.Percentage, state.DelaySeconds = level.ID, level.Name, level.ReferralPercentage, level.ReferralDelaySeconds
 	return nil
+}
+
+// A lazy initial assessment uses the publication facts even when live activity
+// has already created ledger entries in the same second.
+func initializeAnnualLevelWithTx(tx *gorm.DB, state *UserAnnualLevelState, config UserCreditConfig, epoch UserAnnualLevelEpoch, startedAt int64, override string) error {
+	cutoff := config.contributionReceiptCutoff
+	weighted := config.ContributionRuleVersion == annualLevelWeightedRule
+	// Legacy epochs and their later weighted revisions have a receipt-only cutoff.
+	weightedPublication := cutoff != nil && cutoff.LastPurchaseID != nil && cutoff.EffectiveAt == epoch.StartedAt
+	seed, err := readAnnualLevelSeed(tx, state.UserID, epoch, weightedPublication)
+	if err != nil {
+		return err
+	}
+	if state.readOnly {
+		state.unseeded = seed
+	} else if err := seedAnnualLevelContributionsWithTx(tx, seed); err != nil {
+		return err
+	}
+	var amounts annualLevelAmounts
+	if startedAt == epoch.StartedAt && (weightedPublication || !weighted) {
+		amounts, err = seed.initialAmounts(tx, state.UserID, startedAt, weighted)
+	} else {
+		amounts, err = annualLevelWindowAmounts(tx, state.UserID, startedAt, false, state.readOnly, state.unseeded, weighted, cutoff)
+	}
+	if err != nil {
+		return err
+	}
+	if weightedPublication && startedAt == epoch.StartedAt {
+		var retention UserAnnualLevelRetention
+		err := tx.Take(&retention, "user_id = ?", state.UserID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		state.AutomaticLevelID = retention.LevelID
+	}
+	annualLevelRecalculate(config, state, amounts.halfQuota(weighted), false)
+	return saveAnnualLevelHistoryWithTx(tx, state, annualEffectiveLevel(config, *state, override), startedAt, "initial", "initial", 0)
 }
 
 // Callers hold the inviter sequence and then the annual policy publication lock.
@@ -242,12 +379,19 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 	if !readOnly {
 		read = lockForUpdate(tx).Session(&gorm.Session{})
 	}
-	err := read.First(&state, "user_id = ?", userID).Error
+	epoch, err := readAnnualLevelEpoch(read)
+	if err != nil {
+		return state, config, err
+	}
+	if epoch.StartedAt == 0 {
+		return state, config, errors.New("annual level policy is not published")
+	}
+	err = read.First(&state, "user_id = ?", userID).Error
 	initial := errors.Is(err, gorm.ErrRecordNotFound)
 	if err != nil && !initial {
 		return state, config, err
 	}
-	state.readOnly = readOnly
+	state.readOnly, state.historySince = readOnly, epoch.StartedAt
 	var revisions []UserLevelPolicyRevision
 	query := read.Order("version")
 	if !initial {
@@ -262,10 +406,6 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 	at = max(at, state.EvaluatedAt, revisions[len(revisions)-1].EffectiveAt)
 	var startedAt int64
 	if initial {
-		var epoch UserAnnualLevelEpoch
-		if err := read.First(&epoch, 1).Error; err != nil {
-			return state, config, err
-		}
 		var user User
 		if err := tx.Unscoped().Select("created_at").Take(&user, userID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return state, config, err
@@ -273,14 +413,6 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 		startedAt = max(epoch.StartedAt, user.CreatedAt)
 		at = max(at, startedAt)
 		state.UserID, state.Year = userID, annualLevelYear(startedAt)
-		if readOnly {
-			state.unseeded, err = readAnnualLevelSeed(tx, userID, epoch)
-		} else {
-			err = seedAnnualLevelContributionsWithTx(tx, userID, epoch)
-		}
-		if err != nil {
-			return state, config, err
-		}
 		// A user who registered after activation starts under the policy in
 		// place at registration, with no records for prior years or policies.
 		start := 0
@@ -291,11 +423,12 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 	}
 	apply := func(when int64, reason, key string, recalculate, boundary bool) error {
 		if recalculate {
-			quota, err := annualLevelWindowQuota(tx, userID, when, boundary, readOnly, state.unseeded)
+			weighted := config.ContributionRuleVersion == annualLevelWeightedRule
+			amounts, err := annualLevelWindowAmounts(tx, userID, when, boundary, readOnly, state.unseeded, weighted, config.contributionReceiptCutoff)
 			if err != nil {
 				return err
 			}
-			state.AutomaticLevelID = config.Levels[annualLevelCandidate(config, quota)].ID
+			annualLevelRecalculate(config, &state, amounts.halfQuota(weighted), reason != "policy_change")
 		}
 		return saveAnnualLevelHistoryWithTx(tx, &state, annualEffectiveLevel(config, state, override), when, reason, key, 0)
 	}
@@ -309,13 +442,13 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 			}
 		}
 		previous := config
-		config, err = userCreditConfigFromStoredJSON(revision.ConfigJSON)
+		config, err = annualLevelPolicyFromRevision(revision)
 		if err != nil {
 			return state, config, err
 		}
-		config.Version, state.PolicyVersion = revision.Version, revision.Version
+		state.PolicyVersion = revision.Version
 		if i == 0 && initial {
-			if err := apply(startedAt, "initial", "initial", true, false); err != nil {
+			if err := initializeAnnualLevelWithTx(tx, &state, config, epoch, startedAt, override); err != nil {
 				return state, config, err
 			}
 		} else if i > 0 && !annualLevelPolicyEqual(previous, config) {
@@ -338,17 +471,30 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 }
 
 func annualLevelProgressWithTx(tx *gorm.DB, userID int, at int64, config UserCreditConfig, state UserAnnualLevelState) (UserAnnualLevelProgress, error) {
-	quota, err := annualLevelWindowQuota(tx, userID, max(at, state.EvaluatedAt), false, state.readOnly, state.unseeded)
+	weighted := config.ContributionRuleVersion == annualLevelWeightedRule
+	amounts, err := annualLevelWindowAmounts(tx, userID, max(at, state.EvaluatedAt), false, state.readOnly, state.unseeded, weighted, config.contributionReceiptCutoff)
 	if err != nil {
 		return UserAnnualLevelProgress{}, err
 	}
-	progress := UserAnnualLevelProgress{EffectivePurchaseQuota: quota, NextReviewAt: annualLevelBoundary(state.Year + 1), HistorySince: annualLevelsStartedAt()}
+	halfQuota := amounts.halfQuota(weighted)
+	directQuota := float64(amounts.Direct)
+	if weighted {
+		directQuota /= 2
+	}
+	progress := UserAnnualLevelProgress{
+		LevelsEnabled: config.Enabled, ContributionRuleVersion: config.ContributionRuleVersion, OwnPurchaseQuota: amounts.Own,
+		DirectInviteePurchaseQuota: min(amounts.Direct, common.MaxWalletQuota), DirectInviteeContributionQuota: directQuota,
+		EffectivePurchaseQuota: float64(halfQuota) / 2, RetainedUntilReview: annualLevelRetained(config, state, halfQuota),
+		NextReviewAt: annualLevelBoundary(state.Year + 1), HistorySince: state.historySince,
+	}
 	if config.Enabled {
 		for i := max(0, annualLevelIndex(config, state.LevelID)) + 1; i < len(config.Levels); i++ {
 			threshold := config.Levels[i].MinReferralPurchaseQuota
 			if threshold > config.Levels[i-1].MinReferralPurchaseQuota {
-				remaining := max(0, threshold-quota)
+				remaining := float64(max(0, 2*int64(threshold)-halfQuota)) / 2
 				progress.NextLevelRemainingQuota = &remaining
+				progress.NextLevelQuota = &threshold
+				progress.NextLevelName = config.Levels[i].Name
 				break
 			}
 		}
@@ -358,11 +504,12 @@ func annualLevelProgressWithTx(tx *gorm.DB, userID int, at int64, config UserCre
 
 func updateAnnualLevelAfterContributionWithTx(tx *gorm.DB, state *UserAnnualLevelState, config UserCreditConfig, override string, at int64, topUpID int, lotID int64) error {
 	at = max(at, state.EvaluatedAt)
-	quota, err := annualLevelQuotaWithTx(tx, state.UserID, at)
+	weighted := config.ContributionRuleVersion == annualLevelWeightedRule
+	amounts, err := annualLevelWindowAmounts(tx, state.UserID, at, false, false, nil, weighted, config.contributionReceiptCutoff)
 	if err != nil {
 		return err
 	}
-	candidate := annualLevelCandidate(config, quota)
+	candidate := annualLevelCandidate(config, amounts.halfQuota(weighted))
 	if candidate <= annualLevelIndex(config, state.AutomaticLevelID) {
 		if at > state.EvaluatedAt {
 			state.EvaluatedAt = at
@@ -398,10 +545,8 @@ func annualLevelOverrideWithTx(tx *gorm.DB, userID int) (string, error) {
 }
 
 func advanceAnnualLevelBeforeCorrectionWithTx(tx *gorm.DB, userID int, now int64) error {
-	if !AnnualUserLevelsEnabled() {
-		return nil
-	}
-	if err := lockAnnualLevelPolicyWithTx(tx); err != nil {
+	epoch, err := readAnnualLevelEpoch(lockForUpdate(tx))
+	if err != nil || epoch.StartedAt == 0 {
 		return err
 	}
 	override, err := annualLevelOverrideWithTx(tx, userID)
@@ -415,14 +560,14 @@ func advanceAnnualLevelBeforeCorrectionWithTx(tx *gorm.DB, userID int, now int64
 func ListUserLevelHistory(userID, offset, size int) ([]UserLevelHistory, int64, int64, error) {
 	rows := []UserLevelHistory{}
 	var total int64
-	epoch := annualLevelsStartedAt()
 	if userID <= 0 || offset < 0 || size < 1 || size > 100 {
-		return nil, 0, epoch, common.NewMessage("Invalid parameters")
+		return nil, 0, 0, common.NewMessage("Invalid parameters")
 	}
-	if epoch == 0 {
-		return rows, 0, 0, nil
+	epoch, err := readAnnualLevelEpoch(DB)
+	if err != nil || epoch.StartedAt == 0 {
+		return rows, 0, 0, err
 	}
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockUserReferralSequence(tx, userID); err != nil {
 			return err
 		}
@@ -434,13 +579,14 @@ func ListUserLevelHistory(userID, offset, size int) ([]UserLevelHistory, int64, 
 			return err
 		}
 		return query.Order("effective_at DESC, id DESC").Offset(offset).Limit(size).Find(&rows).Error
-	})
-	return rows, total, epoch, err
+	}, annualLevelWriteOptions())
+	return rows, total, epoch.StartedAt, err
 }
 
 func ProcessAnnualUserLevels(now int64) error {
-	if !AnnualUserLevelsEnabled() {
-		return nil
+	epoch, err := readAnnualLevelEpoch(DB)
+	if err != nil || epoch.StartedAt == 0 {
+		return err
 	}
 	var latest UserLevelPolicyRevision
 	if err := DB.Select("version", "effective_at").Order("version DESC").Take(&latest).Error; err != nil {
@@ -461,7 +607,7 @@ func ProcessAnnualUserLevels(now int64) error {
 				return err
 			}
 			return advanceAnnualLevelBeforeCorrectionWithTx(tx, userID, now)
-		})
+		}, annualLevelWriteOptions())
 		result = errors.Join(result, err)
 	}
 	// Advance through the batch even when one user fails, and retry failed

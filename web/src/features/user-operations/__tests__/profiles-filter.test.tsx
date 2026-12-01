@@ -84,6 +84,7 @@ function renderProfiles() {
 }
 
 it('bounds the profile filters and keeps compact rows with long names in a local table', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   const username = 'LongUnbrokenUsername'.repeat(25)
   profiles.items[0].username = username
   renderProfiles()
@@ -98,6 +99,24 @@ it('bounds the profile filters and keeps compact rows with long names in a local
     'max-w-3xl',
     '[&>input]:w-full'
   )
+  const filters = screen.getByPlaceholderText('Search users').parentElement
+  expect(filters).not.toHaveClass('mb-4')
+  expect(filters).toHaveClass('[&>div:last-child:empty]:hidden')
+  expect(
+    screen.queryByText(
+      'Levels follow direct invitation purchase contributions — Earnings pauses affect payouts and spending; manage account access in user management'
+    )
+  ).not.toBeInTheDocument()
+  for (const [name, width] of [
+    ['User', 'w-64'],
+    ['Account status', 'w-24'],
+    ['User level', 'w-24'],
+    ['Level override', 'w-28'],
+    ['Earnings status', 'w-28'],
+    ['Actions', 'w-36'],
+  ]) {
+    expect(within(table).getByRole('columnheader', { name })).toHaveClass(width)
+  }
   for (const name of ['Earnings status', 'Account status']) {
     expect(screen.getByRole('combobox', { name }).parentElement).toHaveClass(
       'flex',
@@ -107,7 +126,7 @@ it('bounds the profile filters and keeps compact rows with long names in a local
   }
   expect(table).toHaveClass(
     'table-fixed',
-    'min-w-[72rem]',
+    'min-w-[80rem]',
     '[&_td]:align-middle',
     '[&_.truncate]:whitespace-normal'
   )

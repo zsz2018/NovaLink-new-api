@@ -178,11 +178,24 @@ const creditConfigFields = z.object({
   subscription: purchaseReward,
 })
 
+export function usesWeightedContribution(
+  annualLevelsEnabled: boolean | undefined,
+  enabled: boolean,
+  levelCount: number
+): boolean {
+  return annualLevelsEnabled === true || (enabled && levelCount > 1)
+}
+
 export function creditConfigValidator(
-  annual: boolean,
+  annualLevelsEnabled: boolean | undefined,
   savedPolicy?: () => UserCreditConfig
 ) {
   return creditConfigFields.superRefine((config, ctx) => {
+    const weighted = usesWeightedContribution(
+      annualLevelsEnabled,
+      config.enabled,
+      config.levels.length
+    )
     const saved = savedPolicy?.()
     if (saved) {
       const savedLevels = new Map(
@@ -257,6 +270,9 @@ export function creditConfigValidator(
       })
     }
     const ids = new Set<string>()
+    const requirementKeys = weighted
+      ? (['min_referral_purchase_quota'] as const)
+      : (['min_invited_purchasers', 'min_referral_purchase_quota'] as const)
     config.levels.forEach((level, index) => {
       if (ids.has(level.id)) {
         ctx.addIssue({
@@ -266,9 +282,6 @@ export function creditConfigValidator(
         })
       }
       ids.add(level.id)
-      const requirementKeys = annual
-        ? (['min_referral_purchase_quota'] as const)
-        : (['min_invited_purchasers', 'min_referral_purchase_quota'] as const)
       if (index === 0) {
         for (const key of requirementKeys) {
           if (level[key] !== 0) {
@@ -290,7 +303,7 @@ export function creditConfigValidator(
         })
       }
       if (
-        !annual &&
+        !weighted &&
         level.min_invited_purchasers < previous.min_invited_purchasers
       ) {
         ctx.addIssue({
@@ -303,18 +316,25 @@ export function creditConfigValidator(
       const amount = level.min_referral_purchase_quota
       const previousAmount = previous.min_referral_purchase_quota
       const requiresIncrease =
-        annual ||
+        weighted ||
         level.min_invited_purchasers === previous.min_invited_purchasers
       if (
         amount < previousAmount ||
         (requiresIncrease && amount === previousAmount)
       ) {
+        let message =
+          'Qualifying top-up amount cannot be lower than the previous level'
+        if (weighted) {
+          message =
+            'Contribution required for upgrade must be higher than for the previous level'
+        } else if (requiresIncrease) {
+          message =
+            'Qualifying top-up amount must be higher than the previous level'
+        }
         ctx.addIssue({
           code: 'custom',
           path: ['levels', index, 'min_referral_purchase_quota'],
-          message: requiresIncrease
-            ? 'Qualifying top-up amount must be higher than the previous level'
-            : 'Qualifying top-up amount cannot be lower than the previous level',
+          message,
         })
       }
       if (level.referral_delay_seconds > previous.referral_delay_seconds) {

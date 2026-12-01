@@ -2,14 +2,19 @@ package model
 
 // UserCreditConfig is persisted in the primary database. Version is a CAS token.
 type UserCreditConfig struct {
-	Version       int64                    `json:"version"`
-	Enabled       bool                     `json:"enabled"`
-	Levels        []UserCreditLevel        `json:"levels"`
-	FirstPurchase UserPurchaseRewardConfig `json:"first_purchase"`
-	Subscription  UserPurchaseRewardConfig `json:"subscription"`
-	Referral      UserReferralConfig       `json:"referral"`
-	Withdrawal    UserWithdrawalConfig     `json:"withdrawal"`
+	ContributionRuleVersion   int `json:"contribution_rule_version,omitempty"`
+	contributionReceiptCutoff *annualLevelWeightedCutoff
+	annualLevelsEnabled       bool
+	Version                   int64                    `json:"version"`
+	Enabled                   bool                     `json:"enabled"`
+	Levels                    []UserCreditLevel        `json:"levels"`
+	FirstPurchase             UserPurchaseRewardConfig `json:"first_purchase"`
+	Subscription              UserPurchaseRewardConfig `json:"subscription"`
+	Referral                  UserReferralConfig       `json:"referral"`
+	Withdrawal                UserWithdrawalConfig     `json:"withdrawal"`
 }
+
+func (config UserCreditConfig) AnnualLevelsEnabled() bool { return config.annualLevelsEnabled }
 
 type UserCreditLevel struct {
 	ID                       string  `json:"id"`
@@ -180,5 +185,5 @@ type UserCreditAdminChange struct {
 }
 
 func UserOperationModels() []any {
-	return []any{&UserCreditConfigRecord{}, &UserAnnualLevelEpoch{}, &UserLevelPolicyRevision{}, &UserAnnualLevelState{}, &UserLevelHistory{}, &UserLevelContribution{}, &UserLevelContributionCorrection{}, &UserCreditProfile{}, &UserCreditUsage{}, &UserCreditPurchase{}, &UserRegistrationGift{}, &UserReward{}, &UserRewardEvent{}, &UserQuotaAdjustmentSync{}, &UserInvitation{}, &UserRiskRegistration{}, &UserRiskState{}, &UserRiskEvent{}, &UserReferralAccount{}, &UserReferralSequence{}, &UserReferralPurchaseEvent{}, &UserReferralReward{}, &UserReferralModeChange{}, &UserReferralCutover{}, &UserReferralCutoverLot{}, &UserReferralEntry{}, &UserWithdrawal{}, &UserWithdrawalPayment{}, &WalletCommissionEpoch{}, &WalletPurchaseLot{}, &WalletUsageOperation{}, &WalletUsageAllocation{}, &WalletUsageRefund{}}
+	return []any{&UserCreditConfigRecord{}, &UserAnnualLevelEpoch{}, &UserAnnualLevelRetention{}, &UserLevelPolicyRevision{}, &UserAnnualLevelState{}, &UserLevelHistory{}, &UserLevelContribution{}, &UserLevelContributionCorrection{}, &UserCreditProfile{}, &UserCreditUsage{}, &UserCreditPurchase{}, &UserRegistrationGift{}, &UserReward{}, &UserRewardEvent{}, &UserQuotaAdjustmentSync{}, &UserInvitation{}, &UserRiskRegistration{}, &UserRiskState{}, &UserRiskEvent{}, &UserReferralAccount{}, &UserReferralSequence{}, &UserReferralPurchaseEvent{}, &UserReferralReward{}, &UserReferralModeChange{}, &UserReferralCutover{}, &UserReferralCutoverLot{}, &UserReferralEntry{}, &UserWithdrawal{}, &UserWithdrawalPayment{}, &WalletCommissionEpoch{}, &WalletPurchaseLot{}, &WalletUsageOperation{}, &WalletUsageAllocation{}, &WalletUsageRefund{}}
 }

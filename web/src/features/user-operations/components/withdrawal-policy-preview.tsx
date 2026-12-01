@@ -16,10 +16,16 @@ import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { creditConfigSchema } from '../lib/config-schema'
+import {
+  annualCreditConfigSchema,
+  creditConfigSchema,
+} from '../lib/config-schema'
 import type { UserCreditConfig } from '../types'
 
-export function WithdrawalQuotePreview(props: { config: UserCreditConfig }) {
+export function WithdrawalQuotePreview(props: {
+  config: UserCreditConfig
+  weightedContribution?: boolean
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const isRoot = useAuthStore(
@@ -36,9 +42,11 @@ export function WithdrawalQuotePreview(props: { config: UserCreditConfig }) {
   const presets = [...new Set(props.config.withdrawal.amount_options)].sort(
     (a, b) => a - b
   )
+  const policySchema = props.weightedContribution
+    ? annualCreditConfigSchema
+    : creditConfigSchema
   const validAmount = rawQuotaSchema.safeParse(quota).success
-  const valid =
-    validAmount && creditConfigSchema.safeParse(props.config).success
+  const valid = validAmount && policySchema.safeParse(props.config).success
   const sequence = useRef(0)
   const [request, setRequest] = useState<{
     config: UserCreditConfig

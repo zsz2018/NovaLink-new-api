@@ -84,7 +84,7 @@ export default function UserOperationsDrawer(props: {
           </TabsContent>
           <TabsContent
             value='profiles'
-            className={sideDrawerFormClassName('min-w-0')}
+            className={sideDrawerFormClassName('min-w-0 gap-2 py-2 sm:py-2')}
           >
             <ProfilesPanel />
           </TabsContent>

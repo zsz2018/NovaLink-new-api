@@ -246,20 +246,17 @@ function renderForm(
   )
 }
 
-it('fits credit and rule fields to their available card width instead of viewport breakpoints', () => {
+it('groups level fields in one locally scrolling table and fits rule fields to their card width', () => {
   renderForm()
-  const levelFields = screen
-    .getByLabelText('Level name')
-    .closest('[data-slot="card-content"]')
-  expect(levelFields).toHaveClass(
-    'min-w-0',
-    'grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]'
+  const table = screen.getByRole('table', { name: 'User levels' })
+  expect(table).toHaveClass('table-fixed', 'min-w-[60rem]')
+  expect(table.closest('[data-slot="table-container"]')).toHaveClass(
+    'overflow-x-auto'
   )
+  expect(screen.getByLabelText('Level name').closest('table')).toBe(table)
   expect(
-    screen
-      .getByLabelText('Qualifying top-up amount (USD)')
-      .closest('[data-slot="card-content"]')
-  ).toBe(levelFields)
+    screen.getByLabelText('Qualifying top-up amount (USD)').closest('table')
+  ).toBe(table)
   fireEvent.click(screen.getByRole('tab', { name: 'Reward rules' }))
   for (const label of ['Enable level benefits', 'Fixed reward (USD)']) {
     for (const field of screen.getAllByLabelText(label)) {
@@ -271,7 +268,7 @@ it('fits credit and rule fields to their available card width instead of viewpor
   }
 })
 
-it('aligns labels and lets both configuration sections use the drawer scroll area', () => {
+it('keeps table fields accessibly labelled and preserves drafts across configuration sections', () => {
   renderForm()
   for (const label of [
     'Level ID',
@@ -280,8 +277,8 @@ it('aligns labels and lets both configuration sections use the drawer scroll are
   ]) {
     const field = screen.getByLabelText(label)
     const item = field.closest('[data-slot="form-item"]')
-    expect(item).toHaveClass('row-span-3', 'grid-rows-subgrid', 'gap-y-1')
-    expect(item?.querySelector('label')).toHaveClass('self-end', 'leading-5')
+    expect(item).not.toHaveClass('row-span-3', 'grid-rows-subgrid')
+    expect(item?.querySelector('label')).toHaveClass('sr-only')
   }
   const levelName = screen.getByLabelText('Level name')
   const levels = screen.getByRole('region', { name: 'User levels' })
@@ -290,11 +287,7 @@ it('aligns labels and lets both configuration sections use the drawer scroll are
     within(levels).getByLabelText('Qualifying top-up amount (USD)')
   ).toBeVisible()
   expect(levelName.closest('[data-slot="scroll-area"]')).toBeNull()
-  const card = levelName.closest('[data-slot="card"]')
-  expect(card).toHaveAttribute('data-size', 'sm')
-  expect(card?.querySelector('[data-slot="card-content"]')).toHaveClass(
-    'gap-y-2'
-  )
+  expect(levelName.closest('tbody')).toHaveClass('[&>tr]:h-auto', '[&_td]:py-2')
   fireEvent.change(levelName, { target: { value: 'Retained draft' } })
   fireEvent.click(screen.getByRole('tab', { name: 'Reward rules' }))
   const rule = within(
@@ -305,22 +298,18 @@ it('aligns labels and lets both configuration sections use the drawer scroll are
   expect(screen.getByLabelText('Level name')).toHaveValue('Retained draft')
 })
 
-it('wraps long level names while keeping their remove actions within the card', () => {
+it('keeps long level names editable and their remove actions within the same table row', () => {
   const config = creditConfig()
   const longName = 'LongUnbrokenLevelName'.repeat(5)
   config.levels[0].name = longName
   renderForm(config)
-  const title = within(
-    screen.getByRole('region', { name: 'User levels' })
-  ).getByText(longName)
-  expect(title).toHaveClass('min-w-0', '[overflow-wrap:anywhere]')
-  expect(title.closest('[data-slot="card-header"]')).toHaveClass(
-    'flex-col',
-    '@xl/operations:flex-row'
-  )
-  expect(
-    screen.getByRole('button', { name: `Remove level ${longName}` })
-  ).toHaveClass('w-full', 'min-w-0', 'whitespace-normal')
+  const name = screen.getByRole('textbox', { name: 'Level name' })
+  expect(name).toHaveValue(longName)
+  const remove = screen.getByRole('button', {
+    name: `Remove level ${longName}`,
+  })
+  expect(remove.closest('tr')).toBe(name.closest('tr'))
+  expect(remove).toHaveClass('w-full', 'min-w-0', 'whitespace-normal')
 })
 
 it('keeps policy actions and field controls shrinkable with wrapping labels and errors', async () => {
@@ -763,11 +752,12 @@ it('allows both modes to be drafted without a manual wallet setup', () => {
   expect(consumption).toBeChecked()
   fireEvent.click(purchase)
   expect(purchase).toBeChecked()
-  fireEvent.click(
-    screen.getByRole('button', {
+  expect(
+    screen.queryByRole('button', {
       name: 'View level rates and settlement delays',
     })
-  )
+  ).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('tab', { name: 'User levels' }))
   expect(screen.getByRole('tab', { name: 'User levels' })).toHaveAttribute(
     'aria-selected',
     'true'
@@ -952,7 +942,11 @@ it.each(['off', 'purchase', 'consumption'] as const)(
     expect(
       screen.queryByRole('region', { name: 'Upgrade requirements' })
     ).not.toBeInTheDocument()
-    const amount = screen.getByLabelText('Qualifying top-up amount (USD)')
+    const amount = screen.getByLabelText(
+      mode === 'consumption'
+        ? 'Contribution required for upgrade (USD)'
+        : 'Qualifying top-up amount (USD)'
+    )
     expect(amount).toHaveValue(0)
     expect(amount).toHaveAttribute('readonly')
     expect(screen.getByLabelText('Commission rate (0–100)')).toBeVisible()
@@ -1127,7 +1121,9 @@ it('inherits the last level settlement delay and raises a contribution requireme
   expect(
     screen.getAllByLabelText('Commission settlement delay (minutes)')[1]
   ).toHaveValue(1440)
-  const [, amount] = screen.getAllByLabelText('Qualifying top-up amount (USD)')
+  const [, amount] = screen.getAllByLabelText(
+    'Contribution required for upgrade (USD)'
+  )
   expect(amount).toHaveValue(1)
   expect(screen.getAllByLabelText('Level name')[1]).toBeVisible()
   screen.getAllByLabelText('Level name')[1].focus()
@@ -1159,7 +1155,7 @@ it.each([
   ['CUSTOM', '€', 2, 4],
   ['TOKENS', 'USD', 1, 2],
 ] as const)(
-  'edits qualifying top-ups in the monetary unit for %s',
+  'edits contribution requirements in the monetary unit for %s',
   async (type, unit, savedAmount, enteredAmount) => {
     const store = useSystemConfigStore.getState()
     const previous = store.config.currency
@@ -1184,7 +1180,7 @@ it.each([
         })
       )
       const [, amount] = screen.getAllByLabelText(
-        `Qualifying top-up amount (${unit})`
+        `Contribution required for upgrade (${unit})`
       )
       expect(amount).toHaveValue(savedAmount)
       fireEvent.change(amount, { target: { value: String(enteredAmount) } })
@@ -1294,6 +1290,139 @@ it('shows rate and delay restrictions only on invalid level fields', async () =>
   expect(requests).toHaveLength(0)
 })
 
+it('offers a reviewed save without field edits when it activates weighted contribution', async () => {
+  renderForm(creditConfig(), 'off', true)
+  const review = screen.getByRole('button', { name: 'Review and save policy' })
+  expect(review).toBeEnabled()
+  fireEvent.click(review)
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Save level and reward policy' })
+  )
+  expect(
+    dialog.getByText(
+      'Preview uses the weighted contribution rule. Saving the policy activates it.'
+    )
+  ).toBeVisible()
+  const table = await dialog.findByRole('table', {
+    name: 'Estimated policy changes',
+  })
+  const retained = within(table).getByRole('row', {
+    name: /Users retaining their level until the next annual review/,
+  })
+  expect(within(retained).getByRole('cell', { name: '2' })).toBeVisible()
+  const preview = requests.find((request) =>
+    request.url?.endsWith('/config/preview')
+  )
+  expect(JSON.parse(preview?.data)).not.toHaveProperty(
+    'contribution_rule_version'
+  )
+})
+
+it('lets a root administrator publish an unchanged enabled multi-level legacy policy', async () => {
+  const config = creditConfig()
+  config.levels.push({
+    ...config.levels[0],
+    id: 'silver',
+    name: 'Silver',
+    min_invited_purchasers: 2,
+    min_referral_purchase_quota: 500000,
+  })
+  renderForm(config, 'off', false)
+  const notice =
+    'Preview uses the weighted contribution rule. Saving the policy activates it.'
+  expect(screen.getByText(notice, { exact: false })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Reset changes' })).toBeDisabled()
+  const review = screen.getByRole('button', { name: 'Review and save policy' })
+  expect(review).toBeEnabled()
+  fireEvent.click(review)
+
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Save level and reward policy' })
+  )
+  expect(dialog.getByText(notice)).toBeVisible()
+  await dialog.findByRole('table', { name: 'Estimated level distribution' })
+  fireEvent.click(dialog.getByRole('button', { name: 'Verify and save' }))
+
+  const reviewedPolicy = {
+    ...config,
+    referral: { mode: 'off', effective_from: 0 },
+  }
+  await waitFor(() =>
+    expect(
+      requests.find(
+        (request) =>
+          request.url?.endsWith('/operations/config') &&
+          request.method === 'put'
+      )
+    ).toBeDefined()
+  )
+  const preview = requests.find((request) =>
+    request.url?.endsWith('/config/preview')
+  )
+  const save = requests.find(
+    (request) =>
+      request.url?.endsWith('/operations/config') && request.method === 'put'
+  )
+  expect(JSON.parse(preview?.data)).toEqual(reviewedPolicy)
+  expect(JSON.parse(save?.data)).toEqual(reviewedPolicy)
+})
+
+it('switches an enabled multi-level draft to weighted validation and restores legacy rules when disabled', async () => {
+  const config = creditConfig()
+  config.enabled = false
+  config.levels.push({
+    ...config.levels[0],
+    id: 'silver',
+    name: 'Silver',
+    min_invited_purchasers: 2,
+  })
+  renderForm(config, 'off', false)
+  const editable = { selector: 'input:not([readonly])' }
+  const notice = /Preview uses the weighted contribution rule/
+  const preview = screen.getByRole('button', { name: 'Preview impact' })
+  expect(
+    screen.getByLabelText('Qualifying top-up amount (USD)', editable)
+  ).toBeVisible()
+  expect(screen.queryByText(notice)).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Reward rules' }))
+  const enableLevels = screen.getByRole('switch', {
+    name: 'Enable level benefits',
+  })
+  fireEvent.click(enableLevels)
+  expect(screen.getByText(notice)).toBeVisible()
+  fireEvent.click(screen.getByRole('tab', { name: 'User levels' }))
+  const amount = screen.getByLabelText(
+    'Contribution required for upgrade (USD)',
+    editable
+  )
+  expect(amount).toBeVisible()
+  fireEvent.click(preview)
+  await waitFor(() =>
+    expect(amount).toHaveAccessibleDescription(
+      'Contribution required for upgrade must be higher than for the previous level'
+    )
+  )
+  expect(requests).toHaveLength(0)
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Reward rules' }))
+  fireEvent.click(enableLevels)
+  expect(screen.queryByText(notice)).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('tab', { name: 'User levels' }))
+  const legacyAmount = screen.getByLabelText(
+    'Qualifying top-up amount (USD)',
+    editable
+  )
+  expect(legacyAmount).toBeVisible()
+  await waitFor(() => expect(legacyAmount).not.toBeInvalid())
+  fireEvent.click(preview)
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Policy impact preview' })
+  )
+  await dialog.findByRole('table', { name: 'Estimated level distribution' })
+  expect(dialog.queryByText(notice)).not.toBeInTheDocument()
+})
+
 it('previews annual level thresholds without editing the historical purchaser count', async () => {
   const config = creditConfig()
   config.levels.push({
@@ -1304,6 +1433,12 @@ it('previews annual level thresholds without editing the historical purchaser co
     min_referral_purchase_quota: 100,
   })
   renderForm(config, 'consumption', true)
+  expect(
+    screen.getByLabelText('Contribution required for upgrade (USD)', {
+      selector: 'input:not([readonly])',
+    })
+  ).toBeVisible()
+  expect(screen.getByText(/count for 365 days after crediting/)).toBeVisible()
   expect(
     screen.queryByLabelText('Minimum invited purchasers')
   ).not.toBeInTheDocument()

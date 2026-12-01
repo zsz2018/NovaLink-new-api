@@ -68,6 +68,9 @@ func TestMain(m *testing.M) {
 	if err := db.AutoMigrate(append(model.UserOperationModels(), &model.Redemption{}, &model.SubscriptionOrder{})...); err != nil {
 		panic("failed to migrate user operations: " + err.Error())
 	}
+	if err := db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error; err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 

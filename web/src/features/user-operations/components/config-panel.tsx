@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -19,6 +19,7 @@ import { useVerifiedChange } from '../hooks/use-verified-change'
 import {
   creditConfigValidator,
   rebaseCreditPolicyDraft,
+  usesWeightedContribution,
   withReferralDefaults,
 } from '../lib/config-schema'
 import type { CommissionCutoverStatus, UserCreditConfig } from '../types'
@@ -52,6 +53,7 @@ export function ConfigPanel() {
   const {
     commission_basis,
     annual_levels_enabled,
+    contribution_rule_version,
     commission_cutover,
     ...config
   } = query.data
@@ -60,6 +62,7 @@ export function ConfigPanel() {
       config={config}
       commissionBasis={commission_basis}
       annualLevelsEnabled={annual_levels_enabled}
+      contributionRuleVersion={contribution_rule_version}
       commissionCutover={commission_cutover}
       statusRefreshing={query.isFetching}
       onRefreshStatus={() => void query.refetch()}
@@ -71,6 +74,7 @@ export function CreditConfigForm(props: {
   config: UserCreditConfig
   commissionBasis?: ReferralMode
   annualLevelsEnabled?: boolean
+  contributionRuleVersion?: number
   commissionCutover?: CommissionCutoverStatus
   statusRefreshing?: boolean
   onRefreshStatus?: () => void
@@ -88,17 +92,41 @@ export function CreditConfigForm(props: {
   )
   const form = useForm<UserCreditConfig>({
     resolver: zodResolver(
-      creditConfigValidator(
-        props.annualLevelsEnabled === true,
-        () => baseline.current
-      )
+      creditConfigValidator(props.annualLevelsEnabled, () => baseline.current)
     ),
     defaultValues: withReferralDefaults(props.config, props.commissionBasis),
   })
+  const [enabled, levelCount] = useWatch({
+    control: form.control,
+    name: ['enabled', 'levels'],
+    exact: true,
+    compute: ([enabled, levels]) => [enabled, levels.length] as const,
+  })
+  const weightedContribution = usesWeightedContribution(
+    props.annualLevelsEnabled,
+    enabled,
+    levelCount
+  )
+  const publishesWeightedContribution =
+    weightedContribution && !props.contributionRuleVersion
+  const reviewedUsesWeightedContribution =
+    reviewed !== null &&
+    usesWeightedContribution(
+      props.annualLevelsEnabled,
+      reviewed.config.enabled,
+      reviewed.config.levels.length
+    )
   const {
     reset,
-    formState: { isDirty },
+    trigger,
+    formState: { isDirty, isSubmitted },
   } = form
+  const previousWeightedContribution = useRef(weightedContribution)
+  useEffect(() => {
+    if (previousWeightedContribution.current === weightedContribution) return
+    previousWeightedContribution.current = weightedContribution
+    if (isSubmitted) void trigger('levels')
+  }, [isSubmitted, trigger, weightedContribution])
   const { mutation, verification } = useVerifiedChange(() => {
     setReviewed(null)
     reset()
@@ -193,7 +221,9 @@ export function CreditConfigForm(props: {
                   type='submit'
                   size='sm'
                   disabled={
-                    !canWrite || mutation.isPending || !form.formState.isDirty
+                    !canWrite ||
+                    mutation.isPending ||
+                    (!form.formState.isDirty && !publishesWeightedContribution)
                   }
                 >
                   {t('Review and save policy')}
@@ -207,6 +237,16 @@ export function CreditConfigForm(props: {
               >
                 {t(
                   'Only root administrators can edit level and reward policies'
+                )}
+              </p>
+            )}
+            {publishesWeightedContribution && (
+              <p
+                role='status'
+                className='text-muted-foreground min-w-0 text-sm [overflow-wrap:anywhere]'
+              >
+                {t(
+                  'Preview uses the weighted contribution rule. Saving the policy activates it.'
                 )}
               </p>
             )}
@@ -235,7 +275,7 @@ export function CreditConfigForm(props: {
               >
                 <CreditLevelsEditor
                   disabled={!canWrite || mutation.isPending}
-                  annualLevelsEnabled={props.annualLevelsEnabled}
+                  weightedContribution={weightedContribution}
                 />
               </fieldset>
             </TabsContent>
@@ -247,7 +287,6 @@ export function CreditConfigForm(props: {
                 <CreditRulesEditor
                   historyEnabled={canWrite && section === 'rules'}
                   consumptionCommissionLocked={consumptionCommissionLocked}
-                  onOpenLevels={() => setSection('levels')}
                   disabled={!canWrite || mutation.isPending}
                 />
               </fieldset>
@@ -262,6 +301,10 @@ export function CreditConfigForm(props: {
           pending={mutation.isPending}
           error={mutation.error}
           canWrite={canWrite}
+          weightedContribution={reviewedUsesWeightedContribution}
+          publishesWeightedContribution={
+            reviewedUsesWeightedContribution && !props.contributionRuleVersion
+          }
           onClose={() => {
             mutation.reset()
             setReviewed(null)
@@ -271,6 +314,7 @@ export function CreditConfigForm(props: {
             const {
               commission_basis,
               annual_levels_enabled: _annual,
+              contribution_rule_version: _contributionRule,
               commission_cutover: _cutover,
               ...policy
             } = await client.fetchQuery({

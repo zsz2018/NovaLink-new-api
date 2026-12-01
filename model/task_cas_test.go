@@ -75,6 +75,9 @@ func TestMain(m *testing.M) {
 	if err := db.AutoMigrate(UserOperationModels()...); err != nil {
 		panic("failed to migrate user operations: " + err.Error())
 	}
+	if err := db.Create(&UserAnnualLevelEpoch{ID: 1}).Error; err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 
@@ -84,6 +87,7 @@ func truncateTables(t *testing.T) {
 		for _, table := range UserOperationModels() {
 			DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table)
 		}
+		require.NoError(t, DB.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
 		DB.Exec("DELETE FROM redemptions")
 		DB.Exec("DELETE FROM tasks")
 		DB.Exec("DELETE FROM auth_flows")

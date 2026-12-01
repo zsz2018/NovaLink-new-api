@@ -676,8 +676,9 @@ func TestUserOperationsPolicyProofBindsCompletePolicy(t *testing.T) {
 	identity := fixture.identity
 	target := model.User{Username: "policy-proof-target", AffCode: "policy-proof-target", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	require.NoError(t, model.DB.Create(&target).Error)
-	require.NoError(t, model.DB.AutoMigrate(append(model.UserOperationModels(), &model.Redemption{}, &model.TopUp{}, &model.SubscriptionOrder{})...))
+	require.NoError(t, model.DB.AutoMigrate(append(model.UserOperationModels(), &model.Redemption{}, &model.TopUp{}, &model.PaymentReceipt{}, &model.SubscriptionOrder{})...))
 	config := model.DefaultUserCreditConfig()
+	config.Levels = append(config.Levels, model.UserCreditLevel{ID: "silver", Name: "Silver", MinReferralPurchaseQuota: 100})
 	config.Referral.Mode = model.UserReferralBasisPurchase
 	payload, err := common.Marshal(config)
 	require.NoError(t, err)
@@ -714,7 +715,12 @@ func TestUserOperationsPolicyProofBindsCompletePolicy(t *testing.T) {
 	proof, _, err = service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
 	require.NoError(t, err)
 	accepted := adminUserRequest(http.MethodPut, "/api/user/operations/config", string(payload), proof, identity, common.RoleRootUser, nil, SaveUserOperationsConfig)
-	assert.Contains(t, accepted.Body.String(), `"success":true`)
+	require.Contains(t, accepted.Body.String(), `"success":true`)
+	assert.Contains(t, accepted.Body.String(), `"annual_levels_enabled":true`)
+	assert.Contains(t, accepted.Body.String(), `"contribution_rule_version":1`)
+	self := adminUserRequest(http.MethodGet, "/api/user/credit/self", "", "", identity, common.RoleRootUser, nil, GetSelfUserCredit)
+	require.Contains(t, self.Body.String(), `"success":true`)
+	assert.Contains(t, self.Body.String(), `"next_level_name":"Silver"`)
 	assert.Contains(t, adminUserRequest(http.MethodPut, "/api/user/operations/config", string(payload), proof, identity, common.RoleRootUser, nil, SaveUserOperationsConfig).Body.String(), `"success":false`)
 
 	const historyPath = "/api/user/operations/config/referral-mode-history"
@@ -1154,21 +1160,18 @@ func TestSelfUserCreditHistory(t *testing.T) {
 	f := setupUserBulk(t, common.RoleCommonUser)
 	f.router.GET(path, middleware.DisableCache(), middleware.UserAuth(), GetSelfUserCreditHistory)
 	require.NoError(t, f.db.AutoMigrate(&model.PaymentReceipt{}))
-	require.NoError(t, model.InitAnnualUserLevels(false))
 	disabled := accessTokenRequest(f.router, http.MethodGet, path, f.access, "", "")
 	assert.JSONEq(t, `{"success":true,"message":"","data":{"page":1,"page_size":20,"total":0,"history_since":0,"items":[]}}`, disabled.Body.String())
 	const configPath = "/api/user/operations/config"
 	admin := service.AuthIdentity{UserID: f.identity.UserID}
 	assert.Contains(t, adminUserRequest(http.MethodGet, configPath, "", "", admin, common.RoleAdminUser, nil, GetUserOperationsConfig).Body.String(), `"annual_levels_enabled":false`)
 
-	previousMaster := common.IsMasterNode
-	common.IsMasterNode = true
-	t.Cleanup(func() {
-		common.IsMasterNode = previousMaster
-		assert.NoError(t, f.db.Delete(&model.UserAnnualLevelEpoch{}, 1).Error)
-		assert.NoError(t, model.InitAnnualUserLevels(false))
-	})
-	require.NoError(t, model.InitAnnualUserLevels(true))
+	// The history endpoint must also read sites activated by an older release.
+	effectiveAt := common.GetTimestamp()
+	payload, err := common.Marshal(model.DefaultUserCreditConfig())
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&model.UserAnnualLevelEpoch{}).Where("id = ?", 1).Update("started_at", effectiveAt).Error)
+	require.NoError(t, f.db.Create(&model.UserLevelPolicyRevision{EffectiveAt: effectiveAt, ConfigJSON: string(payload)}).Error)
 	assert.Contains(t, adminUserRequest(http.MethodGet, configPath, "", "", admin, common.RoleAdminUser, nil, GetUserOperationsConfig).Body.String(), `"annual_levels_enabled":true`)
 	var epoch model.UserAnnualLevelEpoch
 	require.NoError(t, f.db.First(&epoch, 1).Error)
@@ -1465,8 +1468,8 @@ func TestUserOperationsContributionPreviewPreservesArchivedFactsAndStaysReadOnly
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	assert.Equal(t, int64(3), result.Data.UsersEvaluated)
-	assert.Equal(t, int64(1), result.Data.LevelChanges)
-	assert.Equal(t, int64(1), result.Data.ReferralBenefitChanges)
+	assert.Zero(t, result.Data.LevelChanges, "unverified legacy profile totals are excluded from weighted preview")
+	assert.Zero(t, result.Data.ReferralBenefitChanges)
 	assert.NotContains(t, response.Body.String(), "potential_risk_disables")
 	assert.NotContains(t, response.Body.String(), "reservation_changes")
 	for _, table := range []any{&model.UserCreditConfigRecord{}, &model.UserRiskState{}, &model.UserRiskEvent{}, &model.UserReward{}} {

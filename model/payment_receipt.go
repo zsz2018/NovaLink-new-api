@@ -112,20 +112,27 @@ func recordPaymentReceiptWithTx(tx *gorm.DB, tradeNo, kind string, userID int, p
 	if existing.UserID != userID || existing.OrderKind != kind || existing.PaymentProvider != provider || existing.Amount != receipt.Amount || existing.Currency != currency {
 		return errors.New("conflicting verified payment receipt")
 	}
-	if kind == "wallet" {
-		var topUp TopUp
-		if err := tx.Where("trade_no = ?", tradeNo).First(&topUp).Error; err != nil {
-			return err
-		}
-		if topUp.Status != common.TopUpStatusSuccess {
-			return nil
-		}
-		if err := lockWalletRechargeInviterWithTx(tx, topUp); err != nil {
-			return err
-		}
-		return recordUserReferralPurchaseWithTx(tx, topUp, 0, false)
-	}
 	return nil
+}
+
+// The wallet callback holds the top-up row. Serialize receipt insertion with
+// annual activation and policy publication, which capture receipt watermarks.
+func recordWalletPaymentReceiptWithTx(tx *gorm.DB, topUp TopUp, method string, paidAt int64, payments []*VerifiedPayment) (int, int64, error) {
+	lateReceipt := topUp.Status == common.TopUpStatusSuccess
+	if lateReceipt && (len(payments) == 0 || payments[0] == nil) {
+		return 0, 0, nil
+	}
+	inviterID, annualStartedAt, err := lockWalletRechargeParticipantsWithTx(tx, topUp, lateReceipt)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := recordPaymentReceiptWithTx(tx, topUp.TradeNo, "wallet", topUp.UserId, topUp.PaymentProvider, method, paidAt, payments); err != nil {
+		return 0, 0, err
+	}
+	if lateReceipt {
+		return inviterID, annualStartedAt, recordUserReferralPurchaseWithTx(tx, topUp, 0, false, annualStartedAt)
+	}
+	return inviterID, annualStartedAt, nil
 }
 
 // verifiedWalletReceipt restricts financial corrections and referral principal

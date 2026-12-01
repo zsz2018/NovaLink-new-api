@@ -72,8 +72,9 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
 	// Manual adjustments initialize retained purchase history and commit a cache
 	// outbox in the same transaction, so model-only fixtures need these tables.
-	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Redemption{}, &model.UserQuotaAdjustmentSync{}))
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.PaymentReceipt{}, &model.Redemption{}, &model.UserQuotaAdjustmentSync{}))
 	require.NoError(t, db.AutoMigrate(model.UserOperationModels()...))
+	require.NoError(t, db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error)
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {

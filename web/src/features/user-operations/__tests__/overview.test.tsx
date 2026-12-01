@@ -151,9 +151,10 @@ it('opens operations with responsive header navigation, switches panels and rest
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
-      data: url.endsWith('/collection-runs')
-        ? { items: [], total: 0 }
-        : overview(),
+      data:
+        url.endsWith('/collection-runs') || url.endsWith('/profiles')
+          ? { items: [], total: 0 }
+          : overview(),
     },
   }))
   const client = new QueryClient({
@@ -213,6 +214,16 @@ it('opens operations with responsive header navigation, switches panels and rest
   ).toBeVisible()
   await within(panel).findByRole('table', {
     name: 'Recorded payment amounts by provider',
+  })
+  await user.click(
+    within(tabs).getByRole('tab', { name: 'User levels and earnings' })
+  )
+  const profilesPanel = screen.getByRole('tabpanel', {
+    name: 'User levels and earnings',
+  })
+  expect(profilesPanel).toHaveClass('gap-2', 'py-2', 'sm:py-2')
+  await within(profilesPanel).findByRole('table', {
+    name: 'User levels and earnings',
   })
   const collectionTab = within(tabs).getByRole('tab', {
     name: 'Collection status',
@@ -542,6 +553,9 @@ it('labels unavailable usage and unknown-currency amounts without fabricating re
 it.each(['refresh', 'period', 'date'] as const)(
   'keeps the layout and previous statistics stable while %s loads through the refresh button',
   async (action) => {
+    // Today and Current month have distinct ranges after the first day.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 26, 12, 30, 15))
     const response = { data: { success: true, data: overview() } }
     const get = vi.spyOn(api, 'get').mockResolvedValue(response)
     renderOverview()
@@ -911,6 +925,8 @@ it('shows an empty state for missing daily data and keeps the table view availab
 })
 
 it('reports successful redemption receipts for the selected period, including a zero total', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 10, 26, 12, 30, 15))
   const data = { ...overview(), redeemed_quota: 625000, redemption_count: 3 }
   vi.spyOn(api, 'get')
     .mockResolvedValueOnce({ data: { success: true, data } })

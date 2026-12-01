@@ -279,11 +279,136 @@ it('shows mode switch settlements in consumption history and opens the user’s 
 })
 
 const annualProgress: UserAnnualLevelProgress = {
-  effective_purchase_quota: 500_000,
-  next_level_remaining_quota: 0,
+  contribution_rule_version: 1,
+  levels_enabled: true,
+  effective_purchase_quota: 375_000.5,
+  next_level_remaining_quota: 124_999.5,
+  own_purchase_quota: 250_000,
+  direct_invitee_purchase_quota: 250_001,
+  direct_invitee_contribution_quota: 125_000.5,
+  next_level_quota: 500_000,
+  next_level_name: 'Trusted',
+  retained_until_review: false,
   next_review_at: Date.UTC(2026, 11, 31, 16) / 1000,
   history_since: 1760000000,
 }
+
+it('opens weighted contribution progress by keyboard even when referral earnings are off', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+  renderReferrals(false, undefined, 'off', undefined, {
+    progress: { ...annualProgress, retained_until_review: true },
+    loadHistory: () => ({ items: [], total: 0 }),
+  })
+  const user = userEvent.setup()
+  const trigger = screen.getByRole('button', { name: 'Basic' })
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const drawer = within(
+    await screen.findByRole('dialog', { name: 'Level details' })
+  )
+  const progress = within(
+    drawer.getByRole('region', { name: 'Contribution progress' })
+  )
+  expect(progress.getByText('Current level').parentElement).toHaveTextContent(
+    'Basic'
+  )
+  expect(progress.getByText('Next level: Trusted')).toBeVisible()
+  expect(progress.getByText('375,000.5 / 500,000')).toBeVisible()
+  expect(
+    progress.getByRole('progressbar', { name: 'Contribution progress' })
+  ).toHaveAttribute('aria-valuetext', '75%')
+  expect(
+    progress.getByText('Contribution still needed').parentElement
+  ).toHaveTextContent('124,999.5')
+  expect(
+    progress.getByText('Own verified net top-ups (100%)').parentElement
+  ).toHaveTextContent('250,000')
+  expect(
+    progress.getByText('Direct invitees’ verified net top-ups').parentElement
+  ).toHaveTextContent('250,001')
+  expect(
+    progress.getByText('Direct invitee contribution (50%)').parentElement
+  ).toHaveTextContent('125,000.5')
+  expect(
+    progress.getByText(
+      'Your current level is retained until the next annual review.'
+    )
+  ).toBeVisible()
+  expect(drawer.queryByText('Earnings active')).not.toBeInTheDocument()
+})
+
+it('does not show 100% while a half-quota gap remains, even if the next level name is absent', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'USD' },
+  })
+  renderReferrals(false, undefined, 'purchase', undefined, {
+    progress: {
+      ...annualProgress,
+      effective_purchase_quota: 499_999.5,
+      direct_invitee_purchase_quota: 499_999,
+      direct_invitee_contribution_quota: 249_999.5,
+      next_level_remaining_quota: 0.5,
+      next_level_name: undefined,
+    },
+    loadHistory: () => ({ items: [], total: 0 }),
+  })
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Basic' }))
+  const progress = within(
+    await screen.findByRole('region', { name: 'Contribution progress' })
+  )
+  expect(progress.getByText('Next level')).toBeVisible()
+  expect(progress.getByText('$0.999999 / $1')).toBeVisible()
+  expect(progress.getByRole('progressbar')).toHaveAttribute(
+    'aria-valuetext',
+    '99.99%'
+  )
+  expect(
+    progress.getByText('Contribution still needed').parentElement
+  ).toHaveTextContent('$0.000001')
+})
+
+it('does not show the highest level when contribution levels are disabled', async () => {
+  renderReferrals(false, undefined, 'off', undefined, {
+    progress: {
+      ...annualProgress,
+      levels_enabled: false,
+      next_level_quota: null,
+      next_level_remaining_quota: null,
+      next_level_name: undefined,
+    },
+    loadHistory: () => ({ items: [], total: 0 }),
+  })
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Basic' }))
+  const progress = within(
+    await screen.findByRole('region', { name: 'Contribution progress' })
+  )
+  expect(progress.getByText('Contribution levels are disabled')).toBeVisible()
+  expect(progress.queryByText('Highest level reached')).not.toBeInTheDocument()
+  expect(progress.queryByRole('progressbar')).not.toBeInTheDocument()
+})
+
+it('keeps invitee wording when the annual policy is still legacy', async () => {
+  renderReferrals(false, undefined, 'off', undefined, {
+    progress: {
+      contribution_rule_version: 0,
+      effective_purchase_quota: 250_000,
+      next_level_remaining_quota: 250_000,
+      next_review_at: annualProgress.next_review_at,
+      history_since: annualProgress.history_since,
+    },
+    loadHistory: () => ({ items: [], total: 0 }),
+  })
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Basic' }))
+  const drawer = within(
+    await screen.findByRole('dialog', { name: 'Level details' })
+  )
+  expect(drawer.getByText('Effective invitee top-ups')).toBeVisible()
+  expect(
+    drawer.queryByRole('region', { name: 'Contribution progress' })
+  ).not.toBeInTheDocument()
+})
 
 it('loads annual history on tab activation and paginates it independently', async () => {
   const requests = renderReferrals(false, undefined, 'consumption', undefined, {
@@ -304,10 +429,13 @@ it('loads annual history on tab activation and paginates it independently', asyn
   expect(
     drawer.getByRole('tab', { name: 'Upgrade requirements' })
   ).toHaveAttribute('aria-selected', 'true')
-  expect(drawer.getByText('Effective invitee top-ups')).toBeVisible()
+  expect(drawer.getByText('Next level: Trusted')).toBeVisible()
+  expect(drawer.queryByText('Highest level reached')).not.toBeInTheDocument()
   expect(
-    drawer.getByText('Quota to next level').parentElement
-  ).not.toHaveTextContent('Highest level reached')
+    drawer.getByRole('columnheader', {
+      name: 'Contribution required for upgrade',
+    })
+  ).toBeVisible()
   expect(
     drawer.getByText('Next annual review').parentElement
   ).toHaveTextContent(/Jan 1, 2027.*GMT\+8/)
@@ -361,7 +489,12 @@ it('retries a failed history lookup and opens the exact triggering lot with its 
       total: 2,
     }),
     {
-      progress: { ...annualProgress, next_level_remaining_quota: null },
+      progress: {
+        ...annualProgress,
+        next_level_remaining_quota: null,
+        next_level_quota: null,
+        next_level_name: undefined,
+      },
       loadHistory: () => {
         if (fail) throw new Error('History is temporarily unavailable')
         return {

@@ -32,7 +32,7 @@ func GetUserOperationsConfig(c *gin.Context) {
 	}
 	config.Referral.Mode = model.EffectiveUserReferralMode(config.Referral)
 	setAuthNoStore(c)
-	common.ApiSuccess(c, userOperationsConfigView{config, config.Referral.Mode, model.AnnualUserLevelsEnabled(), cutover})
+	common.ApiSuccess(c, userOperationsConfigView{config, config.Referral.Mode, config.AnnualLevelsEnabled(), cutover})
 }
 
 func GetUserReferralModeHistory(c *gin.Context) {
@@ -230,7 +230,7 @@ func SaveUserOperationsConfig(c *gin.Context) {
 	model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), "Updated user credit and reward policies", c.ClientIP(), "user.credit_config", model.AuditFields{"version": saved.Version, "policy_hash": context["policy_hash"]}, auditOperatorInfo(c), nil, c)
 	markAuditLogged(c)
 	setAuthNoStore(c)
-	common.ApiSuccess(c, userOperationsConfigView{saved, model.EffectiveUserReferralMode(saved.Referral), model.AnnualUserLevelsEnabled(), cutover})
+	common.ApiSuccess(c, userOperationsConfigView{saved, model.EffectiveUserReferralMode(saved.Referral), saved.AnnualLevelsEnabled(), cutover})
 }
 
 func GetUserOperationsOverview(c *gin.Context) {

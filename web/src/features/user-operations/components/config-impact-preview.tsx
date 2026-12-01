@@ -42,6 +42,12 @@ export function ConfigImpactPreview(props: {
               value: props.preview.level_changes,
             },
             {
+              label: t(
+                'Users retaining their level until the next annual review'
+              ),
+              value: props.preview.retained_until_review_users,
+            },
+            {
               label: t('Commission benefit changes'),
               value: props.preview.referral_benefit_changes,
             },

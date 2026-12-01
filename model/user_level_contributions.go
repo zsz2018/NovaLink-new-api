@@ -15,13 +15,13 @@ const annualLevelLifetime int64 = 365 * 86400
 
 type UserLevelContribution struct {
 	TopUpID     int   `gorm:"primaryKey;autoIncrement:false"`
-	UserID      int   `gorm:"not null;index:idx_level_contribution_window,priority:1"`
-	BuyerID     int   `gorm:"not null"`
+	UserID      int   `gorm:"not null;index:idx_level_contribution_window,priority:1"` // Frozen direct inviter, or zero.
+	BuyerID     int   `gorm:"not null;index:idx_level_contribution_buyer_window,priority:1"`
 	ReceiptID   int64 `gorm:"not null"`
 	Quota       int   `gorm:"type:bigint;not null"`
 	CreditedAt  int64 `gorm:"not null"`
 	EffectiveAt int64 `gorm:"not null"`
-	ExpiresAt   int64 `gorm:"not null;index:idx_level_contribution_window,priority:2"`
+	ExpiresAt   int64 `gorm:"not null;index:idx_level_contribution_window,priority:2;index:idx_level_contribution_buyer_window,priority:2"`
 }
 
 type UserLevelContributionCorrection struct {
@@ -36,11 +36,64 @@ type annualLevelSeed struct {
 	corrections   []UserLevelContributionCorrection
 }
 
+// The purchase and receipt watermarks order wallet credits within the publication second.
+// Existing annual histories only stored the receipt watermark when first switching weights.
+type annualLevelWeightedCutoff struct {
+	EffectiveAt    int64  `json:"effective_at"`
+	LastReceiptID  int64  `json:"last_receipt_id"`
+	LastPurchaseID *int64 `json:"last_purchase_id,omitempty"`
+}
+
+func (c *annualLevelWeightedCutoff) includes(fact UserLevelContribution, purchaseID int64) bool {
+	return c != nil && fact.ReceiptID <= c.LastReceiptID && fact.EffectiveAt <= c.EffectiveAt &&
+		(c.LastPurchaseID == nil || purchaseID <= *c.LastPurchaseID)
+}
+
+type annualLevelAmounts struct {
+	Own, Direct int
+}
+
+func (a annualLevelAmounts) halfQuota(weighted bool) int64 {
+	if weighted {
+		return min(2*int64(a.Own)+int64(a.Direct), 2*common.MaxWalletQuota)
+	}
+	return 2 * int64(min(a.Direct, common.MaxWalletQuota))
+}
+
 func annualLevelQuotaWithTx(tx *gorm.DB, userID int, at int64) (int, error) {
 	return annualLevelWindowQuota(tx, userID, at, false, false, nil)
 }
 
 func annualLevelWindowQuota(tx *gorm.DB, userID int, at int64, boundary, readOnly bool, seed *annualLevelSeed) (int, error) {
+	amounts, err := annualLevelWindowAmounts(tx, userID, at, boundary, readOnly, seed, false, nil)
+	return amounts.Direct, err
+}
+
+func annualLevelInitialAmounts(tx *gorm.DB, userID int, epoch UserAnnualLevelEpoch, cutoff *annualLevelWeightedCutoff, readOnly bool) (annualLevelAmounts, error) {
+	seed, err := readAnnualLevelSeed(tx, userID, epoch, cutoff != nil)
+	if err != nil {
+		return annualLevelAmounts{}, err
+	}
+	if !readOnly {
+		if err := seedAnnualLevelContributionsWithTx(tx, seed); err != nil {
+			return annualLevelAmounts{}, err
+		}
+	}
+	return seed.initialAmounts(tx, userID, epoch.StartedAt, cutoff != nil)
+}
+
+func (seed *annualLevelSeed) initialAmounts(tx *gorm.DB, userID int, at int64, weighted bool) (annualLevelAmounts, error) {
+	return annualLevelAmountsInWindow(tx, userID, at, false, true, seed, weighted, nil, true)
+}
+
+func annualLevelWindowAmounts(tx *gorm.DB, userID int, at int64, boundary, readOnly bool, seed *annualLevelSeed, weighted bool, cutoff *annualLevelWeightedCutoff) (annualLevelAmounts, error) {
+	return annualLevelAmountsInWindow(tx, userID, at, boundary, readOnly, seed, weighted, cutoff, false)
+}
+
+func annualLevelAmountsInWindow(tx *gorm.DB, userID int, at int64, boundary, readOnly bool, seed *annualLevelSeed, weighted bool, cutoff *annualLevelWeightedCutoff, publicationOnly bool) (annualLevelAmounts, error) {
+	if userID <= 0 {
+		return annualLevelAmounts{}, nil
+	}
 	// A review is the first event of its January 1 second. Purchases and
 	// corrections recorded in that second belong to the new year's activity.
 	effectiveThrough := at
@@ -52,56 +105,96 @@ func annualLevelWindowQuota(tx *gorm.DB, userID int, at int64, boundary, readOnl
 		read = lockForUpdate(tx).Session(&gorm.Session{})
 	}
 	var facts []UserLevelContribution
-	if err := read.Where("user_id = ? AND expires_at > ? AND effective_at <= ?", userID, at, effectiveThrough).Find(&facts).Error; err != nil {
-		return 0, err
-	}
-	if seed != nil {
-		seen := make(map[int]struct{}, len(facts))
-		for _, fact := range facts {
-			seen[fact.TopUpID] = struct{}{}
+	var historical *annualLevelSeed
+	if !publicationOnly {
+		query := read.Where("expires_at > ? AND effective_at <= ?", at, effectiveThrough)
+		if weighted {
+			query = query.Where("(user_id = ? OR buyer_id = ?)", userID, userID)
+		} else {
+			query = query.Where("user_id = ?", userID)
 		}
-		for _, fact := range seed.contributions {
-			if _, exists := seen[fact.TopUpID]; !exists && fact.ExpiresAt > at && fact.EffectiveAt <= effectiveThrough {
-				facts = append(facts, fact)
+		if err := query.Find(&facts).Error; err != nil {
+			return annualLevelAmounts{}, err
+		}
+		if weighted && cutoff != nil && cutoff.LastPurchaseID == nil {
+			var err error
+			historical, err = readAnnualLevelHistoricalOwnSeed(tx, userID, at, effectiveThrough, *cutoff)
+			if err != nil {
+				return annualLevelAmounts{}, err
 			}
 		}
 	}
+
 	ids := make([]int, 0, len(facts))
 	net := make(map[int]int, len(facts))
-	for _, fact := range facts {
+	own := make(map[int]bool, len(facts))
+	addFact := func(fact UserLevelContribution) {
+		if _, seen := net[fact.TopUpID]; seen || fact.ExpiresAt <= at || fact.EffectiveAt > effectiveThrough {
+			return
+		}
+		isOwn := weighted && fact.BuyerID == userID
+		if !isOwn && fact.UserID != userID {
+			return
+		}
 		ids = append(ids, fact.TopUpID)
 		net[fact.TopUpID] = max(0, min(fact.Quota, common.MaxWalletQuota))
+		own[fact.TopUpID] = isOwn
 	}
+	for _, fact := range facts {
+		addFact(fact)
+	}
+	seeds := [...]*annualLevelSeed{seed, historical}
+	for _, source := range seeds {
+		if source != nil {
+			for _, fact := range source.contributions {
+				addFact(fact)
+			}
+		}
+	}
+
 	applied := map[string]struct{}{}
-	for start := 0; start < len(ids); start += userOperationBatchSize {
+	for start := 0; !publicationOnly && start < len(ids); start += userOperationBatchSize {
 		var rows []UserLevelContributionCorrection
 		if err := read.Where("top_up_id IN ? AND effective_at <= ?", ids[start:min(start+userOperationBatchSize, len(ids))], effectiveThrough).Find(&rows).Error; err != nil {
-			return 0, err
+			return annualLevelAmounts{}, err
 		}
 		for _, row := range rows {
 			net[row.TopUpID] -= min(net[row.TopUpID], max(0, row.Quota))
-			if seed != nil {
+			if seed != nil || historical != nil {
 				applied[row.BusinessKey] = struct{}{}
 			}
 		}
 	}
-	if seed != nil {
-		for _, row := range seed.corrections {
+	for _, source := range seeds {
+		if source == nil {
+			continue
+		}
+		for _, row := range source.corrections {
 			if _, exists := applied[row.BusinessKey]; !exists && row.EffectiveAt <= effectiveThrough {
 				net[row.TopUpID] -= min(net[row.TopUpID], max(0, row.Quota))
+				applied[row.BusinessKey] = struct{}{}
 			}
 		}
 	}
-	var total int
-	for _, quota := range net {
-		total += min(quota, common.MaxWalletQuota-total)
+	var amounts annualLevelAmounts
+	directLimit := common.MaxWalletQuota
+	if weighted {
+		// Two units of direct principal produce one unit of contribution.
+		directLimit *= 2
 	}
-	return total, nil
+	for id, quota := range net {
+		if own[id] {
+			amounts.Own += min(quota, common.MaxWalletQuota-amounts.Own)
+		} else {
+			amounts.Direct += min(quota, directLimit-amounts.Direct)
+		}
+	}
+	return amounts, nil
 }
 
-func newAnnualLevelContribution(purchase UserCreditPurchase, topUp TopUp, receipt PaymentReceipt, at int64) (UserLevelContribution, bool) {
+func newAnnualLevelContribution(purchase UserCreditPurchase, topUp TopUp, receipt PaymentReceipt) (UserLevelContribution, bool) {
 	if topUp.Id <= 0 || topUp.UserId <= 0 || topUp.TradeNo == "" || topUp.Status != common.TopUpStatusSuccess || topUp.CompleteTime <= 0 || topUp.CompleteTime < topUp.CreateTime || topUp.CompleteTime > math.MaxInt64-annualLevelLifetime ||
-		purchase.SourceKind != "topup" || purchase.SourceID != topUp.Id || purchase.SourceKey != fmt.Sprintf("topup:%d", topUp.Id) || purchase.UserID != topUp.UserId || purchase.ReferralInviterID <= 0 || purchase.ReferralInviterID == purchase.UserID || purchase.CreditedQuota <= 0 || purchase.CreditedQuota > common.MaxWalletQuota ||
+		purchase.SourceKind != "topup" || purchase.SourceID != topUp.Id || purchase.SourceKey != fmt.Sprintf("topup:%d", topUp.Id) || purchase.UserID != topUp.UserId || purchase.CreditedQuota <= 0 || purchase.CreditedQuota > common.MaxWalletQuota ||
 		receipt.ID <= 0 || receipt.TradeNo != topUp.TradeNo || receipt.UserID != topUp.UserId || receipt.OrderKind != "wallet" || receipt.PaymentProvider != topUp.PaymentProvider || receipt.Source == "" || receipt.PaidAt < topUp.CreateTime || receipt.VerifiedAt <= 0 {
 		return UserLevelContribution{}, false
 	}
@@ -114,18 +207,21 @@ func newAnnualLevelContribution(purchase UserCreditPurchase, topUp TopUp, receip
 	if err != nil || !amount.IsPositive() {
 		return UserLevelContribution{}, false
 	}
-	return UserLevelContribution{TopUpID: topUp.Id, UserID: purchase.ReferralInviterID, BuyerID: purchase.UserID, ReceiptID: receipt.ID,
-		Quota: purchase.CreditedQuota, CreditedAt: topUp.CompleteTime, EffectiveAt: max(at, topUp.CompleteTime, receipt.VerifiedAt), ExpiresAt: topUp.CompleteTime + annualLevelLifetime}, true
+	inviterID := max(0, purchase.ReferralInviterID)
+	if inviterID == purchase.UserID {
+		inviterID = 0
+	}
+	return UserLevelContribution{TopUpID: topUp.Id, UserID: inviterID, BuyerID: purchase.UserID, ReceiptID: receipt.ID,
+		Quota: purchase.CreditedQuota, CreditedAt: topUp.CompleteTime, EffectiveAt: max(topUp.CompleteTime, receipt.VerifiedAt), ExpiresAt: topUp.CompleteTime + annualLevelLifetime}, true
 }
 
-func recordAnnualLevelContributionWithTx(tx *gorm.DB, purchase UserCreditPurchase, topUp TopUp, receipt PaymentReceipt, effectiveAt int64) (bool, error) {
-	fact, valid := newAnnualLevelContribution(purchase, topUp, receipt, max(effectiveAt, annualLevelsStartedAt()))
+func recordAnnualLevelContributionWithTx(tx *gorm.DB, purchase UserCreditPurchase, topUp TopUp, receipt PaymentReceipt, effectiveAt int64, cutoffs ...*annualLevelWeightedCutoff) (bool, error) {
+	fact, valid := newAnnualLevelContribution(purchase, topUp, receipt)
 	if !valid {
 		return false, nil
 	}
-	// The order and inviter sequence are held by the caller. Look up the
-	// existing fact first, so MySQL clientFoundRows cannot turn a replay into
-	// a new promotion opportunity.
+	// The caller holds the order and annual policy locks. Look up the existing
+	// fact first so MySQL clientFoundRows cannot turn a replay into a promotion.
 	var previous UserLevelContribution
 	err := lockForUpdate(tx).Take(&previous, "top_up_id = ?", fact.TopUpID).Error
 	if err == nil {
@@ -137,6 +233,16 @@ func recordAnnualLevelContributionWithTx(tx *gorm.DB, purchase UserCreditPurchas
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
+	// A verified order already eligible at publication is part of the historical
+	// buyer window. Replaying its callback cannot make it a new purchase event.
+	if len(cutoffs) > 0 && cutoffs[0].includes(fact, purchase.ID) {
+		return false, nil
+	}
+	epoch, err := readAnnualLevelEpoch(tx)
+	if err != nil {
+		return false, err
+	}
+	fact.EffectiveAt = max(fact.EffectiveAt, effectiveAt, epoch.StartedAt)
 	if err := tx.Create(&fact).Error; err != nil {
 		return false, err
 	}
@@ -162,15 +268,53 @@ func recordAnnualLevelContributionWithTx(tx *gorm.DB, purchase UserCreditPurchas
 
 // The activation watermarks identify the pre-activation facts even when an
 // initial annual assessment and a new purchase share the same timestamp.
-func readAnnualLevelSeed(tx *gorm.DB, userID int, epoch UserAnnualLevelEpoch) (*annualLevelSeed, error) {
-	seed := &annualLevelSeed{}
-	if epoch.LastPurchaseID == 0 || epoch.LastReceiptID == 0 {
-		return seed, nil
+func readAnnualLevelSeed(tx *gorm.DB, userID int, epoch UserAnnualLevelEpoch, weighted bool) (*annualLevelSeed, error) {
+	if userID <= 0 || epoch.LastPurchaseID == 0 || epoch.LastReceiptID == 0 {
+		return &annualLevelSeed{}, nil
 	}
+	query := annualLevelEvidenceQuery(tx, epoch.StartedAt, epoch.StartedAt, epoch.LastReceiptID).
+		Where("p.id <= ?", epoch.LastPurchaseID)
+	if weighted {
+		query = query.Where("(p.user_id = ? OR p.referral_inviter_id = ?)", userID, userID)
+	} else {
+		query = query.Where("p.referral_inviter_id = ? AND p.user_id <> ?", userID, userID)
+	}
+	refunds := tx.Where("id <= ? AND created_at <= ?", epoch.LastRefundID, epoch.StartedAt)
+	return readAnnualLevelEvidence(query, refunds)
+}
+
+// Prepublication buyer evidence is needed even for already initialized users.
+// Read it without order locks, since payment and refund transactions lock their
+// order before the annual policy. Keep legacy direct facts and timestamps intact.
+func readAnnualLevelHistoricalOwnSeed(tx *gorm.DB, userID int, at, effectiveThrough int64, cutoff annualLevelWeightedCutoff) (*annualLevelSeed, error) {
+	if cutoff.LastReceiptID <= 0 || cutoff.EffectiveAt <= at-annualLevelLifetime {
+		return nil, nil
+	}
+	query := annualLevelEvidenceQuery(tx, at, min(effectiveThrough, cutoff.EffectiveAt), cutoff.LastReceiptID).
+		Where("p.user_id = ?", userID).
+		Where("NOT EXISTS (SELECT 1 FROM user_level_contributions AS f WHERE f.top_up_id = o.id)")
+	// An order without a contribution row can still have exact principal refunds,
+	// including refunds after publication. Their own timestamps govern the window.
+	return readAnnualLevelEvidence(query, tx.Where("user_id = ? AND created_at <= ?", userID, effectiveThrough))
+}
+
+func annualLevelEvidenceQuery(tx *gorm.DB, at, effectiveThrough, receiptThrough int64) *gorm.DB {
+	return tx.Table("user_credit_purchases AS p").
+		Select(`o.id AS top_up_id, o.trade_no, o.user_id AS buyer_id, o.payment_provider AS provider, o.status AS order_status, o.create_time AS order_created, o.complete_time AS credited_at,
+			p.source_kind, p.source_key, p.referral_inviter_id AS inviter_id, p.credited_quota AS quota, r.id AS receipt_id, r.trade_no AS receipt_trade, r.order_kind AS receipt_kind,
+			r.user_id AS receipt_buyer, r.payment_provider AS receipt_vendor, r.source AS receipt_source, r.paid_at, r.verified_at, r.amount`).
+		Joins("JOIN top_ups AS o ON o.id = p.source_id AND o.user_id = p.user_id").
+		Joins("JOIN payment_receipts AS r ON r.trade_no = o.trade_no AND r.user_id = p.user_id AND r.payment_provider = o.payment_provider").
+		Where("p.source_kind = ? AND o.status = ? AND o.complete_time > ? AND o.complete_time <= ?", "topup", common.TopUpStatusSuccess, at-annualLevelLifetime, effectiveThrough).
+		Where("r.id <= ? AND r.order_kind = ? AND r.verified_at <= ?", receiptThrough, "wallet", effectiveThrough)
+}
+
+func readAnnualLevelEvidence(query, refunds *gorm.DB) (*annualLevelSeed, error) {
 	var candidates []struct {
 		TopUpID       int
 		TradeNo       string
 		BuyerID       int
+		InviterID     int
 		Provider      string
 		OrderStatus   string
 		OrderCreated  int64
@@ -188,37 +332,29 @@ func readAnnualLevelSeed(tx *gorm.DB, userID int, epoch UserAnnualLevelEpoch) (*
 		VerifiedAt    int64
 		Amount        string
 	}
-	if err := tx.Table("user_credit_purchases AS p").
-		Select(`o.id AS top_up_id, o.trade_no, o.user_id AS buyer_id, o.payment_provider AS provider, o.status AS order_status, o.create_time AS order_created, o.complete_time AS credited_at,
-			p.source_kind, p.source_key, p.credited_quota AS quota, r.id AS receipt_id, r.trade_no AS receipt_trade, r.order_kind AS receipt_kind,
-			r.user_id AS receipt_buyer, r.payment_provider AS receipt_vendor, r.source AS receipt_source, r.paid_at, r.verified_at, r.amount`).
-		Joins("JOIN top_ups AS o ON o.id = p.source_id AND o.user_id = p.user_id").
-		Joins("JOIN payment_receipts AS r ON r.trade_no = o.trade_no AND r.user_id = p.user_id AND r.payment_provider = o.payment_provider").
-		Where("p.id <= ? AND p.source_kind = ? AND p.referral_inviter_id = ?", epoch.LastPurchaseID, "topup", userID).
-		Where("o.status = ? AND o.complete_time > ? AND o.complete_time <= ?", common.TopUpStatusSuccess, epoch.StartedAt-annualLevelLifetime, epoch.StartedAt).
-		Where("r.id <= ? AND r.order_kind = ? AND r.verified_at <= ?", epoch.LastReceiptID, "wallet", epoch.StartedAt).
-		Order("o.id").Scan(&candidates).Error; err != nil {
+	if err := query.Order("o.id").Scan(&candidates).Error; err != nil {
 		return nil, err
 	}
+	seed := &annualLevelSeed{}
 	buyers := make(map[int]int, len(candidates))
 	ids := make([]int, 0, len(candidates))
 	for _, c := range candidates {
 		order := TopUp{Id: c.TopUpID, UserId: c.BuyerID, TradeNo: c.TradeNo, PaymentProvider: c.Provider, Status: c.OrderStatus, CreateTime: c.OrderCreated, CompleteTime: c.CreditedAt}
-		purchase := UserCreditPurchase{SourceKind: c.SourceKind, SourceID: c.TopUpID, SourceKey: c.SourceKey, UserID: c.BuyerID, ReferralInviterID: userID, CreditedQuota: c.Quota}
+		purchase := UserCreditPurchase{SourceKind: c.SourceKind, SourceID: c.TopUpID, SourceKey: c.SourceKey, UserID: c.BuyerID, ReferralInviterID: c.InviterID, CreditedQuota: c.Quota}
 		receipt := PaymentReceipt{ID: c.ReceiptID, TradeNo: c.ReceiptTrade, UserID: c.ReceiptBuyer, OrderKind: c.ReceiptKind, PaymentProvider: c.ReceiptVendor, Source: c.ReceiptSource, PaidAt: c.PaidAt, VerifiedAt: c.VerifiedAt, Amount: c.Amount}
-		if fact, valid := newAnnualLevelContribution(purchase, order, receipt, 0); valid {
-			if _, seen := buyers[fact.TopUpID]; seen {
-				continue
-			}
-			seed.contributions = append(seed.contributions, fact)
-			buyers[fact.TopUpID] = fact.BuyerID
-			ids = append(ids, fact.TopUpID)
+		fact, valid := newAnnualLevelContribution(purchase, order, receipt)
+		if _, seen := buyers[c.TopUpID]; !valid || seen {
+			continue
 		}
+		seed.contributions = append(seed.contributions, fact)
+		buyers[fact.TopUpID] = fact.BuyerID
+		ids = append(ids, fact.TopUpID)
 	}
-	for start := 0; epoch.LastRefundID > 0 && start < len(ids); start += userOperationBatchSize {
+	refunds = refunds.Session(&gorm.Session{})
+	for start := 0; start < len(ids); start += userOperationBatchSize {
 		var entries []UserReferralEntry
-		if err := tx.Select("id", "related_id", "user_id", "kind", "purchase_quota", "created_at").Where("related_id IN ? AND kind = ? AND id <= ? AND created_at <= ? AND purchase_quota > 0",
-			ids[start:min(start+userOperationBatchSize, len(ids))], userReferralPurchaseRefund, epoch.LastRefundID, epoch.StartedAt).Find(&entries).Error; err != nil {
+		if err := refunds.Select("id", "related_id", "user_id", "kind", "purchase_quota", "created_at").Where("related_id IN ? AND kind = ? AND purchase_quota > 0",
+			ids[start:min(start+userOperationBatchSize, len(ids))], userReferralPurchaseRefund).Find(&entries).Error; err != nil {
 			return nil, err
 		}
 		for _, entry := range entries {
@@ -234,13 +370,9 @@ func annualLevelCorrection(entry UserReferralEntry) UserLevelContributionCorrect
 	return UserLevelContributionCorrection{BusinessKey: fmt.Sprintf("purchase-refund:%d", entry.ID), TopUpID: int(entry.RelatedID), Quota: entry.PurchaseQuota, EffectiveAt: entry.CreatedAt}
 }
 
-func seedAnnualLevelContributionsWithTx(tx *gorm.DB, userID int, epoch UserAnnualLevelEpoch) error {
-	seed, err := readAnnualLevelSeed(tx, userID, epoch)
-	if err != nil {
-		return err
-	}
+func seedAnnualLevelContributionsWithTx(tx *gorm.DB, seed *annualLevelSeed) error {
 	if len(seed.contributions) > 0 {
-		if err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "top_up_id"}}, DoNothing: true}).CreateInBatches(seed.contributions, userOperationBatchSize).Error; err != nil {
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "top_up_id"}}, DoNothing: true}).CreateInBatches(seed.contributions, userOperationBatchSize).Error; err != nil {
 			return err
 		}
 	}

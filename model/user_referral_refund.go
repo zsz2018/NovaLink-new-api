@@ -112,30 +112,28 @@ func ApplyUserReferralPurchaseRefund(id int64, actorID, quota int, requestID, re
 				return err
 			}
 			var attributedInviter int
-			if AnnualUserLevelsEnabled() {
-				if err := tx.Model(&UserCreditPurchase{}).Where("source_key = ? AND user_id = ?", sourceKey, order.UserId).
-					Select("referral_inviter_id").Scan(&attributedInviter).Error; err != nil {
-					return err
-				}
-				if attributedInviter > 0 && attributedInviter != order.UserId {
-					recipients = append(recipients, attributedInviter)
-				} else {
-					attributedInviter = 0
-				}
+			if err := tx.Model(&UserCreditPurchase{}).Where("source_key = ? AND user_id = ?", sourceKey, order.UserId).
+				Select("referral_inviter_id").Scan(&attributedInviter).Error; err != nil {
+				return err
 			}
-			slices.Sort(recipients)
-			recipients = slices.Compact(recipients)
-			for _, recipient := range recipients {
-				if err := lockUserReferralSequence(tx, recipient); err != nil {
-					return err
-				}
+			if attributedInviter > 0 && attributedInviter != order.UserId {
+				recipients = append(recipients, attributedInviter)
+			} else {
+				attributedInviter = 0
 			}
-			if attributedInviter > 0 {
-				if err := lockAnnualLevelPolicyWithTx(tx); err != nil {
+			sequences := append(slices.Clone(recipients), order.UserId)
+			slices.Sort(sequences)
+			sequences = slices.Compact(sequences)
+			for _, participant := range sequences {
+				if err := lockUserReferralSequence(tx, participant); err != nil {
 					return err
 				}
 			}
-			ids := append(slices.Clone(recipients), order.UserId, actorID)
+			epoch, err := readAnnualLevelEpoch(lockForUpdate(tx))
+			if err != nil {
+				return err
+			}
+			ids := append(sequences, actorID)
 			slices.Sort(ids)
 			ids = slices.Compact(ids)
 			var users []User
@@ -174,16 +172,11 @@ func ApplyUserReferralPurchaseRefund(id int64, actorID, quota int, requestID, re
 				return ErrUserReferralConflict
 			}
 			now := common.GetTimestamp()
-			if attributedInviter > 0 {
-				override, err := annualLevelOverrideWithTx(tx, attributedInviter)
+			if epoch.StartedAt > 0 {
+				_, _, _, now, err = advanceAnnualRechargeLevelsWithTx(tx, order.UserId, attributedInviter, max(now, epoch.StartedAt))
 				if err != nil {
 					return err
 				}
-				state, _, err := advanceAnnualLevelWithTx(tx, attributedInviter, now, override)
-				if err != nil {
-					return err
-				}
-				now = max(now, state.EvaluatedAt)
 			}
 			entry := UserReferralEntry{UserID: order.UserId, BusinessKey: key, RequestID: requestID, Kind: userReferralPurchaseRefund,
 				RelatedID: id, ActorID: actorID, PurchaseQuota: quota, Reason: reason, CreatedAt: now}
@@ -194,7 +187,9 @@ func ApplyUserReferralPurchaseRefund(id int64, actorID, quota int, requestID, re
 			if err = tx.Create(&entry).Error; err != nil {
 				return err
 			}
-			if attributedInviter > 0 {
+			if epoch.StartedAt > 0 {
+				// When a historical purchase has no materialized fact, replay
+				// reads this exact refund entry as part of the historical contribution.
 				if err := recordAnnualLevelCorrectionWithTx(tx, order.Id, quota, now, entry.ID); err != nil {
 					return err
 				}
@@ -227,7 +222,7 @@ func ApplyUserReferralPurchaseRefund(id int64, actorID, quota int, requestID, re
 				}
 			}
 			return nil
-		})
+		}, annualLevelWriteOptions())
 		if !errors.Is(err, errReferralRefundParticipantsChanged) {
 			return err
 		}

@@ -117,11 +117,9 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 }
 
 // creditTopUpWithCacheSync keeps payment principal, purchase classification and
-// its durable cache synchronization in the same transaction.
-func creditTopUpWithCacheSync(tx *gorm.DB, topUp *TopUp, quota int, updates map[string]any) error {
-	if err := lockWalletRechargeInviterWithTx(tx, *topUp); err != nil {
-		return err
-	}
+// its durable cache synchronization in the same transaction. The caller holds
+// the participant and annual epoch locks.
+func creditTopUpWithCacheSync(tx *gorm.DB, topUp *TopUp, quota, inviterID int, annualStartedAt int64, updates map[string]any) error {
 	config, err := getUserCreditConfigWithTx(lockForUpdate(tx))
 	if err != nil {
 		return err
@@ -132,7 +130,7 @@ func creditTopUpWithCacheSync(tx *gorm.DB, topUp *TopUp, quota int, updates map[
 	if err := creditTopUpQuota(tx, topUp.UserId, quota, updates); err != nil {
 		return err
 	}
-	return recordUserPurchaseWithTx(tx, topUp.UserId, "topup", topUp.Id, "", quota, topUp.CompleteTime, &config)
+	return recordUserPurchaseWithTx(tx, topUp.UserId, "topup", topUp.Id, "", quota, topUp.CompleteTime, &config, inviterID, annualStartedAt)
 }
 
 func (topUp *TopUp) Update() error {
@@ -212,7 +210,8 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string, p
 			return ErrPaymentMethodMismatch
 		}
 		completedAt := paymentCompletedAt(topUp.CompleteTime)
-		if err := recordPaymentReceiptWithTx(tx, topUp.TradeNo, "wallet", topUp.UserId, topUp.PaymentProvider, actualPaymentMethod, completedAt, payments); err != nil {
+		inviterID, annualStartedAt, err := recordWalletPaymentReceiptWithTx(tx, *topUp, actualPaymentMethod, completedAt, payments)
+		if err != nil {
 			return err
 		}
 		if topUp.Status == common.TopUpStatusSuccess {
@@ -235,8 +234,8 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string, p
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		return creditTopUpWithCacheSync(tx, topUp, quotaToAdd, nil)
-	})
+		return creditTopUpWithCacheSync(tx, topUp, quotaToAdd, inviterID, annualStartedAt, nil)
+	}, annualLevelWriteOptions())
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
 			common.SysError(common.LogText("epay topup failed: %s", err.Error()))
@@ -276,7 +275,8 @@ func Recharge(referenceId string, customerId string, callerIp string, payments .
 			return ErrPaymentMethodMismatch
 		}
 		completedAt := paymentCompletedAt(topUp.CompleteTime)
-		if err := recordPaymentReceiptWithTx(tx, topUp.TradeNo, "wallet", topUp.UserId, topUp.PaymentProvider, topUp.PaymentMethod, completedAt, payments); err != nil {
+		inviterID, annualStartedAt, err := recordWalletPaymentReceiptWithTx(tx, *topUp, topUp.PaymentMethod, completedAt, payments)
+		if err != nil {
 			return err
 		}
 		if topUp.Status == common.TopUpStatusSuccess {
@@ -298,10 +298,10 @@ func Recharge(referenceId string, customerId string, callerIp string, payments .
 		if err != nil || quota <= 0 {
 			return ErrInvalidTopUpQuota
 		}
-		return creditTopUpWithCacheSync(tx, topUp, quota, map[string]any{
+		return creditTopUpWithCacheSync(tx, topUp, quota, inviterID, annualStartedAt, map[string]any{
 			"stripe_customer": customerId,
 		})
-	})
+	}, annualLevelWriteOptions())
 
 	if err != nil {
 		common.SysError(common.LogText("topup failed: %s", err.Error()))
@@ -513,6 +513,11 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return ErrInvalidTopUpQuota
 		}
 
+		inviterID, annualStartedAt, err := lockWalletRechargeParticipantsWithTx(tx, *topUp, false)
+		if err != nil {
+			return err
+		}
+
 		// 标记完成
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
@@ -521,7 +526,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		// 增加用户额度（立即写库，保持一致性）
-		if err := creditTopUpWithCacheSync(tx, topUp, quotaToAdd, nil); err != nil {
+		if err := creditTopUpWithCacheSync(tx, topUp, quotaToAdd, inviterID, annualStartedAt, nil); err != nil {
 			return err
 		}
 
@@ -529,7 +534,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		payMoney = topUp.Money
 		paymentMethod = topUp.PaymentMethod
 		return nil
-	})
+	}, annualLevelWriteOptions())
 
 	if err != nil {
 		return err
@@ -566,7 +571,8 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return ErrPaymentMethodMismatch
 		}
 		completedAt := paymentCompletedAt(topUp.CompleteTime)
-		if err := recordPaymentReceiptWithTx(tx, topUp.TradeNo, "wallet", topUp.UserId, topUp.PaymentProvider, topUp.PaymentMethod, completedAt, payments); err != nil {
+		inviterID, annualStartedAt, err := recordWalletPaymentReceiptWithTx(tx, *topUp, topUp.PaymentMethod, completedAt, payments)
+		if err != nil {
 			return err
 		}
 		if topUp.Status == common.TopUpStatusSuccess {
@@ -608,8 +614,8 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return creditTopUpWithCacheSync(tx, topUp, quota, updateFields)
-	})
+		return creditTopUpWithCacheSync(tx, topUp, quota, inviterID, annualStartedAt, updateFields)
+	}, annualLevelWriteOptions())
 
 	if err != nil {
 		common.SysError(common.LogText("creem topup failed: %s", err.Error()))
@@ -648,7 +654,8 @@ func RechargeWaffo(tradeNo string, callerIp string, payments ...*VerifiedPayment
 			return ErrPaymentMethodMismatch
 		}
 		completedAt := paymentCompletedAt(topUp.CompleteTime)
-		if err := recordPaymentReceiptWithTx(tx, topUp.TradeNo, "wallet", topUp.UserId, topUp.PaymentProvider, topUp.PaymentMethod, completedAt, payments); err != nil {
+		inviterID, annualStartedAt, err := recordWalletPaymentReceiptWithTx(tx, *topUp, topUp.PaymentMethod, completedAt, payments)
+		if err != nil {
 			return err
 		}
 
@@ -671,8 +678,8 @@ func RechargeWaffo(tradeNo string, callerIp string, payments ...*VerifiedPayment
 			return err
 		}
 
-		return creditTopUpWithCacheSync(tx, topUp, quotaToAdd, nil)
-	})
+		return creditTopUpWithCacheSync(tx, topUp, quotaToAdd, inviterID, annualStartedAt, nil)
+	}, annualLevelWriteOptions())
 
 	if err != nil {
 		common.SysError(common.LogText("waffo topup failed: %s", err.Error()))
@@ -710,7 +717,8 @@ func RechargeWaffoPancake(tradeNo string, payments ...*VerifiedPayment) (err err
 			return ErrPaymentMethodMismatch
 		}
 		completedAt := paymentCompletedAt(topUp.CompleteTime)
-		if err := recordPaymentReceiptWithTx(tx, topUp.TradeNo, "wallet", topUp.UserId, topUp.PaymentProvider, topUp.PaymentMethod, completedAt, payments); err != nil {
+		inviterID, annualStartedAt, err := recordWalletPaymentReceiptWithTx(tx, *topUp, topUp.PaymentMethod, completedAt, payments)
+		if err != nil {
 			return err
 		}
 
@@ -733,8 +741,8 @@ func RechargeWaffoPancake(tradeNo string, payments ...*VerifiedPayment) (err err
 			return err
 		}
 
-		return creditTopUpWithCacheSync(tx, topUp, quotaToAdd, nil)
-	})
+		return creditTopUpWithCacheSync(tx, topUp, quotaToAdd, inviterID, annualStartedAt, nil)
+	}, annualLevelWriteOptions())
 
 	if err != nil {
 		common.SysError(common.LogText("waffo pancake topup failed: %s", err.Error()))

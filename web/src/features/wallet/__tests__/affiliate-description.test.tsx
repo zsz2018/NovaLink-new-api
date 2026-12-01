@@ -147,6 +147,46 @@ it('updates the referral explanation and level rate when the interface language 
   )
 })
 
+it('shows the invitee top-up commission rule in the interface language', async () => {
+  const i18n = createInstance()
+  await i18n.init({
+    lng: 'zh',
+    fallbackLng: false,
+    nsSeparator: false,
+    resources: { en, zh },
+    interpolation: { escapeValue: false },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  })
+  clients.push(client)
+  client.setQueryData(['user-credit', 'self'], creditSelf())
+  api.defaults.adapter = async (config) => ({
+    data: { success: true, data: { items: [], total: 0 } },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <AffiliateRewardsCard
+          user={null}
+          affiliateLink='https://example.test/sign-up?aff=inviter'
+          onTransfer={() => {}}
+          commissionBasis='consumption'
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '受邀用户充值' }))
+  expect(
+    await screen.findByText(/触发升级的这笔充值仍按升级前的比例计佣/)
+  ).toBeVisible()
+})
+
 it('shows an actual zero rate without treating it as unavailable', () => {
   renderReferral({ ...creditSelf(), referral_enabled: true })
   expect(screen.getByRole('button', { name: 'Basic' })).toBeVisible()

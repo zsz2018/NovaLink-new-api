@@ -111,8 +111,9 @@ describe('level and reward policy validation', () => {
     }
   )
 
-  it('accepts an increase in either contribution requirement with unchanged or improved benefits', () => {
+  it('accepts an increase in either requirement while multi-level benefits are disabled', () => {
     const config = creditConfig()
+    config.enabled = false
     config.levels[0].referral_delay_seconds = 86400
     config.levels.push({
       ...config.levels[0],
@@ -182,8 +183,9 @@ describe('level and reward policy validation', () => {
     'min_invited_purchasers',
     'min_referral_purchase_quota',
     'referral_percentage',
-  ] as const)('rejects a decreasing %s in a higher level', (field) => {
+  ] as const)('rejects a decreasing %s in a higher legacy level', (field) => {
     const config = creditConfig()
+    config.enabled = false
     const middle = {
       ...config.levels[0],
       id: 'middle',
@@ -206,7 +208,7 @@ describe('level and reward policy validation', () => {
     config.levels.push({
       ...config.levels[0],
       id: 'higher',
-      min_invited_purchasers: 1,
+      min_referral_purchase_quota: 500000,
       referral_delay_seconds: 1,
     })
     const result = creditConfigSchema.safeParse(config)

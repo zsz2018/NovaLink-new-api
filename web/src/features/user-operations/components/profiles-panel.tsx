@@ -57,17 +57,12 @@ export function ProfilesPanel() {
     formatQuotaWithCurrency(value, { locale, fullPrecision: true })
   return (
     <>
-      <p className='text-muted-foreground mb-4'>
-        {t(
-          'Levels follow direct invitation purchase contributions — Earnings pauses affect payouts and spending; manage account access in user management'
-        )}
-      </p>
       <DataTableToolbar
         table={toolbar}
         hideViewOptions
         searchPlaceholder={t('Search users')}
         searchDebounceMs={300}
-        className='mb-4 grid max-w-3xl min-w-0 grid-cols-1 @xl/operations:grid-cols-3 [&_button]:h-auto [&_button]:max-w-full [&_button]:py-2 [&_button]:[overflow-wrap:anywhere] [&_button]:whitespace-normal [&>div]:min-w-0 [&>div:last-child]:col-span-full [&>div:last-child]:ms-0 [&>div:last-child]:flex-wrap [&>input]:w-full'
+        className='grid max-w-3xl min-w-0 grid-cols-1 @xl/operations:grid-cols-3 [&_button]:h-auto [&_button]:max-w-full [&_button]:py-1 [&_button]:[overflow-wrap:anywhere] [&_button]:whitespace-normal [&>div]:min-w-0 [&>div:last-child]:col-span-full [&>div:last-child]:ms-0 [&>div:last-child]:flex-wrap [&>div:last-child:empty]:hidden [&>input]:w-full'
         hasAdditionalFilters={
           filters.status !== 'all' || filters.earnings_status !== 'all'
         }
@@ -135,14 +130,14 @@ export function ProfilesPanel() {
         pageSize={pageSize}
         onPageChange={setPage}
         label={t('User levels and earnings')}
-        tableClassName='min-w-[72rem] [&_td]:align-middle'
+        tableClassName='min-w-[80rem] [&_td]:align-middle'
         bodyClassName='[&>tr]:h-auto [&_td]:py-1'
         getRowKey={(row) => row.user_id}
         columns={[
           {
             id: 'user',
             header: t('User'),
-            className: 'w-40',
+            className: 'w-64',
             cell: (row) => (
               <span className='[overflow-wrap:anywhere] whitespace-normal'>
                 {row.username} #{row.user_id}
@@ -152,6 +147,7 @@ export function ProfilesPanel() {
           {
             id: 'status',
             header: t('Account status'),
+            className: 'w-24',
             cell: (row) => (
               <Badge
                 variant='outline'
@@ -164,11 +160,13 @@ export function ProfilesPanel() {
           {
             id: 'level',
             header: t('User level'),
+            className: 'w-24',
             cell: (row) => row.level_name || row.level_id,
           },
           {
             id: 'override',
             header: t('Level override'),
+            className: 'w-28',
             cell: (row) =>
               config.data?.levels.find(
                 (level) => level.id === row.level_override
@@ -203,6 +201,7 @@ export function ProfilesPanel() {
           {
             id: 'earnings',
             header: t('Earnings status'),
+            className: 'w-28',
             cell: (row) => (
               <Badge
                 variant={row.earnings_paused ? 'destructive' : 'outline'}
@@ -219,7 +218,7 @@ export function ProfilesPanel() {
                 {
                   id: 'actions',
                   header: t('Actions'),
-                  className: 'w-40',
+                  className: 'w-36',
                   cell: (row: UserCreditProfile) => (
                     <Button
                       size='sm'

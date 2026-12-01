@@ -374,7 +374,7 @@ func InitResources() error {
 	if err = model.InitUserReferralMode(); err != nil {
 		return fmt.Errorf("initialize referral mode: %w", err)
 	}
-	if err = model.InitAnnualUserLevels(os.Getenv("USER_LEVEL_ANNUAL_ACTIVATE") == "true"); err != nil {
+	if err = model.InitAnnualUserLevels(); err != nil {
 		return fmt.Errorf("initialize annual user levels: %w", err)
 	}
 	// Before the loads below: a write made while they run is reloaded later.

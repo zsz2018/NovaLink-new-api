@@ -57,6 +57,7 @@ export function configPreview(): OperationsConfigPreview {
     generated_at: 1760000600,
     users_evaluated: 12,
     level_changes: 3,
+    retained_until_review_users: 2,
     referral_benefit_changes: 4,
     levels: [
       {

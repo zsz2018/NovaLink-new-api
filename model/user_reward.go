@@ -171,12 +171,28 @@ func historicalQualifyingPurchase(tx *gorm.DB, userID int, kind string, sourceID
 // purchase reward. Call in the same transaction AFTER crediting the purchase and saving
 // its completed source row. Subscription is separately opted-in, never wallet principal.
 func RecordUserPurchaseWithTx(tx *gorm.DB, userID int, sourceKind string, sourceID int, batchName string, creditedQuota int, now int64) error {
-	return recordUserPurchaseWithTx(tx, userID, sourceKind, sourceID, batchName, creditedQuota, now, nil)
+	return recordUserPurchaseWithTx(tx, userID, sourceKind, sourceID, batchName, creditedQuota, now, nil, 0, 0)
 }
 
-func recordUserPurchaseWithTx(tx *gorm.DB, userID int, sourceKind string, sourceID int, batchName string, creditedQuota int, now int64, lockedConfig *UserCreditConfig) error {
+func recordUserPurchaseWithTx(tx *gorm.DB, userID int, sourceKind string, sourceID int, batchName string, creditedQuota int, now int64, lockedConfig *UserCreditConfig, inviterID int, annualStartedAt int64) error {
 	if tx == nil || userID <= 0 || sourceID <= 0 || creditedQuota <= 0 || creditedQuota > common.MaxWalletQuota || now <= 0 || !slices.Contains([]string{"topup", "redemption", "subscription"}, sourceKind) || len(batchName) > 255 {
 		return errors.New("invalid credited user purchase")
+	}
+	if sourceKind == "topup" && lockedConfig == nil {
+		var order TopUp
+		if err := lockForUpdate(tx).First(&order, "id = ? AND user_id = ?", sourceID, userID).Error; err != nil {
+			return err
+		}
+		var err error
+		inviterID, annualStartedAt, err = lockWalletRechargeParticipantsWithTx(tx, order, false)
+		if err != nil {
+			return err
+		}
+		config, err := getUserCreditConfigWithTx(lockForUpdate(tx))
+		if err != nil {
+			return err
+		}
+		lockedConfig = &config
 	}
 	var user User
 	if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
@@ -225,22 +241,15 @@ func recordUserPurchaseWithTx(tx *gorm.DB, userID int, sourceKind string, source
 			return err
 		}
 		purchase.ReferralPolicyJSON = string(payload)
-		purchase.ReferralInviterID = user.InviterId
-		var invitation UserInvitation
-		if err := tx.Where("invitee_id = ?", userID).First(&invitation).Error; err == nil {
-			purchase.ReferralInviterID = invitation.InviterID
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		inviterID := purchase.ReferralInviterID
+		purchase.ReferralInviterID = inviterID
 		if config.Referral.Mode == UserReferralBasisPurchase && inviterID > 0 && inviterID != userID {
 			var level UserCreditLevel
-			if AnnualUserLevelsEnabled() {
+			if annualStartedAt > 0 {
 				override, err := annualLevelOverrideWithTx(tx, inviterID)
 				if err != nil {
 					return err
 				}
-				state, policy, err := advanceAnnualLevelWithTx(tx, inviterID, common.GetTimestamp(), override)
+				state, policy, err := advanceAnnualLevelWithTx(tx, inviterID, max(common.GetTimestamp(), annualStartedAt), override)
 				if err != nil {
 					return err
 				}
@@ -314,7 +323,7 @@ func recordUserPurchaseWithTx(tx *gorm.DB, userID int, sourceKind string, source
 			return err
 		}
 		spendableQuota := max(0, user.Quota) - max(0, profileUser.Quota)
-		return recordUserReferralPurchaseWithTx(tx, topUp, spendableQuota, true)
+		return recordUserReferralPurchaseWithTx(tx, topUp, spendableQuota, true, annualStartedAt)
 	}
 	return nil
 }

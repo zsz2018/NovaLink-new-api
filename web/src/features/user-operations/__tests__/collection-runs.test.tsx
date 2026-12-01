@@ -166,7 +166,12 @@ it('keeps long run identifiers in a locally scrolling table and wraps narrow ref
   expect(table).toHaveClass(
     'table-fixed',
     'min-w-[56rem]',
+    '[&_td]:align-middle',
     '[&_.truncate]:whitespace-normal'
+  )
+  expect(screen.getByText(runs.items[0].id).closest('tbody')).toHaveClass(
+    '[&>tr]:h-auto',
+    '[&_td]:py-1.5'
   )
   expect(table.closest('[data-slot=table-container]')).toHaveClass(
     'overflow-x-auto'

@@ -95,6 +95,7 @@ func TestUserOperationsOverviewDatabaseMatrix(t *testing.T) {
 				for _, table := range models {
 					require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(table).Error)
 				}
+				require.NoError(t, db.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
 				operationsUsageCollector.Lock()
 				operationsUsageCollector.run, operationsUsageCollector.coverage, operationsUsageCollector.broken = nil, nil, false
 				operationsUsageCollector.Unlock()

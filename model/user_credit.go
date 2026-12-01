@@ -1,7 +1,6 @@
 package model
 
 import (
-	"database/sql"
 	"errors"
 	"math"
 	"slices"
@@ -144,23 +143,16 @@ func userCreditConfigFromStoredJSON(payload string) (UserCreditConfig, error) {
 }
 
 func SaveUserCreditConfig(config UserCreditConfig) (UserCreditConfig, error) {
-	saved, _, err := saveUserCreditConfig(config, "", false)
+	saved, _, err := saveUserCreditConfig(config, "", false, false)
 	return saved, err
 }
 
 func SaveUserCreditConfigWithCutover(config UserCreditConfig, previewToken string, authorization ...*AuthFlowAuthorization) (UserCreditConfig, *ReferralCutoverStatus, error) {
-	return saveUserCreditConfig(config, previewToken, true, authorization...)
+	return saveUserCreditConfig(config, previewToken, true, len(authorization) > 0, authorization...)
 }
 
-func saveUserCreditConfig(config UserCreditConfig, previewToken string, includeStatus bool, authorization ...*AuthFlowAuthorization) (UserCreditConfig, *ReferralCutoverStatus, error) {
-	if err := validateUserCreditConfig(config); err != nil {
-		return config, nil, err
-	}
+func saveUserCreditConfig(config UserCreditConfig, previewToken string, includeStatus, publish bool, authorization ...*AuthFlowAuthorization) (UserCreditConfig, *ReferralCutoverStatus, error) {
 	var cutover *ReferralCutoverStatus
-	options := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		options.Isolation = sql.LevelDefault
-	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 			// Acquire SQLite's writer lock before reading the financial snapshot.
@@ -168,10 +160,13 @@ func saveUserCreditConfig(config UserCreditConfig, previewToken string, includeS
 				return err
 			}
 		}
-		if AnnualUserLevelsEnabled() {
-			if err := lockAnnualLevelPolicyWithTx(tx); err != nil {
-				return err
-			}
+		epoch, err := readAnnualLevelEpoch(lockForUpdate(tx))
+		if err != nil {
+			return err
+		}
+		annual := epoch.StartedAt > 0 || (publish && publishesAnnualLevelPolicy(false, config))
+		if err := validateUserCreditConfig(config, annual); err != nil {
+			return err
 		}
 		previous, err := getUserCreditConfigWithTx(lockForUpdate(tx))
 		if err != nil {
@@ -223,12 +218,25 @@ func saveUserCreditConfig(config UserCreditConfig, previewToken string, includeS
 		if config.Referral.Enabled && config.Referral.EffectiveFrom == 0 {
 			config.Referral.EffectiveFrom = now
 		}
-		if AnnualUserLevelsEnabled() {
-			config.Levels = slices.Clone(config.Levels)
-			for i := range config.Levels {
-				config.Levels[i].MinInvitedPurchasers = 0
+		// The weighting rule is assigned by the server when an annual policy is published.
+		config.ContributionRuleVersion = previous.ContributionRuleVersion
+		if annual {
+			config = weightedAnnualLevelPolicy(config)
+			if epoch.StartedAt == 0 {
+				epoch, err = captureAnnualLevelActivation(tx, now)
+				if err != nil {
+					return err
+				}
+				config.contributionReceiptCutoff = annualLevelActivationCutoff(epoch)
+				if err := recordAnnualLevelRetentionWithTx(tx, previous, config); err != nil {
+					return err
+				}
+				if err := tx.Save(&epoch).Error; err != nil {
+					return err
+				}
 			}
 		}
+		config.annualLevelsEnabled = annual
 		payload, err := common.Marshal(config)
 		if err != nil {
 			return err
@@ -258,7 +266,7 @@ func saveUserCreditConfig(config UserCreditConfig, previewToken string, includeS
 				return err
 			}
 		}
-		if AnnualUserLevelsEnabled() {
+		if annual {
 			if err := saveUserLevelPolicyRevisionWithTx(tx, config.Version+1, now, config); err != nil {
 				return err
 			}
@@ -268,7 +276,7 @@ func saveUserCreditConfig(config UserCreditConfig, previewToken string, includeS
 			return err
 		}
 		return nil
-	}, options)
+	}, annualLevelWriteOptions())
 	if err == nil {
 		config.Version++
 	}
@@ -301,25 +309,35 @@ func validateUserCreditPolicyChanges(previous, next UserCreditConfig) error {
 }
 
 func ValidateUserCreditPolicyDraft(config UserCreditConfig) error {
-	if err := validateUserCreditConfig(config); err != nil {
+	previous, _, err := GetUserCreditConfigAndCutover(false)
+	if err != nil {
 		return err
 	}
-	previous, err := GetUserCreditConfig()
-	if err != nil {
+	if err := validateUserCreditConfig(config, publishesAnnualLevelPolicy(previous.AnnualLevelsEnabled(), config)); err != nil {
 		return err
 	}
 	return validateUserCreditPolicyChanges(previous, config)
 }
 
-func validateUserCreditConfig(config UserCreditConfig) error {
+func publishesAnnualLevelPolicy(active bool, draft UserCreditConfig) bool {
+	return active || (draft.Enabled && len(draft.Levels) > 1)
+}
+
+func weightedAnnualLevelPolicy(config UserCreditConfig) UserCreditConfig {
+	config.ContributionRuleVersion = annualLevelWeightedRule
+	config.Levels = slices.Clone(config.Levels)
+	for i := range config.Levels {
+		config.Levels[i].MinInvitedPurchasers = 0
+	}
+	return config
+}
+
+func validateUserCreditConfig(config UserCreditConfig, annual bool) error {
 	if EffectiveUserReferralMode(config.Referral) == UserReferralBasisConsumption && WalletCommissionCutoverAt() == 0 {
 		return common.NewMessage("Wallet accounting must be ready before enabling consumption commission")
 	}
-	if AnnualUserLevelsEnabled() {
-		config.Levels = slices.Clone(config.Levels)
-		for i := range config.Levels {
-			config.Levels[i].MinInvitedPurchasers = 0
-		}
+	if annual {
+		config = weightedAnnualLevelPolicy(config)
 	}
 	return validateUserCreditConfigPolicy(config, false)
 }
@@ -477,15 +495,14 @@ func creditSnapshot(config UserCreditConfig, user User, profile UserCreditProfil
 func GetUserCreditSnapshot(userID int) (UserCreditSnapshot, error) {
 	var snapshot UserCreditSnapshot
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		annual := AnnualUserLevelsEnabled()
-		if annual {
-			if err := lockUserReferralSequence(tx, userID); err != nil {
-				return err
-			}
-			if err := lockAnnualLevelPolicyWithTx(tx); err != nil {
-				return err
-			}
+		if err := lockUserReferralSequence(tx, userID); err != nil {
+			return err
 		}
+		epoch, err := readAnnualLevelEpoch(lockForUpdate(tx))
+		if err != nil {
+			return err
+		}
+		annual := epoch.StartedAt > 0
 		var user User
 		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
 			return err
@@ -518,7 +535,7 @@ func GetUserCreditSnapshot(userID int) (UserCreditSnapshot, error) {
 			snapshot.AnnualLevel = &progress
 		}
 		return nil
-	})
+	}, annualLevelWriteOptions())
 	return snapshot, err
 }
 
@@ -589,15 +606,14 @@ func ApplyUserCreditAdminChange(userID, actorID int, change UserCreditAdminChang
 		return err
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		annual := AnnualUserLevelsEnabled()
-		if annual {
-			if err := lockUserReferralSequence(tx, userID); err != nil {
-				return err
-			}
-			if err := lockAnnualLevelPolicyWithTx(tx); err != nil {
-				return err
-			}
+		if err := lockUserReferralSequence(tx, userID); err != nil {
+			return err
 		}
+		epoch, err := readAnnualLevelEpoch(lockForUpdate(tx))
+		if err != nil {
+			return err
+		}
+		annual := epoch.StartedAt > 0
 		user, err := lockUserReferralParticipants(tx, userID, actorID)
 		if err != nil {
 			return err
@@ -639,5 +655,5 @@ func ApplyUserCreditAdminChange(userID, actorID int, change UserCreditAdminChang
 			}
 		}
 		return tx.Create(&UserRiskEvent{UserID: userID, ActorID: actorID, Kind: "admin_change", Reasons: change.Reason, Details: string(details), CreatedAt: now}).Error
-	})
+	}, annualLevelWriteOptions())
 }

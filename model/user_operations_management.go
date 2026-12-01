@@ -62,13 +62,14 @@ type UserCreditPreviewLevel struct {
 	AfterCount  int64  `json:"after_count"`
 }
 type UserCreditPolicyPreview struct {
-	GeneratedAt            int64                    `json:"generated_at"`
-	UsersEvaluated         int64                    `json:"users_evaluated"`
-	LevelChanges           int64                    `json:"level_changes"`
-	ReferralBenefitChanges int64                    `json:"referral_benefit_changes"`
-	Levels                 []UserCreditPreviewLevel `json:"levels"`
-	Notes                  []string                 `json:"notes"`
-	CommissionCutover      *ReferralCutoverPreview  `json:"commission_cutover,omitempty"`
+	GeneratedAt              int64                    `json:"generated_at"`
+	UsersEvaluated           int64                    `json:"users_evaluated"`
+	LevelChanges             int64                    `json:"level_changes"`
+	ReferralBenefitChanges   int64                    `json:"referral_benefit_changes"`
+	RetainedUntilReviewUsers int64                    `json:"retained_until_review_users"`
+	Levels                   []UserCreditPreviewLevel `json:"levels"`
+	Notes                    []string                 `json:"notes"`
+	CommissionCutover        *ReferralCutoverPreview  `json:"commission_cutover,omitempty"`
 }
 
 // Preview uses current contribution facts without initializing profiles or
@@ -83,14 +84,19 @@ func PreviewUserCreditPolicyWithCutover(config UserCreditConfig, offset, limit i
 
 func previewUserCreditPolicy(config UserCreditConfig, includeCutover bool, offset, limit int) (UserCreditPolicyPreview, error) {
 	result := UserCreditPolicyPreview{GeneratedAt: common.GetTimestamp(), Levels: []UserCreditPreviewLevel{}, Notes: []string{"Preview uses current facts and does not change accounts or pending rewards."}}
-	if err := validateUserCreditConfig(config); err != nil {
-		return result, err
-	}
 	options := &sql.TxOptions{ReadOnly: true}
 	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		options.Isolation = sql.LevelRepeatableRead
 	}
 	err := DB.Transaction(func(db *gorm.DB) error {
+		epoch, err := readAnnualLevelEpoch(db)
+		if err != nil {
+			return err
+		}
+		annual := publishesAnnualLevelPolicy(epoch.StartedAt > 0, config)
+		if err := validateUserCreditConfig(config, annual); err != nil {
+			return err
+		}
 		before, err := getUserCreditConfigWithTx(db)
 		if err != nil {
 			return err
@@ -110,6 +116,37 @@ func previewUserCreditPolicy(config UserCreditConfig, includeCutover bool, offse
 				}
 			}
 			result.CommissionCutover = &preview
+		}
+		if annual {
+			config = weightedAnnualLevelPolicy(config)
+		}
+		initialPublication := annual && epoch.StartedAt == 0
+		if initialPublication {
+			activation, err := captureAnnualLevelActivation(db, result.GeneratedAt)
+			if err != nil {
+				return err
+			}
+			config.contributionReceiptCutoff = annualLevelActivationCutoff(activation)
+			epoch = activation
+		}
+		if annual && !initialPublication {
+			var latest UserLevelPolicyRevision
+			if err := db.Order("version DESC").Take(&latest).Error; err != nil {
+				return err
+			}
+			policy, err := annualLevelPolicyFromRevision(latest)
+			if err != nil {
+				return err
+			}
+			result.GeneratedAt = max(result.GeneratedAt, latest.EffectiveAt)
+			config.ContributionRuleVersion = annualLevelWeightedRule
+			config.contributionReceiptCutoff = policy.contributionReceiptCutoff
+			if config.contributionReceiptCutoff == nil {
+				config.contributionReceiptCutoff, err = captureAnnualLevelWeightedCutoff(db, result.GeneratedAt)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		for _, level := range config.Levels {
 			result.Levels = append(result.Levels, UserCreditPreviewLevel{ID: level.ID, Name: level.Name})
@@ -133,17 +170,39 @@ func previewUserCreditPolicy(config UserCreditConfig, includeCutover bool, offse
 					}
 				}
 				oldSnapshot, newSnapshot := creditSnapshot(before, user, profile, UserRiskState{}), creditSnapshot(config, user, profile, UserRiskState{})
-				if AnnualUserLevelsEnabled() {
+				if initialPublication {
+					amounts, err := annualLevelInitialAmounts(db, user.Id, epoch, config.contributionReceiptCutoff, true)
+					if err != nil {
+						return err
+					}
+					halfQuota := amounts.halfQuota(true)
+					state := UserAnnualLevelState{AutomaticLevelID: legacyAnnualLevelFloor(before, config, profile)}
+					annualLevelRecalculate(config, &state, halfQuota, false)
+					newSnapshot.EffectiveLevel = annualEffectiveLevel(config, state, profile.LevelOverride)
+					newSnapshot.Benefits = newSnapshot.EffectiveLevel
+					state.LevelID = newSnapshot.EffectiveLevel.ID
+					if annualLevelRetained(config, state, halfQuota) {
+						result.RetainedUntilReviewUsers++
+					}
+				} else if annual {
 					state, current, err := evaluateAnnualLevelWithTx(db, user.Id, result.GeneratedAt, profile.LevelOverride)
 					if err != nil {
 						return err
 					}
-					progress, err := annualLevelProgressWithTx(db, user.Id, result.GeneratedAt, current, state)
+					amounts, err := annualLevelWindowAmounts(db, user.Id, state.EvaluatedAt, false, true, state.unseeded, true, config.contributionReceiptCutoff)
 					if err != nil {
 						return err
 					}
+					halfQuota := amounts.halfQuota(true)
 					oldSnapshot.EffectiveLevel = annualEffectiveLevel(current, state, profile.LevelOverride)
-					newSnapshot.EffectiveLevel = annualLevelForProposedPolicy(config, current, state, profile.LevelOverride, progress.EffectivePurchaseQuota)
+					if !annualLevelRankingEqual(config, current) {
+						annualLevelRecalculate(config, &state, halfQuota, false)
+					}
+					newSnapshot.EffectiveLevel = annualEffectiveLevel(config, state, profile.LevelOverride)
+					state.LevelID = newSnapshot.EffectiveLevel.ID
+					if annualLevelRetained(config, state, halfQuota) {
+						result.RetainedUntilReviewUsers++
+					}
 					oldSnapshot.Benefits, newSnapshot.Benefits = oldSnapshot.EffectiveLevel, newSnapshot.EffectiveLevel
 				}
 				result.UsersEvaluated++

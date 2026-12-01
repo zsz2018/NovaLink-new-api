@@ -2,7 +2,6 @@ import { useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { InfoTooltip } from '@/components/info-tooltip'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
 import type { UserCreditConfig } from '../types'
@@ -34,7 +33,6 @@ export function ReferralPolicyEditor(props: {
   disabled: boolean
   historyEnabled: boolean
   consumptionCommissionLocked: boolean
-  onOpenLevels: () => void
 }) {
   const { t } = useTranslation()
   const form = useFormContext<UserCreditConfig>()
@@ -90,17 +88,6 @@ export function ReferralPolicyEditor(props: {
                 : undefined
             }
           />
-          {(mode === 'purchase' || usesConsumption) && (
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              className='col-span-full h-auto min-h-7 max-w-full justify-self-start [overflow-wrap:anywhere] whitespace-normal'
-              onClick={props.onOpenLevels}
-            >
-              {t('View level rates and settlement delays')}
-            </Button>
-          )}
         </div>
         {props.historyEnabled && <ReferralModeHistory />}
       </CardContent>

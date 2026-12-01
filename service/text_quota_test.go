@@ -87,6 +87,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
 			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}))
 			require.NoError(t, db.AutoMigrate(model.UserOperationModels()...))
+			require.NoError(t, db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error)
 			creditConfig := model.DefaultUserCreditConfig()
 			creditConfig.Enabled = false // These cases exercise the existing global billing policy.
 			_, err = model.SaveUserCreditConfig(creditConfig)

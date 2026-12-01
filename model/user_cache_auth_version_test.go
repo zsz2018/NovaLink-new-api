@@ -290,6 +290,7 @@ func useUserCacheHydrationDatabase(t *testing.T, dialect string) {
 	})
 	require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}, &Redemption{}, &PaymentReceipt{}))
 	require.NoError(t, db.AutoMigrate(UserOperationModels()...))
+	require.NoError(t, db.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
 	var version string
 	query := "SELECT version()"
 	if dialect == "sqlite" {

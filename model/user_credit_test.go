@@ -82,6 +82,7 @@ func TestUserCreditCore(t *testing.T) {
 	for range 2 {
 		require.NoError(t, DB.AutoMigrate(UserOperationModels()...))
 	}
+	require.NoError(t, DB.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
 	require.True(t, DB.Migrator().HasIndex(&TopUp{}, "TradeNo"))
 	require.True(t, DB.Migrator().HasIndex(&Redemption{}, "Key"))
 	require.True(t, DB.Migrator().HasIndex(&UserReward{}, "RewardKey"))
@@ -1150,13 +1151,13 @@ func TestUserCreditCore(t *testing.T) {
 			candidate := config
 			candidate.Levels = append([]UserCreditLevel(nil), config.Levels...)
 			mutate(&candidate)
-			require.Error(t, validateUserCreditConfig(candidate))
+			require.Error(t, validateUserCreditConfig(candidate, false))
 		}
 		for _, value := range []float64{-1, math.NaN(), math.Inf(1), 101} {
 			candidate := config
 			candidate.Levels = append([]UserCreditLevel(nil), config.Levels...)
 			candidate.Levels[0].ReferralPercentage = value
-			require.Error(t, validateUserCreditConfig(candidate))
+			require.Error(t, validateUserCreditConfig(candidate, false))
 		}
 	})
 	t.Run("root administration preserves archived facts and rechecks sessions", func(t *testing.T) {
@@ -1390,7 +1391,9 @@ func setupUserCreditCore(t *testing.T) {
 		for _, table := range append(UserOperationModels(), &User{}, &UserSession{}, &UserAccessToken{}, &Token{}, &TopUp{}, &Redemption{}, &SubscriptionOrder{}, &Log{}) {
 			require.NoError(t, DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(table).Error)
 		}
+		require.NoError(t, DB.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
 	})
+	require.NoError(t, DB.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
 	config := DefaultUserCreditConfig()
 	_, err := SaveUserCreditConfig(config)
 	require.NoError(t, err)
