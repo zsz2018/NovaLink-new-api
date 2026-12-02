@@ -47,7 +47,7 @@ it('indexes the rendered headings once, keeps duplicate Chinese titles addressab
     `/docs/start#${encodeURIComponent('创建密钥-2')}`
   )
   const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
-  render(<DocReader groups={groups} article={article} />)
+  render(<DocReader groups={[]} article={article} />)
   const links = within(
     screen.getByRole('navigation', { name: 'On this page' })
   ).getAllByRole('link')
@@ -165,7 +165,7 @@ it('copies only the code from its own fenced block', async () => {
 
 it('allows keyboard collapse and expansion of the active article group', async () => {
   const user = userEvent.setup()
-  render(<DocReader groups={groups} article={article} />)
+  render(<DocReader groups={groups} article={article} preview />)
   const current = screen.getByRole('link', { name: 'Start' })
   expect(current).toHaveAttribute('aria-current', 'page')
   const toggle = screen.getByRole('button', { name: 'Intro' })

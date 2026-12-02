@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { BookOpen, ListTree } from 'lucide-react'
-import { useEffect, type MouseEvent } from 'react'
+import { useEffect, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
@@ -31,7 +31,10 @@ import { sectionFromHash, useDocSections } from './use-doc-sections'
 
 interface DocReaderProps {
   groups: DocGroup[]
-  article: DocArticle
+  article?: DocArticle
+  slug?: string
+  articleFallback?: ReactNode
+  search?: ReactNode
   preview?: boolean
   compact?: boolean
   outlineOpen?: boolean
@@ -44,10 +47,11 @@ interface DocReaderProps {
 export function DocReader(props: DocReaderProps) {
   const { t } = useTranslation()
   const { article, compact, preview = false } = props
-  const page = `/docs/${encodeURIComponent(article.slug)}`
+  const slug = props.slug ?? article?.slug ?? ''
+  const page = `/docs/${encodeURIComponent(slug)}`
   const articleUrl = new URL(page, window.location.origin).href
   const { active, sections, codeBlocks, content, viewport, jump } =
-    useDocSections(article.body, article.slug, preview)
+    useDocSections(article?.body, slug, preview)
   useEffect(() => {
     if (preview && props.previewAnchor) jump(props.previewAnchor)
   }, [jump, preview, props.previewAnchor])
@@ -68,13 +72,15 @@ export function DocReader(props: DocReaderProps) {
     if (
       !(link instanceof HTMLAnchorElement) ||
       !link.hasAttribute('href') ||
-      link.target === '_blank'
+      link.hasAttribute('download') ||
+      (link.target && link.target !== '_self')
     ) {
       return
     }
     const url = new URL(link.href)
     if (url.origin !== window.location.origin) return
     const anchor = sectionFromHash(url.hash)
+    const pathname = url.pathname.replace(/\/$/, '')
     if (url.pathname === page && url.hash) {
       if (preview || window.location.hash === url.hash) {
         event.preventDefault()
@@ -84,11 +90,14 @@ export function DocReader(props: DocReaderProps) {
     }
     const selected = props.groups
       .flatMap((group) => group.articles)
-      .find((doc) => `/docs/${encodeURIComponent(doc.slug)}` === url.pathname)
+      .find((doc) => `/docs/${encodeURIComponent(doc.slug)}` === pathname)
     if (selected && props.onSelect) {
       event.preventDefault()
       if (preview && viewport.current) viewport.current.scrollTop = 0
       props.onSelect(selected.slug, anchor)
+    } else if (!preview && pathname === '/docs' && props.onSelect) {
+      event.preventDefault()
+      props.onSelect('')
     } else if (preview) {
       event.preventDefault()
       window.open(url.href, '_blank', 'noopener,noreferrer')
@@ -96,11 +105,7 @@ export function DocReader(props: DocReaderProps) {
   }
 
   const directory = (
-    <DocDirectory
-      key={article.slug}
-      groups={props.groups}
-      slug={article.slug}
-    />
+    <DocDirectory groups={props.groups} slug={slug} preview={preview} />
   )
   const outline = (
     <DocOutline
@@ -110,7 +115,7 @@ export function DocReader(props: DocReaderProps) {
       shareable={!preview}
     />
   )
-  const hasOutline = sections.length > 0
+  const hasOutline = Boolean(article && sections.length > 0)
   const { onOutlineAvailableChange } = props
   useEffect(() => {
     onOutlineAvailableChange?.(hasOutline)
@@ -134,6 +139,9 @@ export function DocReader(props: DocReaderProps) {
           compact && 'hidden'
         )}
       >
+        {props.search && (
+          <div className='w-full @min-[46rem]/docs:hidden'>{props.search}</div>
+        )}
         {!compact && (
           <DocNavSheet
             side='left'
@@ -164,57 +172,67 @@ export function DocReader(props: DocReaderProps) {
           !compact &&
             '@min-[46rem]/docs:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)] @min-[46rem]/docs:gap-x-8',
           !compact &&
-            hasOutline &&
+            (!preview || hasOutline) &&
             '@min-[64rem]/docs:grid-cols-[minmax(10rem,14rem)_minmax(0,1fr)_minmax(9rem,13rem)]'
         )}
       >
         {!compact && (
           <aside
             className={cn(
-              'hidden max-h-[calc(100dvh-7rem)] overflow-y-auto overscroll-contain @min-[46rem]/docs:sticky @min-[46rem]/docs:block',
+              'hidden max-h-[calc(100dvh-7rem)] min-w-0 flex-col @min-[46rem]/docs:sticky @min-[46rem]/docs:flex',
               preview ? 'top-0' : 'top-20'
             )}
           >
+            {props.search && <div className='mb-3'>{props.search}</div>}
             <h2 className='text-muted-foreground px-2 pb-3 text-xs font-semibold'>
               {t('Document directory')}
             </h2>
-            {directory}
+            <div className='min-h-0 overflow-y-auto overscroll-contain'>
+              {directory}
+            </div>
           </aside>
         )}
         <article
           className={cn('mx-auto w-full min-w-0', !compact && 'max-w-[52rem]')}
         >
-          <header className='mb-6 flex items-start justify-between gap-4 border-b pb-4'>
-            <h1 className='text-foreground min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere sm:text-3xl'>
-              {article.title}
-            </h1>
-            {!preview && (
-              <CopyButton
-                value={articleUrl}
-                aria-label={t('Copy article link')}
-              />
-            )}
-          </header>
-          <div ref={content}>
-            <Markdown
-              baseUrl={articleUrl}
-              siteDocument
-              className='text-base leading-7 [&_h2]:scroll-mt-20 [&_h3]:scroll-mt-20 [&_h4]:scroll-mt-20 [&_pre]:relative [&_pre]:pe-12'
-            >
-              {article.body}
-            </Markdown>
-          </div>
-          {codeBlocks.map((block, index) =>
-            createPortal(
-              <CopyButton
-                value={block.value}
-                aria-label={t('Copy code')}
-                size='sm'
-                className='bg-muted absolute end-1 top-1 size-7 p-0'
-              />,
-              block.element,
-              `code-${index}`
-            )
+          {article ? (
+            <>
+              <header className='mb-6 flex items-start justify-between gap-4 border-b pb-4'>
+                <h1 className='text-foreground min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere sm:text-3xl'>
+                  {article.title}
+                </h1>
+                {!preview && (
+                  <CopyButton
+                    key={slug}
+                    value={articleUrl}
+                    aria-label={t('Copy article link')}
+                  />
+                )}
+              </header>
+              <div ref={content} key={slug}>
+                <Markdown
+                  baseUrl={articleUrl}
+                  siteDocument
+                  className='text-base leading-7 [&_h2]:scroll-mt-20 [&_h3]:scroll-mt-20 [&_h4]:scroll-mt-20 [&_pre]:relative [&_pre]:pe-12'
+                >
+                  {article.body}
+                </Markdown>
+              </div>
+              {codeBlocks.map((block, index) =>
+                createPortal(
+                  <CopyButton
+                    value={block.value}
+                    aria-label={t('Copy code')}
+                    size='sm'
+                    className='bg-muted absolute end-1 top-1 size-7 p-0'
+                  />,
+                  block.element,
+                  `code-${index}`
+                )
+              )}
+            </>
+          ) : (
+            props.articleFallback
           )}
         </article>
         {!compact && hasOutline && (

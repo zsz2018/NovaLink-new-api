@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import { ChevronDown } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,7 +35,11 @@ import { cn } from '@/lib/utils'
 import type { DocGroup } from './types'
 import type { DocSection } from './use-doc-sections'
 
-export function DocDirectory(props: { groups: DocGroup[]; slug: string }) {
+export function DocDirectory(props: {
+  groups: DocGroup[]
+  slug: string
+  preview: boolean
+}) {
   const { t } = useTranslation()
   const [closed, setClosed] = useState<Set<string>>(new Set())
   return (
@@ -65,21 +70,33 @@ export function DocDirectory(props: { groups: DocGroup[]; slug: string }) {
           </Button>
           {!closed.has(group.id) && (
             <ul className='border-border mt-1 ml-3 space-y-1 border-s ps-2'>
-              {group.articles.map((item) => (
-                <li key={item.id}>
-                  <a
-                    href={`/docs/${encodeURIComponent(item.slug)}`}
-                    aria-current={props.slug === item.slug ? 'page' : undefined}
-                    className={cn(
-                      'text-muted-foreground hover:text-foreground block rounded-md px-2 py-1.5 text-sm break-words',
-                      props.slug === item.slug &&
-                        'bg-muted text-foreground font-medium'
+              {group.articles.map((item) => {
+                const current = props.slug === item.slug
+                const linkProps = {
+                  'aria-current': current ? ('page' as const) : undefined,
+                  className: cn(
+                    'text-muted-foreground hover:text-foreground block rounded-md px-2 py-1.5 text-sm break-words',
+                    current && 'bg-muted text-foreground font-medium'
+                  ),
+                  children: item.title,
+                }
+                return (
+                  <li key={item.id}>
+                    {props.preview ? (
+                      <a
+                        href={`/docs/${encodeURIComponent(item.slug)}`}
+                        {...linkProps}
+                      />
+                    ) : (
+                      <Link
+                        to='/docs/$slug'
+                        params={{ slug: item.slug }}
+                        {...linkProps}
+                      />
                     )}
-                  >
-                    {item.title}
-                  </a>
-                </li>
-              ))}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

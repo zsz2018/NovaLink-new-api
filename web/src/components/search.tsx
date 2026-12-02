@@ -28,9 +28,14 @@ type SearchProps = {
   className?: string
   type?: React.HTMLInputTypeAttribute
   placeholder?: string
+  shortcutModifier?: 'Ctrl' | '⌘'
 }
 
-export function Search({ className = '', placeholder }: SearchProps) {
+export function Search({
+  className = '',
+  placeholder,
+  shortcutModifier = '⌘',
+}: SearchProps) {
   const { t } = useTranslation()
   const { setOpen } = useSearch()
   const resolvedPlaceholder = placeholder ?? t('Search')
@@ -43,6 +48,8 @@ export function Search({ className = '', placeholder }: SearchProps) {
       )}
       onClick={() => setOpen(true)}
       aria-label={resolvedPlaceholder}
+      aria-haspopup='dialog'
+      aria-keyshortcuts='Control+K Meta+K'
     >
       <SearchIcon
         aria-hidden='true'
@@ -51,7 +58,7 @@ export function Search({ className = '', placeholder }: SearchProps) {
       />
       <span className='ms-4'>{resolvedPlaceholder}</span>
       <kbd className='bg-muted group-hover:bg-accent pointer-events-none absolute end-[0.3rem] top-[0.3rem] hidden h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium opacity-100 select-none sm:flex'>
-        <span className='text-xs'>⌘</span>
+        <span className='text-xs'>{shortcutModifier}</span>
         {t('K')}
       </kbd>
     </Button>

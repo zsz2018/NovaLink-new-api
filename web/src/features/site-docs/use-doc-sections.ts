@@ -40,7 +40,11 @@ export function sectionFromHash(hash: string) {
 }
 
 /** Index the sanitized document that the reader actually sees, including inline markup. */
-export function useDocSections(body: string, slug: string, preview: boolean) {
+export function useDocSections(
+  body: string | undefined,
+  slug: string,
+  preview: boolean
+) {
   const content = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const [sections, setSections] = useState<DocSection[]>([])
@@ -50,7 +54,6 @@ export function useDocSections(body: string, slug: string, preview: boolean) {
   const [active, setActive] = useState('')
 
   useLayoutEffect(() => {
-    if (!content.current) return
     const nextSections: DocSection[] = []
     const used = new Set<string>()
     const suffixes = new Map<string, number>()
@@ -59,9 +62,9 @@ export function useDocSections(body: string, slug: string, preview: boolean) {
         ? []
         : Array.from(document.querySelectorAll('[id]'), (element) => element.id)
     )
-    for (const heading of content.current.querySelectorAll<HTMLElement>(
-      'h2, h3, h4'
-    )) {
+    const headings =
+      content.current?.querySelectorAll<HTMLElement>('h2, h3, h4') ?? []
+    for (const heading of headings) {
       const text = heading.textContent.trim()
       if (!text) continue
       const base =
@@ -88,12 +91,12 @@ export function useDocSections(body: string, slug: string, preview: boolean) {
     }
     setSections(nextSections)
     setCodeBlocks(
-      [...content.current.querySelectorAll<HTMLElement>('pre')].flatMap(
-        (element) => {
-          const code = element.querySelector(':scope > code')
-          return code ? [{ element, value: code.textContent ?? '' }] : []
-        }
-      )
+      [
+        ...(content.current?.querySelectorAll<HTMLElement>('pre') ?? []),
+      ].flatMap((element) => {
+        const code = element.querySelector(':scope > code')
+        return code ? [{ element, value: code.textContent ?? '' }] : []
+      })
     )
   }, [body, slug, preview])
 

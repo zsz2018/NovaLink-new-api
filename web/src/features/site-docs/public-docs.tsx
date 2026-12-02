@@ -26,10 +26,13 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Search } from '@/components/search'
 import { buttonVariants } from '@/components/ui/button'
+import { SearchProvider } from '@/context/search-provider'
 
 import { fetchPublicArticle, fetchPublicDirectory } from './api'
 import { DocReader } from './doc-reader'
+import { DocSearch } from './doc-search'
 
 export function PublicDocs(props: { slug?: string } = {}) {
   const { t } = useTranslation()
@@ -82,27 +85,48 @@ export function PublicDocs(props: { slug?: string } = {}) {
       return <Navigate to='/docs/$slug' params={{ slug: first.slug }} replace />
     }
     content = <EmptyState icon={BookOpen} title={t('No documents yet')} />
-  } else if (article.data) {
-    content = (
-      <DocReader
-        key={slug}
-        groups={directory.data.groups}
-        article={article.data}
-        onSelect={(nextSlug, anchor) =>
-          void navigate({
-            to: '/docs/$slug',
-            params: { slug: nextSlug },
-            hash: anchor || undefined,
-          })
-        }
-      />
-    )
   }
+
+  const selectArticle = (nextSlug: string, anchor?: string) => {
+    if (!nextSlug) {
+      void navigate({ to: '/docs' })
+      return
+    }
+    void navigate({
+      to: '/docs/$slug',
+      params: { slug: nextSlug },
+      hash: anchor || undefined,
+    })
+  }
+  const groups = directory.data?.groups
+  const searchLabel = t('Search documents')
 
   return (
     <PublicLayout showMainContainer={false}>
       <main className='mx-auto w-full max-w-[94rem] px-4 pt-20 pb-16 sm:px-6 lg:px-10 lg:pt-24'>
-        {content}
+        {slug && groups ? (
+          <SearchProvider>
+            <DocReader
+              groups={groups}
+              slug={slug}
+              article={content ? undefined : article.data}
+              articleFallback={content}
+              onSelect={selectArticle}
+              search={
+                <Search
+                  className='w-full rounded-full sm:w-full lg:w-full xl:w-full [&>span]:truncate'
+                  placeholder={searchLabel}
+                  shortcutModifier={
+                    /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
+                  }
+                />
+              }
+            />
+            <DocSearch groups={groups} onSelect={selectArticle} />
+          </SearchProvider>
+        ) : (
+          content
+        )}
       </main>
     </PublicLayout>
   )
