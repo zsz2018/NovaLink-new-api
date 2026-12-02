@@ -82,7 +82,6 @@ export const STATIC_I18N_KEYS = [
   'Wallet accounting must be ready before enabling consumption commission',
   'Wallet reservations must finish before switching commission mode',
   'Enable top-up commission',
-  'Each higher level must increase at least one invitation requirement',
   'Each higher level must increase the top-up quota requirement',
   'Reversal cannot exceed the remaining consumption quota',
   'Reversal cannot exceed the remaining purchase quota',

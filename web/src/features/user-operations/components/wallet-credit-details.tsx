@@ -95,7 +95,7 @@ export function WalletCreditDetails(props: {
             </Badge>
           )}
         </div>
-        <dl className='grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+        <dl className='grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'>
           {[
             [
               t('Commission settlement delay'),
@@ -108,7 +108,6 @@ export function WalletCreditDetails(props: {
               t('Commission rate'),
               `${formatNumber(snapshot.benefits.referral_percentage, locale, { fullPrecision: true })}%`,
             ],
-            [t('Invited purchasers'), number(snapshot.invited_purchasers)],
             ...purchaseStats,
           ].map(([label, value]) => (
             <div key={label} className='min-w-0 rounded-lg border p-3'>
@@ -151,16 +150,6 @@ export function WalletCreditDetails(props: {
                 </div>
               ),
             },
-            ...(!annual
-              ? [
-                  {
-                    id: 'invited-purchasers',
-                    header: t('Minimum invited purchasers'),
-                    cell: (level: UserCreditSelf['levels'][number]) =>
-                      `${number(snapshot.invited_purchasers ?? 0)} / ${number(level.min_invited_purchasers ?? 0)}`,
-                  },
-                ]
-              : []),
             {
               id: 'purchase-requirement',
               header: weighted

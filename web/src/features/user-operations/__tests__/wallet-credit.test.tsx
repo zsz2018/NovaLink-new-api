@@ -127,7 +127,7 @@ it('labels first subscription rewards using the backend reward kind', () => {
   ).toBeVisible()
 })
 
-it('shows direct invitation requirements and level benefits without reward records or filters', async () => {
+it('omits invitee counts from level requirements even when annual progress is absent', async () => {
   render(<WalletCreditDetails data={creditSelf()} />)
   expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
   expect(
@@ -149,7 +149,12 @@ it('shows direct invitation requirements and level benefits without reward recor
     )
   expect(await screen.findByRole('tooltip')).toHaveTextContent(explanation)
   expect(table).toHaveTextContent('Trusted')
-  expect(table).toHaveTextContent('0 / 2')
+  expect(
+    within(table).queryByRole('columnheader', {
+      name: 'Minimum invited purchasers',
+    })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('Invited purchasers')).not.toBeInTheDocument()
   expect(table).toHaveTextContent('Current level')
   expect(
     within(table)
@@ -157,14 +162,13 @@ it('shows direct invitation requirements and level benefits without reward recor
       .map((header) => header.textContent)
   ).toEqual([
     'User level',
-    'Minimum invited purchasers',
     'Minimum invited purchase quota',
     'Commission rate',
     'Commission settlement delay',
   ])
 })
 
-it('keeps the current level and four overview metrics above upgrade requirements with responsive columns', () => {
+it('keeps level benefits and purchase quota above requirements without an invitee count metric', () => {
   const data = creditSelf()
   data.snapshot.benefits.referral_delay_seconds = 3600
   data.snapshot.benefits.referral_percentage = 7.125
@@ -173,11 +177,12 @@ it('keeps the current level and four overview metrics above upgrade requirements
   render(<WalletCreditDetails data={data} />)
 
   expect(screen.getByText('Earnings active')).toBeVisible()
-  const metrics = screen.getByText('Invited purchasers').closest('dl')
-  expect(metrics).toHaveClass('grid-cols-1', 'sm:grid-cols-2', 'lg:grid-cols-4')
+  expect(screen.queryByText('Invited purchasers')).not.toBeInTheDocument()
+  const metrics = screen.getByText('Invited purchase quota').closest('dl')
+  expect(metrics).toHaveClass('grid-cols-1', 'sm:grid-cols-2', 'lg:grid-cols-3')
   expect(
     screen.getAllByRole('definition').map((value) => value.textContent)
-  ).toEqual(['1 hr', '7.125%', '2', '$2.5'])
+  ).toEqual(['1 hr', '7.125%', '$2.5'])
   const table = screen.getByRole('table', { name: 'Upgrade requirements' })
   expect(
     (metrics?.compareDocumentPosition(table) ?? 0) &
@@ -205,7 +210,7 @@ it('updates the overview earnings status when earnings are paused', () => {
   ).toBeVisible()
   expect(
     screen.getAllByRole('definition').map((value) => value.textContent)
-  ).toEqual(['0 min', '0%', '0', '$0'])
+  ).toEqual(['0 min', '0%', '$0'])
   expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
 })
 
@@ -355,10 +360,10 @@ it('shows an empty page explicitly and keeps failed reward queries retryable', a
 
 it('formats requirement progress after switching between the supported Chinese interface codes', async () => {
   const data = creditSelf()
-  data.snapshot.invited_purchasers = 12345
+  data.snapshot.referral_purchase_quota = 6172500000
   await i18next.changeLanguage('zhCN')
   render(<WalletCreditDetails data={data} />)
-  expect(screen.getByRole('cell', { name: '12,345 / 0' })).toBeVisible()
+  expect(screen.getByRole('cell', { name: '$12,345 / $0' })).toBeVisible()
   await i18next.changeLanguage('zhTW')
-  expect(screen.getByRole('cell', { name: '12,345 / 0' })).toBeVisible()
+  expect(screen.getByRole('cell', { name: '$12,345 / $0' })).toBeVisible()
 })

@@ -337,6 +337,7 @@ it('opens weighted contribution progress by keyboard even when referral earnings
     )
   ).toBeVisible()
   expect(drawer.queryByText('Earnings active')).not.toBeInTheDocument()
+  expect(drawer.queryByText('Invited purchasers')).not.toBeInTheDocument()
 })
 
 it('does not show 100% while a half-quota gap remains, even if the next level name is absent', async () => {
@@ -876,7 +877,6 @@ it('opens upgrade requirements from the current level by keyboard and click, res
   ).toEqual([
     'Commission settlement delay',
     'Commission rate',
-    'Invited purchasers',
     'Invited purchase quota',
   ])
   expect(
