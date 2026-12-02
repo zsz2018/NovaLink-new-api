@@ -75,6 +75,14 @@ New API 是面向应用、Agent 和团队的自托管 AI 网关。将不同厂�
 
 ---
 
+## NovaLink 二开功能
+
+NovaLink 在 New API 基础上增加了上游浏览器采集、渠道成本与模型利润比较、用户运营和贡献等级、推广返佣与提现、站内 Markdown 文档中心、API 密钥导入快捷按钮，以及本分支的版本检查。
+
+中转站地址见[仓库首页](./README.md)，功能清单、控制台入口和 NovaLink 部署方式见 [NovaLink 新增功能](./README.md#novalink-features)。下方快速开始沿用上游 New API 镜像。
+
+---
+
 <a id="screenshots"></a>
 
 ## 项目截图
