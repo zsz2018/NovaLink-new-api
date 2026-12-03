@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useLocation } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,7 +27,11 @@ import type {
   ResolvedSidebarView,
   SidebarBadges,
 } from '@/components/layout/types'
+import { getTicketCount, ticketKeys } from '@/features/support-tickets/api'
+import type { TicketView } from '@/features/support-tickets/types'
 import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -35,6 +40,23 @@ import { useSidebarData } from './use-sidebar-data'
 
 /** Sentinel key used for the root navigation in animation `key=` props */
 const ROOT_VIEW_KEY = '__root'
+
+function useAwaitingTicketReplyCount(view: TicketView) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
+  const { i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { data } = useQuery({
+    queryKey: ticketKeys(view, userId).counts,
+    queryFn: ({ signal }) => getTicketCount(view, signal),
+    enabled: Boolean(userId) && (view === 'personal' || role >= ROLE.ADMIN),
+    staleTime: 15_000,
+    refetchInterval: 15_000,
+    retry: false,
+    meta: { errorToast: false, errorPage: false },
+  })
+  return data ? formatNumber(data, locale) : undefined
+}
 
 /**
  * Resolve the active sidebar view for the current location.
@@ -54,7 +76,13 @@ export function useSidebarView(): ResolvedSidebarView {
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
   const modelPricingBadge = useModelPricingIssueBadge()
-  const badges: SidebarBadges = { modelPricing: modelPricingBadge }
+  const personalTickets = useAwaitingTicketReplyCount('personal')
+  const adminTickets = useAwaitingTicketReplyCount('admin')
+  const badges: SidebarBadges = {
+    modelPricing: modelPricingBadge,
+    personalTickets,
+    adminTickets,
+  }
   const rootSidebarData = useSidebarData(badges)
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 

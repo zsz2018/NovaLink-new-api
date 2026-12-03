@@ -525,6 +525,10 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	}
 	if f.RequestId != "" {
 		tx = tx.Where("logs.request_id = ?", f.RequestId)
+		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+			// Keep the indexed lookup and disambiguate IDs under case-insensitive collations.
+			tx = tx.Where("CAST(logs.request_id AS BINARY) = CAST(? AS BINARY)", f.RequestId)
+		}
 	}
 	if f.UpstreamRequestId != "" {
 		tx = tx.Where("logs.upstream_request_id = ?", f.UpstreamRequestId)

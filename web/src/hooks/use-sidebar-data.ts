@@ -25,6 +25,7 @@ import {
   FlaskConical,
   Key,
   LayoutDashboard,
+  LifeBuoy,
   ListTodo,
   MessageSquare,
   PlugZap,
@@ -123,6 +124,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: User,
           },
           {
+            title: t('My Tickets'),
+            url: '/support-tickets',
+            matchSubpaths: true,
+            icon: LifeBuoy,
+            badge: badges.personalTickets,
+          },
+          {
             title: t('Security & Access'),
             url: '/security',
             icon: ShieldCheck,
@@ -147,6 +155,14 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Users'),
             url: '/users',
             icon: Users,
+          },
+          {
+            title: t('Ticket Management'),
+            url: '/admin/support-tickets',
+            matchSubpaths: true,
+            icon: LifeBuoy,
+            requiredRole: ROLE.ADMIN,
+            badge: badges.adminTickets,
           },
           {
             title: t('Redemption Codes'),

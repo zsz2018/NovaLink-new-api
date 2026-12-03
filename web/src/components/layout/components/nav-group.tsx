@@ -114,7 +114,11 @@ export function NavGroup({ title, items }: NavGroupProps) {
  * Navigation badge component
  */
 function NavBadge({ children }: { children: ReactNode }) {
-  return <Badge className='shrink-0 px-1 py-0 text-xs'>{children}</Badge>
+  return (
+    <Badge className='h-5 min-w-5 rounded-full px-1 py-0 text-xs tabular-nums'>
+      {children}
+    </Badge>
+  )
 }
 
 /**

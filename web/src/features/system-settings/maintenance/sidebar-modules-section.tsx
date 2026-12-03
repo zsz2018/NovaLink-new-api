@@ -136,6 +136,10 @@ export function SidebarModulesSection({
         title: t('Security & Access'),
         description: t('Manage your security settings and account access'),
       },
+      supportTickets: {
+        title: t('My Tickets'),
+        description: t('Create and follow up on support tickets.'),
+      },
     },
     admin: {
       channel: {
@@ -153,6 +157,10 @@ export function SidebarModulesSection({
       user: {
         title: t('Users'),
         description: t('Administer user accounts and roles.'),
+      },
+      supportTickets: {
+        title: t('Ticket Management'),
+        description: t('Review and respond to user support tickets.'),
       },
       setting: {
         title: t('System settings'),

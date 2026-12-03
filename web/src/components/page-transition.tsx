@@ -55,14 +55,24 @@ export function PageTransition(props: PageTransitionProps) {
   )
 }
 
+declare module '@tanstack/react-router' {
+  interface StaticDataRouteOption {
+    preserveParentTransition?: boolean
+  }
+}
+
 export function AnimatedOutlet() {
   const shouldReduce = useReducedMotion()
-  // Key the page transition by the matched route id, not the resolved pathname.
-  // Navigating between params of the same route (e.g. dashboard tabs served by
-  // /dashboard/$section) then re-renders in place instead of remounting the
-  // route component and discarding its state (such as the selected time range).
+  // Use route IDs to preserve page state across parameter changes. A child
+  // overlay inherits its parent's key so that the page stays mounted underneath.
   const routeKey = useRouterState({
-    select: (s) => s.matches.at(-1)?.routeId ?? s.location.pathname,
+    select: (state) => {
+      const leaf = state.matches.at(-1)
+      const page = leaf?.staticData.preserveParentTransition
+        ? state.matches.at(-2)
+        : leaf
+      return page?.routeId ?? state.location.pathname
+    },
   })
 
   if (shouldReduce) {
@@ -132,7 +142,7 @@ export function TableStaggerContainer(props: StaggerContainerProps) {
   const shouldReduce = useReducedMotion()
 
   if (shouldReduce) {
-    return <>{props.children}</>
+    return props.children
   }
 
   return (

@@ -134,6 +134,11 @@ export function SidebarModulesCard() {
           title: t('Security & Access'),
           description: t('Manage your security settings and account access'),
         },
+        {
+          key: 'supportTickets',
+          title: t('My Tickets'),
+          description: t('Create and follow up on support tickets.'),
+        },
       ],
     },
   ]

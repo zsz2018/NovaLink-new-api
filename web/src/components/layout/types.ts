@@ -27,6 +27,7 @@ type BaseNavItem = {
   badge?: string
   icon?: React.ElementType
   activeUrls?: (LinkProps['to'] | (string & {}))[]
+  matchSubpaths?: boolean
   configUrls?: (LinkProps['to'] | (string & {}))[]
   /**
    * Minimum role required to see this item in the sidebar. When set, the item
@@ -115,6 +116,8 @@ export type SidebarViewParent = {
 export type SidebarBadges = {
   /** Task models whose price needs attention, on the entries leading to model pricing */
   modelPricing?: string
+  personalTickets?: string
+  adminTickets?: string
 }
 
 /**

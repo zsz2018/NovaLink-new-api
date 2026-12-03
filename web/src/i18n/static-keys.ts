@@ -19,6 +19,19 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Enter a message',
+  'Enter a description',
+  'Messages can contain up to 4,000 characters',
+  'Select a request from your usage logs',
+  'Invalid support ticket data',
+  'Invalid support ticket filter',
+  'Invalid support ticket message',
+  'Invalid support ticket status action',
+  'Support ticket not found',
+  'This support ticket is closed',
+  'This support ticket status cannot be changed',
+  'Unable to process the support ticket',
+  'Support ticket request is too large',
   'Site documents',
   'Enter a document title',
   'Titles can contain up to 200 characters',

@@ -95,7 +95,7 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
 }
 
 describe('security sidebar visibility', () => {
-  it('old configurations show Security & Access immediately after Profile and keep API Keys', () => {
+  it('old configurations place My Tickets above Security & Access and keep API Keys', () => {
     const { result } = sidebarFor(
       { personal: { enabled: true, personal: true, topup: true } },
       { personal: { enabled: true, personal: true } }
@@ -104,7 +104,7 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+    ).toEqual(['Wallet', 'Profile', 'My Tickets', 'Security & Access'])
     expect(
       result.current
         .flatMap((group) => group.items)
@@ -138,6 +138,44 @@ describe('security sidebar visibility', () => {
         .flatMap((group) => group.items)
         .some((item) => item.title === 'Security & Access')
     ).toBe(true)
+  })
+})
+
+describe('support ticket sidebar entries', () => {
+  it('discovers both routes in older configurations and highlights each entry on its detail route', () => {
+    const { result } = sidebarFor(
+      {
+        personal: { enabled: true, personal: true },
+        admin: { enabled: true, user: true },
+      },
+      { personal: { enabled: true } }
+    )
+    const items = result.current.flatMap((group) => group.items)
+    const personal = items.filter((item) =>
+      checkIsActive('/support-tickets/21?status=closed', item)
+    )
+    const admin = items.filter((item) =>
+      checkIsActive('/admin/support-tickets/21', item)
+    )
+    expect(personal.map((item) => item.title)).toEqual(['My Tickets'])
+    expect(admin).toEqual([
+      expect.objectContaining({
+        title: 'Ticket Management',
+        requiredRole: ROLE.ADMIN,
+      }),
+    ])
+  })
+
+  it('preserves an explicit administrative hide without hiding the personal route', () => {
+    const config = parseSidebarModulesAdmin(
+      '{"admin":{"enabled":true,"supportTickets":false}}'
+    )
+    const { result } = sidebarFor(config)
+    const titles = result.current
+      .flatMap((group) => group.items)
+      .map((item) => item.title)
+    expect(titles).toContain('My Tickets')
+    expect(titles).not.toContain('Ticket Management')
   })
 })
 
@@ -231,12 +269,16 @@ describe('model pricing badge', () => {
   async function renderSidebar(
     path: string,
     role: number,
-    issues: () => ModelPricingIssue[]
+    issues: () => ModelPricingIssue[],
+    ticketCounts: Record<string, number> = {}
   ) {
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
       data: {
         success: true,
-        data: url === '/api/option/model_pricing/issues' ? issues() : {},
+        data:
+          url === '/api/option/model_pricing/issues'
+            ? issues()
+            : { awaiting_reply: ticketCounts[url] ?? 0 },
       },
     }))
     const client = new QueryClient({
@@ -262,6 +304,33 @@ describe('model pricing badge', () => {
       .getByRole('list', { name: 'Badged entries' })
       .querySelectorAll('li')
   }
+
+  it('shows the current user’s awaiting-reply ticket count without requesting administrator counts', async () => {
+    const { get } = await renderSidebar(
+      '/dashboard/overview',
+      ROLE.USER,
+      () => [],
+      {
+        '/api/support-tickets/counts': 2,
+        '/api/admin/support-tickets/counts': 7,
+      }
+    )
+    expect(await screen.findByText('My Tickets: 2')).toBeInTheDocument()
+    expect(badgedEntries()).toHaveLength(1)
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/admin/support-tickets/counts',
+      expect.anything()
+    )
+  })
+
+  it('shows the personal and administrator awaiting-reply ticket counts separately', async () => {
+    await renderSidebar('/dashboard/overview', ROLE.ADMIN, () => [], {
+      '/api/support-tickets/counts': 1,
+      '/api/admin/support-tickets/counts': 7,
+    })
+    expect(await screen.findByText('My Tickets: 1')).toBeInTheDocument()
+    expect(await screen.findByText('Ticket Management: 7')).toBeInTheDocument()
+  })
 
   it('counts each task model once on the System Settings entry of the main sidebar', async () => {
     await renderSidebar('/dashboard/overview', ROLE.SUPER_ADMIN, () => [

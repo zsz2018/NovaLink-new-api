@@ -385,11 +385,16 @@ func migrateDB() error {
 		&PaymentReceipt{},
 		&UserOperationsUsageRun{},
 		&UserOperationsUsageCoverage{},
+		&SupportTicket{},
+		&SupportTicketMessage{},
 	)
 	if err == nil {
 		err = DB.AutoMigrate(UserOperationModels()...)
 	}
 	if err != nil {
+		return err
+	}
+	if err := migrateSupportTicketStatuses(DB); err != nil {
 		return err
 	}
 	if err := migrateSiteDocs(DB); err != nil {

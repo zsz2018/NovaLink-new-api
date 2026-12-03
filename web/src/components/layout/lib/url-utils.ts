@@ -87,8 +87,9 @@ export function checkIsActive(
         }
         return false
       })
-    )
+    ) {
       return true
+    }
   }
 
   // For regular link items, check the item's URL
@@ -109,6 +110,13 @@ export function checkIsActive(
     if (!itemUrlHasQuery) return true
     // If item.url has query params, they must match exactly
     if (itemUrlHasQuery && href === itemUrl) return true
+  }
+
+  if (
+    item.matchSubpaths &&
+    normalizeHref(href).startsWith(`${normalizeHref(itemUrl)}/`)
+  ) {
+    return true
   }
 
   // Main navigation match (matches first-level path)
