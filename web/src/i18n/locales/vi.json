@@ -1,5 +1,18 @@
 {
   "translation": {
+    "The backup origin must not also be an additional allowed origin": "Nguồn dự phòng không được đồng thời nằm trong danh sách nguồn bổ sung được phép",
+    "Invalid monitor execution origin": "Nguồn thực thi giám sát không hợp lệ",
+    "Backup website origin": "Nguồn trang web dự phòng",
+    "Optional. Used for collection when the primary site is unavailable.": "Không bắt buộc. Dùng để thu thập khi trang chính không khả dụng.",
+    "Use HTTPS or loopback HTTP without a path, query, fragment or credentials": "Dùng HTTPS hoặc HTTP trên địa chỉ loopback, không có đường dẫn, truy vấn, đoạn định danh hay thông tin đăng nhập",
+    "The backup origin must differ from the primary origin": "Nguồn dự phòng phải khác nguồn chính",
+    "Data collection origin": "Nguồn thu thập dữ liệu",
+    "Collection completed using the backup site": "Đã hoàn tất thu thập qua trang dự phòng",
+    "Primary site is unavailable; switching to the backup site": "Trang chính không khả dụng; đang chuyển sang trang dự phòng",
+    "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site": "Trang chính không khả dụng; hãy xác nhận các thao tác đã hoàn tất có thể được lặp lại trước khi tiếp tục trên trang dự phòng",
+    "Backup site is unavailable": "Trang dự phòng không khả dụng",
+    "The task website is unavailable": "Trang web của tác vụ không khả dụng",
+    "Continue on the backup site": "Tiếp tục trên trang dự phòng",
     "Site documents": "Tài liệu trang web",
     "Document unavailable": "Tài liệu không khả dụng",
     "This document address is already in use": "Địa chỉ tài liệu này đã được sử dụng",

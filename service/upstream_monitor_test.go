@@ -187,13 +187,238 @@ func monitorTestDevice(t *testing.T) *model.MonitorDevice {
 
 func monitorTestBatch(execution MonitorExecution) MonitorBatchResult {
 	amount, ratio, tokenUnit, input, output, included := 60.0, 0.5, 1000000.0, 2.0, 6.0, false
-	result := MonitorBatchResult{SchemaVersion: 1, FlowRevision: execution.Flow.Revision, Complete: true, Missing: []string{}, Data: MonitorData{
+	result := MonitorBatchResult{ExecutionOrigin: execution.Site.Origin, SchemaVersion: 1, FlowRevision: execution.Flow.Revision, Complete: true, Missing: []string{}, Data: MonitorData{
 		AccountID: "42", Balances: []MonitorBalance{{Amount: &amount, Currency: "CNY", Kind: "wallet"}}, Groups: []MonitorGroup{{Name: "standard", Ratio: &ratio}}, Models: []MonitorModelPrice{{Name: "monitor-priced", Group: "standard", Currency: "CNY", BillingUnit: "token", TokenUnit: &tokenUnit, Input: &input, Output: &output, IncludesGroup: &included}}, Topups: []MonitorTopup{}, Warnings: []string{},
 	}}
 	for _, request := range execution.Flow.Extraction.Requests {
-		result.Sources = append(result.Sources, MonitorResultSource{RequestID: request.ID, URL: request.URL, Method: request.Method, PageURL: "https://upstream.example/dashboard", CapturedAt: common.GetTimestamp()})
+		page := execution.Site.Origin + "/dashboard"
+		if len(request.PageURLs) > 0 {
+			page = request.PageURLs[0]
+		}
+		result.Sources = append(result.Sources, MonitorResultSource{RequestID: request.ID, URL: request.URL, Method: request.Method, PageURL: page, CapturedAt: common.GetTimestamp()})
 	}
 	return result
+}
+
+func TestMonitorBackupOriginConfiguration(t *testing.T) {
+	for _, origin := range []string{"https://backup.example", "http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001"} {
+		config := monitorTestConfig()
+		config.Sites[0].BackupOrigin = origin
+		require.NoError(t, validateMonitorConfig(config), origin)
+	}
+	for _, origin := range []string{
+		"https://upstream.example", "https://upstream.example:443", "http://backup.example", "https://backup.example/", "https://backup.example/path",
+		"https://backup.example?view=1", "https://backup.example#fragment", "https://user:secret@backup.example", "https://BACKUP.example", "https://backup.example:443",
+		"https://*.example", "https://backup.example\\path", "https://backup.example:65536", "https://backup.example:", "https://:443", "https://backup.example\n",
+		"https://backup.example:0443", "https://127.1", "https://2130706433", "https://0x7f000001", "https://[0:0:0:0:0:0:0:1]", "https://.",
+	} {
+		config := monitorTestConfig()
+		config.Sites[0].BackupOrigin = origin
+		require.Error(t, validateMonitorConfig(config), origin)
+	}
+	for _, allowed := range [][]string{{"https://backup.example"}, {"https://extra.example", "https://extra.example"}} {
+		config := monitorTestConfig()
+		config.Sites[0].BackupOrigin, config.Sites[0].AllowedOrigins = "https://backup.example", allowed
+		require.Error(t, validateMonitorConfig(config))
+	}
+	config := monitorTestConfig()
+	config.Sites[0].BackupOrigin = "https://longer-backup.example"
+	config.Sites[0].AllowedOrigins = []string{config.Sites[0].Origin}
+	require.NoError(t, validateMonitorConfig(config), "an explicitly repeated primary remains supported")
+	config.Flows[0].Steps[0].URL = config.Sites[0].Origin + "/" + strings.Repeat("a", 2048-len(config.Sites[0].Origin)-1)
+	require.NoError(t, validateMonitorFlowSteps(config.Flows[0], config.Sites[0]))
+	require.Error(t, validateMonitorConfig(config), "a remapped URL must still satisfy plan limits")
+}
+
+func TestMonitorBackupFlowDerivesAllURLBindings(t *testing.T) {
+	config := monitorTestConfig()
+	site, flow := config.Sites[0], config.Flows[0]
+	site.BackupOrigin = "https://backup.example:8443"
+	site.AllowedOrigins = []string{site.Origin, "https://extra.example", "https://upstream.example.extra.example"}
+	flow.Steps = []MonitorStep{{
+		Action: "condition", Condition: &MonitorCondition{URL: site.Origin + "/ready?view=1#ready"},
+		Steps: []MonitorStep{{Action: "repeat", Condition: &MonitorCondition{URL: site.Origin + "/next"}, MaxIterations: 2,
+			Steps: []MonitorStep{{Action: "navigate", URL: site.Origin + "/a%2Fb?view=1&next=https%3A%2F%2Fupstream.example#tab"}}}},
+		Otherwise: []MonitorStep{{Action: "navigate", URL: "https://upstream.example.extra.example/dashboard"}, {Action: "checkpoint", Text: site.Origin}},
+	}}
+	flow.Login = monitorTestLogin()
+	flow.Login.Success = &MonitorCondition{URL: site.Origin + "/dashboard?view=1"}
+	flow.Login.Steps[1].URL = site.Origin + "/password"
+	flow.Login.Steps = append(flow.Login.Steps, MonitorStep{Action: "condition", Condition: &MonitorCondition{URL: site.Origin + "/login"},
+		Otherwise: []MonitorStep{{Action: "input", Selector: "#password", Variable: "password", URL: site.Origin + "/password"}}})
+	flow.Extraction.Requests[0].PageURLs = []string{site.Origin + "/dashboard?view=groups&page=2"}
+	flow.Extraction.Requests = append(flow.Extraction.Requests, MonitorRequestRule{ID: "extra", URL: "https://extra.example/prices", Method: "GET", PageURLs: []string{"https://extra.example/dashboard"}})
+	original, err := common.Marshal(flow)
+	require.NoError(t, err)
+	backup, err := monitorBackupFlow(flow, site)
+	require.NoError(t, err)
+	assert.Equal(t, site.BackupOrigin+"/ready?view=1#ready", backup.Steps[0].Condition.URL)
+	assert.Equal(t, site.BackupOrigin+"/next", backup.Steps[0].Steps[0].Condition.URL)
+	assert.Equal(t, site.BackupOrigin+"/a%2Fb?view=1&next=https%3A%2F%2Fupstream.example#tab", backup.Steps[0].Steps[0].Steps[0].URL)
+	assert.Equal(t, flow.Steps[0].Otherwise, backup.Steps[0].Otherwise, "host prefixes and plain text are not rewritten")
+	assert.Equal(t, site.BackupOrigin+"/login", backup.Login.URL)
+	assert.Equal(t, site.BackupOrigin+"/password", backup.Login.Steps[1].URL)
+	assert.Equal(t, site.BackupOrigin+"/login", backup.Login.Steps[3].Condition.URL)
+	assert.Equal(t, site.BackupOrigin+"/password", backup.Login.Steps[3].Otherwise[0].URL)
+	assert.Equal(t, site.BackupOrigin+"/dashboard?view=1", backup.Login.Success.URL)
+	assert.Equal(t, site.BackupOrigin+"/self", backup.Extraction.Requests[0].URL)
+	assert.Equal(t, []string{site.BackupOrigin + "/dashboard?view=groups&page=2"}, backup.Extraction.Requests[0].PageURLs)
+	assert.Equal(t, flow.Extraction.Requests[4], backup.Extraction.Requests[4])
+	assert.Equal(t, flow.Extraction.Mappings, backup.Extraction.Mappings)
+	assert.Equal(t, flow.Revision, backup.Revision)
+	backup.Extraction.Mappings[0].Fields["value"] = MonitorFieldMapping{}
+	backup.Login.Steps[0].Selector = "#changed"
+	after, err := common.Marshal(flow)
+	require.NoError(t, err)
+	assert.Equal(t, string(original), string(after), "derivation cannot mutate the frozen primary plan")
+	site.AllowedOrigins = append(site.AllowedOrigins, site.BackupOrigin)
+	effective, err := monitorBackupSite(site)
+	require.NoError(t, err)
+	assert.Equal(t, site.BackupOrigin, effective.Origin)
+	assert.Empty(t, effective.BackupOrigin)
+	assert.Equal(t, []string{"https://extra.example", "https://upstream.example.extra.example"}, effective.AllowedOrigins)
+}
+
+func TestMonitorBackupBatchOriginBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*MonitorExecution, *MonitorBatchResult)
+	}{
+		{"missing origin", func(_ *MonitorExecution, b *MonitorBatchResult) { b.ExecutionOrigin = "" }},
+		{"unconfigured origin", func(_ *MonitorExecution, b *MonitorBatchResult) { b.ExecutionOrigin = "https://other.example" }},
+		{"origin path", func(_ *MonitorExecution, b *MonitorBatchResult) { b.ExecutionOrigin += "/" }},
+		{"origin case", func(_ *MonitorExecution, b *MonitorBatchResult) { b.ExecutionOrigin = "https://BACKUP.example" }},
+		{"no backup configured", func(e *MonitorExecution, _ *MonitorBatchResult) { e.Site.BackupOrigin = "" }},
+		{"record preview", func(e *MonitorExecution, _ *MonitorBatchResult) { e.Mode = "record" }},
+		{"primary claiming backup sources", func(e *MonitorExecution, b *MonitorBatchResult) { b.ExecutionOrigin = e.Site.Origin }},
+		{"backup using primary request", func(e *MonitorExecution, b *MonitorBatchResult) { b.Sources[0].URL = e.Flow.Extraction.Requests[0].URL }},
+		{"backup using explicitly allowed primary page", func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Flow.Extraction.Requests[0].PageURLs = nil
+			b.Sources[0].PageURL = e.Site.Origin + "/dashboard"
+		}},
+		{"wrong path", func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[0].URL += "/other" }},
+		{"wrong method", func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[0].Method = "POST" }},
+		{"wrong identity", func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.AccountID = "other" }},
+		{"wrong revision", func(_ *MonitorExecution, b *MonitorBatchResult) { b.FlowRevision++ }},
+		{"forged supplied backup plan", func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.BackupFlow.Extraction.Requests[0].URL += "/forged"
+			b.Sources[0].URL = e.BackupFlow.Extraction.Requests[0].URL
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := monitorTestConfig()
+			e := MonitorExecution{Mode: "collect", Site: config.Sites[0], Flow: config.Flows[0], Account: config.Accounts[0]}
+			e.Site.BackupOrigin, e.Site.AllowedOrigins = "https://backup.example", []string{e.Site.Origin}
+			backup, err := monitorBackupFlow(e.Flow, e.Site)
+			require.NoError(t, err)
+			e.BackupFlow = &backup
+			site, err := monitorBackupSite(e.Site)
+			require.NoError(t, err)
+			batch := monitorTestBatch(MonitorExecution{Site: site, Flow: backup})
+			tc.edit(&e, &batch)
+			_, err = validateMonitorBatch(batch, e, common.GetTimestamp())
+			require.Error(t, err)
+		})
+	}
+	config := monitorTestConfig()
+	e := MonitorExecution{Mode: "record", Site: config.Sites[0], Flow: config.Flows[0], Account: config.Accounts[0]}
+	e.Site.BackupOrigin = "https://backup.example"
+	batch := monitorTestBatch(e)
+	batch.Data.ExecutionOrigin = "https://forged.example"
+	data, err := validateMonitorBatch(batch, e, common.GetTimestamp())
+	require.NoError(t, err)
+	assert.Equal(t, e.Site.Origin, data.ExecutionOrigin, "record previews use the primary and overwrite submitted provenance")
+	e.Mode = "collect"
+	e.Site.AllowedOrigins = []string{e.Site.Origin, "https://extra.example"}
+	e.Flow.Extraction.Requests[3].URL = "https://extra.example/prices"
+	e.Flow.Extraction.Requests[3].PageURLs = []string{"https://extra.example/dashboard"}
+	backup, err := monitorBackupFlow(e.Flow, e.Site)
+	require.NoError(t, err)
+	site, err := monitorBackupSite(e.Site)
+	require.NoError(t, err)
+	batch = monitorTestBatch(MonitorExecution{Site: site, Flow: backup})
+	batch.Data.ExecutionOrigin = e.Site.Origin
+	data, err = validateMonitorBatch(batch, e, common.GetTimestamp())
+	require.NoError(t, err)
+	assert.Equal(t, e.Site.BackupOrigin, data.ExecutionOrigin)
+	assert.Equal(t, "https://extra.example/prices", data.Sources[3].URL)
+	for _, body := range []string{`{"execution_origin":123}`, `{"execution_origin":{}}`} {
+		var result MonitorBatchResult
+		require.Error(t, common.DecodeJsonBodyStrict(strings.NewReader(body), &result))
+	}
+}
+
+func TestMonitorBackupExecutionPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		backup   bool
+		complete bool
+		message  string
+	}{
+		{"primary", false, true, ""},
+		{"backup", true, true, "Collection completed using the backup site"},
+		{"incomplete backup", true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := monitorTestDB(t)
+			device := monitorTestDevice(t)
+			config := monitorTestConfig()
+			config.Sites[0].BackupOrigin = "https://backup.example"
+			config.Accounts[0].DeviceID = device.ID
+			config, err := SaveMonitorConfig(config)
+			require.NoError(t, err)
+			job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", Mode: "collect"})
+			require.NoError(t, err)
+			frozen, err := monitorDecrypt(string(job.Frozen))
+			require.NoError(t, err)
+			assert.NotContains(t, frozen, `"backup_flow"`)
+			config.Sites[0].BackupOrigin = "https://changed.example"
+			_, err = SaveMonitorConfig(config)
+			require.NoError(t, err)
+			polled, err := PollMonitorDevice(device, "", "")
+			require.NoError(t, err)
+			e := polled["job"].(MonitorExecution)
+			require.NotNil(t, e.BackupFlow)
+			assert.Equal(t, "https://backup.example", e.Site.BackupOrigin)
+			assert.Equal(t, "https://backup.example/self", e.BackupFlow.Extraction.Requests[0].URL)
+			actual := e
+			if tc.backup {
+				actual.Site, err = monitorBackupSite(e.Site)
+				require.NoError(t, err)
+				actual.Flow = *e.BackupFlow
+			}
+			batch := monitorTestBatch(actual)
+			batch.Complete, batch.Data.ExecutionOrigin = tc.complete, "https://forged.example"
+			request := MonitorResultRequest{LeaseToken: e.LeaseToken, Result: batch}
+			_, err = SubmitMonitorBrowserResult(device, job.ID, MonitorResultRequest{LeaseToken: "wrong", Result: batch})
+			require.Error(t, err)
+			_, err = SubmitMonitorBrowserResult(device, job.ID, request)
+			require.NoError(t, err)
+			var snapshot model.MonitorSnapshot
+			require.NoError(t, db.Where("job_id = ?", job.ID).First(&snapshot).Error)
+			var data MonitorData
+			require.NoError(t, common.UnmarshalJsonStr(string(snapshot.Data), &data))
+			assert.Equal(t, actual.Site.Origin, data.ExecutionOrigin)
+			assert.Equal(t, batch.Sources, data.Sources)
+			assert.Equal(t, tc.complete, snapshot.Confirmed)
+			require.NoError(t, db.First(job, "id = ?", job.ID).Error)
+			assert.Equal(t, tc.message, job.Message)
+			assert.Equal(t, "completed", job.Status)
+			assert.Empty(t, job.LeaseHash)
+			_, err = SubmitMonitorBrowserResult(device, job.ID, request)
+			require.Error(t, err, "completion cannot be replayed")
+			record, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", FlowID: "flow", Mode: "record"})
+			require.NoError(t, err)
+			polled, err = PollMonitorDevice(device, "", "")
+			require.NoError(t, err)
+			recordExecution := polled["job"].(MonitorExecution)
+			assert.Equal(t, record.ID, recordExecution.ID)
+			assert.Nil(t, recordExecution.BackupFlow)
+			encoded, err := common.Marshal(recordExecution)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), `"backup_flow"`)
+		})
+	}
 }
 
 func monitorTestOfficialConfig(t *testing.T) MonitorConfig {

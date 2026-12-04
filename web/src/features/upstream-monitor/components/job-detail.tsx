@@ -15,7 +15,10 @@ import {
   monitorQueryKey,
 } from '../api'
 import { monitorJobActive } from '../lib/jobs'
-import { formatMonitorMessage } from '../lib/task-messages'
+import {
+  confirmMonitorBackupMessage,
+  formatMonitorMessage,
+} from '../lib/task-messages'
 import type { MonitorConfig } from '../types'
 import { FlowSteps } from './flow-details'
 import { SnapshotReview } from './snapshot-review'
@@ -118,7 +121,9 @@ export function JobDetail(props: {
                   disabled={control.isPending}
                   onClick={() => control.mutate('resume')}
                 >
-                  {t('Continue after manual verification')}
+                  {job.message === confirmMonitorBackupMessage
+                    ? t('Continue on the backup site')
+                    : t('Continue after manual verification')}
                 </Button>
               )}
               {active && (

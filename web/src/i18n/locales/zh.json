@@ -1,5 +1,18 @@
 {
   "translation": {
+    "The backup origin must not also be an additional allowed origin": "备用地址不能同时列入额外允许的来源地址",
+    "Invalid monitor execution origin": "监控任务执行来源地址无效",
+    "Backup website origin": "备用网站来源地址",
+    "Optional. Used for collection when the primary site is unavailable.": "选填。主站不可用时使用此地址采集。",
+    "Use HTTPS or loopback HTTP without a path, query, fragment or credentials": "请使用 HTTPS 或本机回环 HTTP 地址，不含路径、查询参数、片段或凭据",
+    "The backup origin must differ from the primary origin": "备用地址必须与主站地址不同",
+    "Data collection origin": "实际采集来源地址",
+    "Collection completed using the backup site": "已使用备用站点完成采集",
+    "Primary site is unavailable; switching to the backup site": "主站不可用，正在切换到备用站点",
+    "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site": "主站不可用；请确认已完成的操作可以重复执行，再继续使用备用站点",
+    "Backup site is unavailable": "备用站点不可用",
+    "The task website is unavailable": "任务网站不可用",
+    "Continue on the backup site": "继续使用备用站点",
     "Site documents": "站点文档",
     "Document unavailable": "文档不可用",
     "This document address is already in use": "该文档地址已被使用",

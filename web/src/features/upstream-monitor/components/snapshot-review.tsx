@@ -35,6 +35,12 @@ export function SnapshotReview(props: {
           </p>
           <CopyButton value={value} aria-label={t('Copy structured data')} />
         </div>
+        {props.snapshot.data.execution_origin && (
+          <p className='text-muted-foreground text-sm wrap-anywhere'>
+            {t('Data collection origin')}:{' '}
+            {props.snapshot.data.execution_origin}
+          </p>
+        )}
         <SnapshotPricingStatus
           data={props.snapshot.data}
           coreComplete={usable}

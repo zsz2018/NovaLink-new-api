@@ -5,44 +5,74 @@ import { validMonitorEstimateIdentity } from './official-estimates'
 
 const origin = z
   .string()
-  .url({ error: () => t('Enter a valid URL') })
+  .trim()
   .refine(
     (value) => {
-      const url = new URL(value)
-      return (
-        ['https:', 'http:'].includes(url.protocol) &&
-        !url.username &&
-        !url.password &&
-        url.pathname === '/' &&
-        !url.search &&
-        !url.hash
-      )
+      if (!/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(value)) return false
+      try {
+        const url = new URL(value)
+        return (
+          url.protocol === 'https:' ||
+          (url.protocol === 'http:' &&
+            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+        )
+      } catch {
+        return false
+      }
     },
-    { error: () => t('Enter a website origin without a path or credentials') }
+    {
+      error: () =>
+        t(
+          'Use HTTPS or loopback HTTP without a path, query, fragment or credentials'
+        ),
+    }
   )
+  .transform((value) => new URL(value).origin)
 
-export const siteSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, { error: () => t('This field is required') }),
-  origin,
-  allowed_origins: z.string().refine(
+export const siteSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, { error: () => t('This field is required') }),
+    origin,
+    backup_origin: z
+      .string()
+      .trim()
+      .pipe(z.union([origin, z.literal('')])),
+    allowed_origins: z.string().refine(
+      (value) =>
+        value
+          .split('\n')
+          .filter((line) => line.trim())
+          .every((line) => origin.safeParse(line.trim()).success),
+      { error: () => t('Enter one valid origin per line') }
+    ),
+    currency: z
+      .string()
+      .trim()
+      .min(1, { error: () => t('This field is required') }),
+    fx_rate: z
+      .number({ error: () => t('Enter a valid number') })
+      .positive({ error: () => t('Enter a number greater than zero') }),
+  })
+  .refine((value) => value.backup_origin !== value.origin, {
+    path: ['backup_origin'],
+    error: () => t('The backup origin must differ from the primary origin'),
+  })
+  .refine(
     (value) =>
-      value
-        .split('\n')
-        .filter((line) => line.trim())
-        .every((line) => origin.safeParse(line.trim()).success),
-    { error: () => t('Enter one valid origin per line') }
-  ),
-  currency: z
-    .string()
-    .trim()
-    .min(1, { error: () => t('This field is required') }),
-  fx_rate: z
-    .number({ error: () => t('Enter a valid number') })
-    .positive({ error: () => t('Enter a number greater than zero') }),
-})
+      !value.backup_origin ||
+      !value.allowed_origins.split('\n').some((line) => {
+        const parsed = origin.safeParse(line)
+        return parsed.success && parsed.data === value.backup_origin
+      }),
+    {
+      path: ['backup_origin'],
+      error: () =>
+        t('The backup origin must not also be an additional allowed origin'),
+    }
+  )
 export const accountSchema = z
   .object({
     name: z

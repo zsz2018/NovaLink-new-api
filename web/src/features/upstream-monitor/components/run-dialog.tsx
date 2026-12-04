@@ -92,7 +92,7 @@ export function RunDialog(props: {
     meta: { errorToast: false },
   })
   const setup = setupQuery.isError ? undefined : setupQuery.data?.[deviceID]
-  const authorized = monitorSiteAuthorized(site, setup)
+  const authorized = monitorSiteAuthorized(site, setup, mode)
   const setupBlocked = mode === 'record' && !setup?.sidebar_open
   let setupHint = t(
     'Waiting for browser status. Open the extension side panel or update the extension if no status appears.'

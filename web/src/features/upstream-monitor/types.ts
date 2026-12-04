@@ -3,6 +3,7 @@ export interface MonitorSite {
   id: string
   name: string
   origin: string
+  backup_origin?: string
   allowed_origins: string[]
   currency: string
   fx_rate: number
@@ -255,6 +256,7 @@ export interface MonitorOfficialCatalog {
   entries: MonitorOfficialCatalogEntry[]
 }
 export interface MonitorData {
+  execution_origin?: string
   pricing_status?: 'available' | 'partial' | 'unavailable'
   schema_version?: 1
   sources?: MonitorResultSource[]

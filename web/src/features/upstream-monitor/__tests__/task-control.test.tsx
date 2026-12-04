@@ -147,6 +147,12 @@ describe('browser task messages', () => {
       await translations.changeLanguage(language)
       for (const message of [
         'Task exceeded its 30-minute execution limit',
+        'Collection completed using the backup site',
+        'Primary site is unavailable; switching to the backup site',
+        'Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site',
+        'Backup site is unavailable',
+        'The task website is unavailable',
+        'Invalid monitor execution origin',
         'Flow draft updated in the browser sidebar',
         'Browser lease expired',
         'Browser executor restarted; interrupted task was stopped',
@@ -183,6 +189,8 @@ describe('browser task messages', () => {
       '',
       'Saved successfully',
       'Task exceeded its 30-minute execution limit: upstream details',
+      'Backup site is unavailable: operator note',
+      'Primary site is unavailable; switching to the backup site\n',
       'Executing step 1: <img src=x onerror=alert(1)>',
       'Executing step 1: toString',
       'Executing step 501: click',
@@ -285,6 +293,30 @@ describe('browser task messages', () => {
 })
 
 describe('browser task controls', () => {
+  test('backup replay confirmation displays the exact diagnostic and resumes with an explicit backup action', async () => {
+    const user = userEvent.setup()
+    const translations = await taskMessagesI18n()
+    const message =
+      'Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site'
+    renderJob(
+      {
+        job: { ...job, mode: 'collect', status: 'awaiting_user', message },
+        recorded_steps: [],
+      },
+      vi.fn(),
+      translations
+    )
+    const resume = await screen.findByRole('button', {
+      name: 'Continue on the backup site',
+    })
+    expect(screen.getByText(new RegExp(message))).toBeVisible()
+    await act(() => translations.changeLanguage('zhCN'))
+    expect(resume).toHaveAccessibleName('继续使用备用站点')
+    await user.click(resume)
+    await waitFor(() =>
+      expect(api.controlMonitorJob).toHaveBeenCalledWith(job.id, 'resume')
+    )
+  })
   test('retry opens the newly created task instead of leaving the failed task selected', async () => {
     const user = userEvent.setup()
     const onRetry = vi.fn()

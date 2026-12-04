@@ -29,20 +29,23 @@ export function SiteDialog(props: {
     defaultValues: {
       name: props.site?.name ?? '',
       origin: props.site?.origin ?? '',
+      backup_origin: props.site?.backup_origin ?? '',
       allowed_origins: props.site?.allowed_origins.join('\n') ?? '',
       currency: props.site?.currency ?? 'USD',
       fx_rate: props.site?.fx_rate ?? 1,
     },
   })
   const submit = async (values: SiteDraft) => {
+    const { backup_origin, ...fields } = values
     const site: MonitorSite = {
-      ...values,
+      ...fields,
       id: props.site?.id ?? newMonitorID(),
-      origin: values.origin.replace(/\/$/, ''),
+      ...(backup_origin ? { backup_origin } : {}),
       allowed_origins: values.allowed_origins
         .split('\n')
         .map((line) => line.trim())
-        .filter(Boolean),
+        .filter(Boolean)
+        .map((line) => new URL(line).origin),
     }
     const sites = [
       ...props.config.sites.filter((item) => item.id !== site.id),
@@ -94,6 +97,14 @@ export function SiteDialog(props: {
             label={t('Website origin')}
             description={t(
               'Use the website origin, for example https://provider.example.'
+            )}
+          />
+          <MonitorField
+            control={form.control}
+            name='backup_origin'
+            label={t('Backup website origin')}
+            description={t(
+              'Optional. Used for collection when the primary site is unavailable.'
             )}
           />
           <MonitorField

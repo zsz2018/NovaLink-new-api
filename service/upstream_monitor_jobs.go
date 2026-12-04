@@ -221,6 +221,11 @@ func CreateMonitorJob(request MonitorJobRequest) (*model.MonitorJob, error) {
 		if err := validateMonitorExtraction(flow.Extraction, site); err != nil {
 			return nil, err
 		}
+		if site.BackupOrigin != "" {
+			if _, err := monitorBackupFlow(flow, site); err != nil {
+				return nil, err
+			}
+		}
 	}
 	secrets, err := monitorSecrets()
 	if err != nil {
@@ -257,6 +262,7 @@ func monitorExecution(job *model.MonitorJob) (MonitorExecution, error) {
 	}
 	execution.ID = job.ID
 	execution.Account.OfficialEstimate = nil
+	execution.BackupFlow = nil
 	return execution, nil
 }
 
@@ -294,6 +300,13 @@ func PollMonitorDevice(device *model.MonitorDevice, jobID, leaseToken string) (m
 		return map[string]any{"job": nil}, nil
 	}
 	execution, err := monitorExecution(job)
+	if err == nil && execution.Mode == "collect" && execution.Site.BackupOrigin != "" {
+		var backup MonitorFlow
+		backup, err = monitorBackupFlow(execution.Flow, execution.Site)
+		if err == nil {
+			execution.BackupFlow = &backup
+		}
+	}
 	if err != nil {
 		model.DB.Model(job).Updates(map[string]any{"status": "failed", "message": "Unable to load execution credentials"})
 		return nil, err

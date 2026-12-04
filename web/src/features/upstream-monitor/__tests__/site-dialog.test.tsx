@@ -1,8 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
 import { SiteDialog } from '../components/site-dialog'
+import { SitesPanel } from '../components/sites-panel'
+import { siteSchema } from '../lib/config'
 import type { MonitorConfig, MonitorSite } from '../types'
 
 const site: MonitorSite = {
@@ -106,4 +108,164 @@ test('editing a site keeps a previously saved currency outside the preset list',
   await user.click(screen.getByRole('button', { name: 'Save' }))
 
   await waitFor(() => expect(onSave).toHaveBeenCalledWith(existingConfig))
+})
+
+test('a backup origin immediately follows the primary and saves trimmed normalized distinct origins', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  render(
+    <SiteDialog site={site} config={config} onSave={onSave} onClose={vi.fn()} />
+  )
+  expect(
+    screen.getAllByRole('textbox').map((input) => input.getAttribute('name'))
+  ).toEqual(['name', 'origin', 'backup_origin', 'allowed_origins'])
+  await user.clear(screen.getByRole('textbox', { name: 'Website origin' }))
+  await user.type(
+    screen.getByRole('textbox', { name: 'Website origin' }),
+    '  https://PROVIDER.example:443/  '
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Backup website origin' }),
+    '  https://BACKUP.example:443/  '
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(onSave).toHaveBeenCalledWith({
+      ...config,
+      sites: [{ ...site, backup_origin: 'https://backup.example' }],
+    })
+  )
+})
+
+test('clearing a saved backup removes it from the submitted configuration', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const savedSite = { ...site, backup_origin: 'https://backup.example' }
+  render(
+    <SiteDialog
+      site={savedSite}
+      config={{ ...config, sites: [savedSite] }}
+      onSave={onSave}
+      onClose={vi.fn()}
+    />
+  )
+  const backup = screen.getByRole('textbox', { name: 'Backup website origin' })
+  expect(backup).toHaveValue(savedSite.backup_origin)
+  await user.clear(backup)
+  await user.type(backup, '  ')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(onSave).toHaveBeenCalledWith({ ...config, sites: [site] })
+  )
+})
+
+test.each([
+  'https://PROVIDER.example:443/',
+  'http://backup.example',
+  'https://backup.example/path',
+  'https://backup.example/..',
+  'https://backup.example?',
+  'https://backup.example#',
+  'https://user:password@backup.example',
+  'https://backup.example\\path',
+  'not a URL',
+])(
+  'invalid backup %s prevents saving and identifies the backup field',
+  async (backupOrigin) => {
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    render(
+      <SiteDialog
+        site={site}
+        config={config}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />
+    )
+    const backup = screen.getByRole('textbox', {
+      name: 'Backup website origin',
+    })
+    await user.type(backup, backupOrigin)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(backup).toHaveAttribute('aria-invalid', 'true'))
+    const message =
+      backupOrigin === 'https://PROVIDER.example:443/'
+        ? 'The backup origin must differ from the primary origin'
+        : 'Use HTTPS or loopback HTTP without a path, query, fragment or credentials'
+    expect(screen.getByText(message)).toBeVisible()
+    expect(onSave).not.toHaveBeenCalled()
+  }
+)
+
+test('a backup matching a normalized additional origin blocks saving with a backup field error', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn()
+  render(
+    <SiteDialog
+      site={{ ...site, allowed_origins: ['https://backup.example'] }}
+      config={config}
+      onSave={onSave}
+      onClose={vi.fn()}
+    />
+  )
+  const backup = screen.getByRole('textbox', { name: 'Backup website origin' })
+  await user.type(backup, 'https://BACKUP.example:443/')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(
+    await screen.findByText(
+      'The backup origin must not also be an additional allowed origin'
+    )
+  ).toBeVisible()
+  expect(backup).toHaveAttribute('aria-invalid', 'true')
+  expect(onSave).not.toHaveBeenCalled()
+})
+
+test.each([
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://[::1]:3000',
+])('loopback backup %s is accepted for development', (backupOrigin) => {
+  expect(
+    siteSchema.parse({
+      ...site,
+      backup_origin: backupOrigin,
+      allowed_origins: '',
+    }).backup_origin
+  ).toBe(backupOrigin)
+})
+
+test('site rows display a configured backup below its primary and omit the label for sites without backups', () => {
+  render(
+    <SitesPanel
+      state={{
+        config: {
+          ...config,
+          sites: [
+            { ...site, backup_origin: 'https://backup.example' },
+            {
+              ...site,
+              id: 'other',
+              name: 'Other',
+              origin: 'https://other.example',
+            },
+          ],
+        },
+        devices: [],
+        jobs: [],
+        snapshots: [],
+        channels: [],
+        groups: {},
+        profit_rows: [],
+        key_ready: true,
+      }}
+      onSave={vi.fn()}
+      onRun={vi.fn()}
+    />
+  )
+  const row = screen.getByRole('row', { name: /Provider/ })
+  const primary = within(row).getByText(site.origin)
+  expect(primary.nextElementSibling).toHaveTextContent(
+    'Backup website origin: https://backup.example'
+  )
+  expect(screen.getAllByText(/Backup website origin:/)).toHaveLength(1)
 })

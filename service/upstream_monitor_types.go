@@ -22,6 +22,7 @@ type MonitorSite struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Origin         string   `json:"origin"`
+	BackupOrigin   string   `json:"backup_origin,omitempty"`
 	AllowedOrigins []string `json:"allowed_origins"`
 	Currency       string   `json:"currency"`
 	FXRate         float64  `json:"fx_rate"` // reporting currency per site currency
@@ -312,12 +313,13 @@ type MonitorResultSource struct {
 }
 
 type MonitorBatchResult struct {
-	SchemaVersion int                   `json:"schema_version"`
-	FlowRevision  int64                 `json:"flow_revision"`
-	Data          MonitorData           `json:"data"`
-	Sources       []MonitorResultSource `json:"sources"`
-	Complete      bool                  `json:"complete"`
-	Missing       []string              `json:"missing"`
+	ExecutionOrigin string                `json:"execution_origin"`
+	SchemaVersion   int                   `json:"schema_version"`
+	FlowRevision    int64                 `json:"flow_revision"`
+	Data            MonitorData           `json:"data"`
+	Sources         []MonitorResultSource `json:"sources"`
+	Complete        bool                  `json:"complete"`
+	Missing         []string              `json:"missing"`
 }
 
 type MonitorResultRequest struct {
@@ -419,16 +421,17 @@ type MonitorTopup struct {
 }
 
 type MonitorData struct {
-	SchemaVersion int                   `json:"schema_version,omitempty"`
-	Sources       []MonitorResultSource `json:"sources,omitempty"`
-	Missing       []string              `json:"missing,omitempty"`
-	AccountID     string                `json:"account_id"` // upstream identity, not internal ID
-	Balances      []MonitorBalance      `json:"balances"`
-	Groups        []MonitorGroup        `json:"groups"`
-	Models        []MonitorModelPrice   `json:"models"`
-	Topups        []MonitorTopup        `json:"topups"`
-	Warnings      []string              `json:"warnings"`
-	PricingStatus string                `json:"pricing_status,omitempty"`
+	ExecutionOrigin string                `json:"execution_origin,omitempty"`
+	SchemaVersion   int                   `json:"schema_version,omitempty"`
+	Sources         []MonitorResultSource `json:"sources,omitempty"`
+	Missing         []string              `json:"missing,omitempty"`
+	AccountID       string                `json:"account_id"` // upstream identity, not internal ID
+	Balances        []MonitorBalance      `json:"balances"`
+	Groups          []MonitorGroup        `json:"groups"`
+	Models          []MonitorModelPrice   `json:"models"`
+	Topups          []MonitorTopup        `json:"topups"`
+	Warnings        []string              `json:"warnings"`
+	PricingStatus   string                `json:"pricing_status,omitempty"`
 }
 
 type MonitorJobRequest struct {
@@ -460,6 +463,7 @@ type MonitorExecution struct {
 	Site       MonitorSite    `json:"site"`
 	Account    MonitorAccount `json:"account"`
 	Flow       MonitorFlow    `json:"flow"`
+	BackupFlow *MonitorFlow   `json:"backup_flow,omitempty"` // Derived only for collect poll responses; never frozen.
 }
 
 type MonitorProfitRow struct {
