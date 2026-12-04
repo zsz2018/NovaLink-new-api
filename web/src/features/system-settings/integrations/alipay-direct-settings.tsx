@@ -91,7 +91,7 @@ function GatewayForm(props: { config: Configuration }) {
           <Alert>
             <AlertDescription>
               {t(
-                'Configure ALIPAY_DIRECT_KEY on the server before enabling Alipay.'
+                'Configure PAYMENT_CREDENTIAL_KEY on the server before enabling Alipay.'
               )}
             </AlertDescription>
           </Alert>

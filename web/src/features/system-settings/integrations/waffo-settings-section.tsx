@@ -34,7 +34,6 @@ import { Textarea } from '@/components/ui/textarea'
 import { SettingsSwitchField } from '../components/settings-form-layout'
 
 export interface WaffoSettingsValues {
-  WaffoEnabled: boolean
   WaffoApiKey: string
   WaffoPrivateKey: string
   WaffoPublicCert: string
@@ -161,12 +160,6 @@ export function WaffoSettingsSection({
         </Alert>
 
         <div className='grid gap-4 sm:grid-cols-2'>
-          <SettingsSwitchField
-            checked={values.WaffoEnabled}
-            onCheckedChange={(v) => onValueChange('WaffoEnabled', v)}
-            label={t('Enable Waffo')}
-            className='py-0'
-          />
           <SettingsSwitchField
             checked={values.WaffoSandbox}
             onCheckedChange={(v) => onValueChange('WaffoSandbox', v)}

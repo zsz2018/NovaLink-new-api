@@ -78,7 +78,13 @@ import {
   mergeEpayChannels,
   validateEpayChannels,
 } from './epay-channels'
+import { PaymentGatewayLifecycle } from './payment-gateway-lifecycle'
 import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
+import {
+  paymentGatewayStatusKey,
+  usePaymentGatewayLifecycle,
+  type Gateway,
+} from './use-payment-gateway-lifecycle'
 import {
   formatJsonForEditor,
   getJsonError,
@@ -198,7 +204,6 @@ const paymentSchema = z.object({
       })
     }
   }),
-  WaffoEnabled: z.boolean(),
   WaffoApiKey: z.string(),
   WaffoPrivateKey: z.string(),
   WaffoPublicCert: z.string(),
@@ -285,7 +290,13 @@ export function PaymentSettingsSection({
     [initialFormValues]
   )
 
-  const [paymentTab, setPaymentTab] = React.useState('general')
+  const [paymentTab, setPaymentTab] = React.useState<
+    Gateway | 'general' | 'alipay-direct'
+  >('general')
+  const [clearRevision, setClearRevision] = React.useState(0)
+  const lifecycle = usePaymentGatewayLifecycle(() =>
+    setClearRevision((revision) => revision + 1)
+  )
   const [payMethodsVisualMode, setPayMethodsVisualMode] = React.useState(true)
   const [amountOptionsVisualMode, setAmountOptionsVisualMode] =
     React.useState(true)
@@ -310,7 +321,7 @@ export function PaymentSettingsSection({
 
   React.useEffect(() => {
     setWaffoPayMethods(parseWaffoPayMethods(waffoDefaultValues.WaffoPayMethods))
-  }, [waffoDefaultValues.WaffoPayMethods])
+  }, [clearRevision, waffoDefaultValues.WaffoPayMethods])
 
   React.useEffect(() => {
     const nextBinding = {
@@ -319,7 +330,11 @@ export function PaymentSettingsSection({
     }
     setWaffoPancakeSelection(nextBinding)
     setWaffoPancakeSavedBinding(nextBinding)
-  }, [waffoPancakeProvisionedProductID, waffoPancakeProvisionedStoreID])
+  }, [
+    clearRevision,
+    waffoPancakeProvisionedProductID,
+    waffoPancakeProvisionedStoreID,
+  ])
 
   const complianceStatements = React.useMemo(
     () => [
@@ -462,9 +477,9 @@ export function PaymentSettingsSection({
       AmountDiscount: formatJsonForEditor(parsedDefaults.AmountDiscount),
       CreemProducts: formatJsonForEditor(parsedDefaults.CreemProducts),
     })
-  }, [defaultsSignature, form])
+  }, [clearRevision, defaultsSignature, form])
 
-  const onSubmit = async (values: PaymentFormValues) => {
+  const saveSettings = async (values: PaymentFormValues) => {
     const sanitized = {
       CustomAmount: JSON.stringify(values.CustomAmount),
       PayAddress: removeTrailingSlash(values.PayAddress),
@@ -492,7 +507,6 @@ export function PaymentSettingsSection({
       CreemWebhookSecret: values.CreemWebhookSecret.trim(),
       CreemTestMode: values.CreemTestMode,
       CreemProducts: values.CreemProducts.trim(),
-      WaffoEnabled: values.WaffoEnabled,
       WaffoSandbox: values.WaffoSandbox,
       WaffoMerchantId: values.WaffoMerchantId.trim(),
       WaffoCurrency: values.WaffoCurrency.trim() || 'USD',
@@ -540,7 +554,6 @@ export function PaymentSettingsSection({
       CreemWebhookSecret: initialRef.current.CreemWebhookSecret.trim(),
       CreemTestMode: initialRef.current.CreemTestMode,
       CreemProducts: initialRef.current.CreemProducts.trim(),
-      WaffoEnabled: initialRef.current.WaffoEnabled,
       WaffoSandbox: initialRef.current.WaffoSandbox,
       WaffoMerchantId: initialRef.current.WaffoMerchantId.trim(),
       WaffoCurrency: initialRef.current.WaffoCurrency.trim() || 'USD',
@@ -589,7 +602,10 @@ export function PaymentSettingsSection({
       })
     }
 
-    if (sanitized.EpayPlatformPublicKey !== initial.EpayPlatformPublicKey) {
+    if (
+      sanitized.EpayPlatformPublicKey &&
+      sanitized.EpayPlatformPublicKey !== initial.EpayPlatformPublicKey
+    ) {
       updates.push({
         key: 'payment_setting.epay_platform_public_key',
         value: sanitized.EpayPlatformPublicKey,
@@ -721,10 +737,6 @@ export function PaymentSettingsSection({
       updates.push({ key: 'CreemProducts', value: sanitized.CreemProducts })
     }
 
-    if (sanitized.WaffoEnabled !== initial.WaffoEnabled) {
-      updates.push({ key: 'WaffoEnabled', value: sanitized.WaffoEnabled })
-    }
-
     if (sanitized.WaffoSandbox !== initial.WaffoSandbox) {
       updates.push({ key: 'WaffoSandbox', value: sanitized.WaffoSandbox })
     }
@@ -753,11 +765,11 @@ export function PaymentSettingsSection({
       updates.push({ key: 'WaffoReturnUrl', value: sanitized.WaffoReturnUrl })
     }
 
-    if (sanitized.WaffoPublicCert !== initial.WaffoPublicCert) {
+    if (sanitized.WaffoPublicCert) {
       updates.push({ key: 'WaffoPublicCert', value: sanitized.WaffoPublicCert })
     }
 
-    if (sanitized.WaffoSandboxPublicCert !== initial.WaffoSandboxPublicCert) {
+    if (sanitized.WaffoSandboxPublicCert) {
       updates.push({
         key: 'WaffoSandboxPublicCert',
         value: sanitized.WaffoSandboxPublicCert,
@@ -867,9 +879,17 @@ export function PaymentSettingsSection({
     }
   }
 
+  const onSubmit = async (values: PaymentFormValues) => {
+    if (lifecycle.change.isPending) return
+    try {
+      await saveSettings(values)
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: paymentGatewayStatusKey })
+    }
+  }
+
   const currentFormValues = form.watch()
   const waffoValues: WaffoSettingsValues = {
-    WaffoEnabled: currentFormValues.WaffoEnabled,
     WaffoApiKey: currentFormValues.WaffoApiKey,
     WaffoPrivateKey: currentFormValues.WaffoPrivateKey,
     WaffoPublicCert: currentFormValues.WaffoPublicCert,
@@ -970,10 +990,19 @@ export function PaymentSettingsSection({
             <TabsTrigger value='epay'>Epay</TabsTrigger>
             <TabsTrigger value='stripe'>{t('Stripe')}</TabsTrigger>
             <TabsTrigger value='creem'>Creem</TabsTrigger>
-            <TabsTrigger value='waffo-pancake'>Waffo Pancake</TabsTrigger>
+            <TabsTrigger value='waffo_pancake'>Waffo Pancake</TabsTrigger>
             <TabsTrigger value='waffo'>Waffo</TabsTrigger>
           </TabsList>
         </div>
+        {paymentTab !== 'general' && paymentTab !== 'alipay-direct' && (
+          <PaymentGatewayLifecycle
+            key={paymentTab}
+            gateway={paymentTab}
+            lifecycle={lifecycle}
+            isSaving={updateOption.isPending || isSubmitting}
+            canEnable={complianceConfirmed}
+          />
+        )}
         <Form {...form}>
           <SettingsForm
             onSubmit={form.handleSubmit(onSubmit)}
@@ -987,6 +1016,7 @@ export function PaymentSettingsSection({
               <SettingsPageFormActions
                 onSave={form.handleSubmit(onSubmit)}
                 isSaving={updateOption.isPending || isSubmitting}
+                isSaveDisabled={lifecycle.change.isPending}
                 saveLabel='Save all settings'
               />
             )}
@@ -1874,10 +1904,11 @@ export function PaymentSettingsSection({
             </TabsContent>
 
             <TabsContent
-              value='waffo-pancake'
+              value='waffo_pancake'
               className={paymentTabContentClassName}
             >
               <WaffoPancakeSettingsSection
+                key={clearRevision}
                 defaultValues={waffoPancakeDefaultValues}
                 values={waffoPancakeValues}
                 onValueChange={setWaffoPancakeValue}

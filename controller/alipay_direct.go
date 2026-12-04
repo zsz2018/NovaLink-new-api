@@ -36,7 +36,7 @@ type alipayDirectPayRequest struct {
 }
 
 func alipayDirectAvailability() (bool, int64) {
-	if !isPaymentComplianceConfirmed() || model.DB == nil || !model.AlipayDirectKeyConfigured() {
+	if !isPaymentComplianceConfirmed() || model.DB == nil || !model.PaymentCredentialKeyConfigured() {
 		return false, 0
 	}
 	settings, err := model.GetAlipayDirectSettings()
@@ -176,7 +176,7 @@ func StartAlipayDirect(c *gin.Context) {
 			return
 		}
 		order, err = model.ReserveAlipayDirectOrder(quote)
-		if errors.Is(err, model.ErrAlipayDirectUnavailable) || errors.Is(err, model.ErrAlipayDirectKey) || errors.Is(err, model.ErrTopUpQuotaLimitExceeded) {
+		if errors.Is(err, model.ErrAlipayDirectUnavailable) || errors.Is(err, model.ErrPaymentCredentialKey) || errors.Is(err, model.ErrTopUpQuotaLimitExceeded) {
 			common.ApiErrorStatus(c, http.StatusOK, err, gin.H{"order_created": false})
 			return
 		}

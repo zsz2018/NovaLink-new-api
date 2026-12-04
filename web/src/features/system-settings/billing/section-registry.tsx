@@ -161,7 +161,6 @@ const BILLING_SECTIONS = [
           CreemProducts: settings.CreemProducts,
         }}
         waffoDefaultValues={{
-          WaffoEnabled: settings.WaffoEnabled ?? false,
           WaffoApiKey: settings.WaffoApiKey ?? '',
           WaffoPrivateKey: settings.WaffoPrivateKey ?? '',
           WaffoPublicCert: settings.WaffoPublicCert ?? '',

@@ -90,7 +90,7 @@ func GetOptions(c *gin.Context) {
 			continue
 		}
 		value := common.Interface2String(v)
-		isSensitiveKey := strings.HasSuffix(k, "Token") ||
+		isSensitiveKey := model.IsPaymentCredentialOption(k) || model.PaymentGatewayStateOption(k) || strings.HasSuffix(k, "Token") ||
 			strings.HasSuffix(k, "Secret") ||
 			strings.HasSuffix(k, "Key") ||
 			strings.HasSuffix(k, "secret") ||
@@ -189,6 +189,10 @@ func UpdateOption(c *gin.Context) {
 	err := common.DecodeJson(c.Request.Body, &option)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if model.PaymentGatewayStateOption(option.Key) {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	switch option.Value.(type) {

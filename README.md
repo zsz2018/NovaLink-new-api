@@ -101,11 +101,50 @@ NovaLink 基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) �
 
 使用 [NovaLink 发布页](https://github.com/zsz2018/NovaLink-new-api/releases)中与部署平台匹配的产物，或从本仓库源码构建。使用 Docker 可在仓库根目录执行 `docker build -t novalink-new-api:local .`，然后将 [Compose 配置](./docker-compose.yml) 中 `new-api` 服务的 `image` 改为该本地镜像。下方上游快速开始中的 `calciumion/new-api:latest` 提供 New API 的上游功能。
 
-安装上游采集功能时，为所有后端节点配置同一持久 `UPSTREAM_MONITOR_KEY`。首次配置可用 `openssl rand -base64 32` 生成密钥，密钥与数据库分别备份。已保存凭据的实例应继续使用原密钥。升级复用同一数据库的部署时，先备份数据，并停止旧版本中仍在处理钱包写入的实例。
+#### 部署时需要保留的配置
 
-官方支付宝在「系统设置 → 计费 → 支付网关 → 支付宝（AI付）」配置。启用正式收款前配置公网 HTTPS 站点地址，为每个后端节点设置同一持久的 `ALIPAY_DIRECT_KEY`。可用 `openssl rand -base64 32` 生成密钥，并与数据库分别备份。每个生产商户需开通对应支付宝产品。网页收款可使用支付宝收银台，站内二维码需要当面付权限，嵌入式付款页需要在实际站点和商户下验证。
+首次部署可从 [.env.example](./.env.example) 复制一份部署用 `.env`。已有部署在原文件中逐项补齐，升级、恢复或迁移时带上原有配置。仓库的 [正式 Compose 模板](./docker-compose.yml) 和 [开发 Compose 模板](./docker-compose.dev.yml) 都会从 `.env` 向应用容器传入下表的四个密钥。自建 Compose 文件也需要在 `environment` 中显式映射所用变量。若终端中已导出同名变量，Compose 会优先使用终端里的值。
 
-支付宝付款通知通过 `/api/alipay-direct/notify` 接收。订单超过「自动查单延迟」仍待支付时，后台会向支付宝查询，默认延迟 5 分钟。管理员也可在「支付宝订单」按站内订单号或支付宝交易号主动查单。用尚未同步的支付宝交易号查询时，需选中该笔交易的商户。订单列表显示首次确认支付的来源（验签回调或验签查单）。沙箱订单可在后台独立发起，本地没有 HTTPS 站点地址时可通过主动查单确认支付。沙箱订单不会增加正式钱包余额或套餐权益。
+| 密钥 | 什么时候需要 | 重启、升级与多节点 |
+| --- | --- | --- |
+| `SESSION_SECRET` | 生产环境单节点和多节点都应设置。首次可用 `openssl rand -hex 32` 生成 | 所有节点使用同一个值。留空时每次启动生成临时值，改值会使现有登录和临时鉴权凭证失效 |
+| `CRYPTO_SECRET` | 可留空，程序默认沿用 `SESSION_SECRET`。已有单独配置时保留原值 | 共用 Redis 或共同处理任务附件的节点使用相同的有效值。变更会使旧缓存摘要和已签发的任务附件链接失效 |
+| `UPSTREAM_MONITOR_KEY` | 启用上游监控时配置，用于加密站点凭据。首次运行 `openssl rand -base64 32` | 继续使用同一批凭据的实例必须沿用原值，否则无法解密 |
+| `PAYMENT_CREDENTIAL_KEY` | 使用任一支付网关（含支付宝 AI付沙箱）时配置，用于加密当前及历史支付凭据。首次另行运行 `openssl rand -base64 32` | 继续使用同一数据库的节点沿用原值。丢失或替换会影响收款、历史订单查单和回调 |
+
+两个功能密钥各自独立生成，保留完整 Base64 输出和末尾的 `=`。密钥与数据库分别备份，部署用 `.env` 保存在受限位置。
+
+| 部署配置 | 怎么填和怎么保留 |
+| --- | --- |
+| `SQL_DSN`、`SQLITE_PATH`、`LOG_SQL_DSN` | 保留主库连接和数据卷。未设 `SQL_DSN` 时使用 SQLite，保留原 SQLite 数据文件和路径。配置了独立日志库时单独备份该库。多个应用节点共用同一个主数据库 |
+| `REDIS_CONN_STRING` | 使用 Redis 时保存原连接配置。Compose 内置 Redis 的密码要与连接串一致。共享 Redis 的节点应指向同一实例和逻辑库 |
+| 内置数据库和 Redis 的密码 | 首次正式部署时替换 Compose 中的示例密码，并同步修改 `SQL_DSN` 和 `REDIS_CONN_STRING`。已有数据库要先在数据库中更新账号密码，再同步连接配置。改 `POSTGRES_PASSWORD` 或 `MYSQL_ROOT_PASSWORD` 环境变量不会替已初始化的数据库改密码 |
+| `SESSION_COOKIE_SECURE`、`SESSION_COOKIE_TRUSTED_URL` | 公网 HTTPS 控制台使用 `true`，并填实际浏览器访问的精确 HTTPS Origin，多个地址用英文逗号分隔。本地 HTTP 用 `false`，可信源留空。开发模板默认使用本地 HTTP |
+| `TRUSTED_PROXIES` | 按实际网络填写可信反向代理 IP/CIDR，直连可设 `none`。迁移后代理地址变化时更新 |
+| `NODE_TYPE`、`NODE_NAME` | 单节点用 `master`。多节点保留一个 `master` 负责迁移与主节点任务，其余设置 `slave`。`NODE_NAME` 为审计名称，每个节点使用独立且稳定的名称 |
+
+正式模板从 `.env` 注入会话 HTTPS、可信代理和节点相关变量。数据库与 Redis 连接则按模板现有写法在对应服务的配置及应用 `environment` 中同步设置。更改环境变量后需重建应用容器。升级前备份数据库和持久化挂载，先停止旧版钱包及支付写入实例。支付网关的商户配置和站点「服务器地址」在管理后台保存，迁移时随数据库恢复；域名变更后更新站点地址和反向代理配置。
+
+#### Docker 部署支付宝 AI付
+
+1. **使用包含统一支付凭据功能的 NovaLink 镜像。** 在源码根目录执行 `docker build -t novalink-new-api:local .`。将 [docker-compose.yml](./docker-compose.yml) 中 `services.new-api.image` 的上游镜像 `calciumion/new-api:latest` 改为该镜像。也可以填写同版本的自有镜像名。
+2. **在 Compose 文件同目录的 `.env` 配置密钥。** 首次生成统一支付密钥时运行 `openssl rand -base64 32`，把完整输出填到 `PAYMENT_CREDENTIAL_KEY=` 后，保留末尾的 `=`。已经使用统一密钥的部署沿用原值。站点没有支付凭据或历史支付凭据时可以留空。已有 v1.11.0 支付配置的部署按下方步骤迁移。
+3. **确认 Compose 将变量传给容器。** 仓库的正式和开发 Compose 模板都已配置映射。如果使用自建 Compose 文件，在 `services.new-api.environment` **现有列表内**加上这一行，不要新建第二个 `environment`。宿主机 `.env` 只提供 Compose 的变量替换，缺少映射时不会自动传进容器。
+
+   ```yaml
+   - "PAYMENT_CREDENTIAL_KEY=${PAYMENT_CREDENTIAL_KEY:-}"
+   ```
+
+4. **应用配置。** 在部署目录执行 `docker compose --env-file .env config -q` 检查配置。从旧版升级时先备份数据库，停止仍在处理付款和钱包写入的旧版实例。首次启动执行 `docker compose --env-file .env up -d`；数据库和 Redis 已运行、只需更新应用容器时执行 `docker compose --env-file .env up -d --no-deps --force-recreate new-api`。单独执行 `docker compose restart new-api` 不会重新读取环境变量。不需要删除数据库卷。
+5. **在管理后台配置并验证。** 打开「系统设置 → 计费与支付 → 支付网关 → 支付宝（AI付）」，确认未再提示缺少密钥，然后添加商户。正式收款需确认支付合规，将站点的「服务器地址」设置为公网 HTTPS 地址，让反向代理把 `/api/alipay-direct/notify` 转发到应用，并配置已开通对应产品的生产商户后再开启网关。站内二维码需要当面付权限；不支持时可跳转到支付宝收银台。沙箱可用 [docker-compose.dev.yml](./docker-compose.dev.yml) 进行本地测试，无公网 HTTPS 时可通过查单确认，不会增加正式钱包余额或套餐权益。
+
+**升级和迁移**
+
+- 所有共用数据库的节点使用同一个持久的 `PAYMENT_CREDENTIAL_KEY`。密钥与数据库分别备份。
+- 升级已有部署时先停止旧实例，备份数据库，并配置 `PAYMENT_CREDENTIAL_KEY`。主节点启动时会加密旧版网关保存的支付凭据，主节点启动成功后再启动从节点。
+- 升级后，易支付、Stripe、Creem、Waffo 和 Waffo Pancake 默认暂停接新单。新订单绑定创建时的凭据版本。旧版订单沿用升级时保留的可用验证配置，旧版从未记录的更早凭据版本无法恢复。在后台核对配置并显式启用需要的网关。修改收款配置会再次暂停接新单。
+
+订单超过「自动查单延迟」仍待支付时，后台会向支付宝查询，默认延迟 5 分钟。管理员也可在「支付宝订单」按站内订单号或支付宝交易号主动查单。用尚未同步的支付宝交易号查询时，需选中该笔交易的商户。订单列表显示首次确认支付的来源（验签回调或验签查单）。
 
 ---
 
@@ -326,7 +365,7 @@ git clone https://github.com/QuantumNous/new-api.git
 cd new-api
 ```
 
-Before starting, edit `docker-compose.yml`: replace the database and Redis example passwords in both the services and connection strings, and set a persistent random `SESSION_SECRET` (generate one with `openssl rand -hex 32`). For an HTTPS console, configure `SESSION_COOKIE_SECURE=true` and `SESSION_COOKIE_TRUSTED_URL` with its exact public HTTPS origin.
+Before starting, edit the Compose file to replace the database and Redis example passwords in both the service settings and the connection strings. Set a persistent `SESSION_SECRET` in `.env` using a value generated by `openssl rand -hex 32`. For an HTTPS console, set `SESSION_COOKIE_SECURE=true` and set `SESSION_COOKIE_TRUSTED_URL` to the exact public HTTPS origin in the same `.env`. The repository's Compose template passes these values to the application container.
 
 ```bash
 docker compose up -d

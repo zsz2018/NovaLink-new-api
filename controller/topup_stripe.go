@@ -117,13 +117,6 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
 
-	payLink, err := genStripeLink(referenceId, user.StripeCustomer, user.Email, req.Amount, req.SuccessURL, req.CancelURL)
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create Checkout Session user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
-		paymentError(c, common.NewMessage("Failed to start payment"))
-		return
-	}
-
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          req.Amount,
@@ -134,10 +127,17 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	err = topUp.Insert()
+	err = topUp.InsertGatewayOrder(checkoutGateway(c).RevisionID)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
-		paymentError(c, common.NewMessage("Failed to create order"))
+		paymentGatewayOrderError(c, err)
+		return
+	}
+
+	payLink, err := genStripeLink(referenceId, user.StripeCustomer, user.Email, req.Amount, req.SuccessURL, req.CancelURL, checkoutGateway(c))
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create Checkout Session user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
+		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
 	logger.LogInfo(c.Request.Context(), common.LogText("Stripe top-up order created user_id=%d trade_no=%s amount=%d money=%.2f", id, referenceId, req.Amount, chargedMoney))
@@ -171,12 +171,6 @@ func RequestStripePay(c *gin.Context) {
 
 func StripeWebhook(c *gin.Context) {
 	ctx := c.Request.Context()
-	if !isStripeWebhookEnabled() {
-		logger.LogWarn(ctx, common.LogText("Stripe webhook rejected reason=webhook_disabled path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
-		c.AbortWithStatus(http.StatusForbidden)
-		return
-	}
-
 	payload, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("Stripe webhook failed to read request body path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
@@ -185,8 +179,18 @@ func StripeWebhook(c *gin.Context) {
 	}
 
 	signature := c.GetHeader("Stripe-Signature")
-	logger.LogInfo(ctx, common.LogText("Stripe webhook received request path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(payload)))
-	event, err := webhook.ConstructEventWithOptions(payload, signature, setting.StripeWebhookSecret, webhook.ConstructEventOptions{
+	var envelope stripe.Event
+	if common.Unmarshal(payload, &envelope) != nil || envelope.Data == nil {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	tradeNo := envelope.GetObjectValue("client_reference_id")
+	config, err := model.OrderPaymentGatewayConfiguration(model.PaymentProviderStripe, tradeNo, true, true)
+	if err != nil || config["StripeWebhookSecret"] == "" {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	event, err := webhook.ConstructEventWithOptions(payload, signature, config["StripeWebhookSecret"], webhook.ConstructEventOptions{
 		IgnoreAPIVersionMismatch: true,
 	})
 
@@ -196,6 +200,10 @@ func StripeWebhook(c *gin.Context) {
 		return
 	}
 
+	if !event.Livemode && (strings.HasPrefix(config["StripeApiSecret"], "sk_live_") || strings.HasPrefix(config["StripeApiSecret"], "rk_live_")) {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
 	callerIp := c.ClientIP()
 	logger.LogInfo(ctx, common.LogText("Stripe webhook signature verified event_type=%s client_ip=%s path=%q", string(event.Type), callerIp, c.Request.RequestURI))
 	var fulfillmentErr error
@@ -370,12 +378,10 @@ func sessionExpired(ctx context.Context, event stripe.Event) {
 //   - cancelURL: custom URL to redirect when payment is canceled (empty for default)
 //
 // Returns the checkout session URL or an error if the session creation fails.
-func genStripeLink(referenceId string, customerId string, email string, amount int64, successURL string, cancelURL string) (string, error) {
-	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
+func genStripeLink(referenceId string, customerId string, email string, amount int64, successURL string, cancelURL string, config model.PaymentGatewayConfiguration) (string, error) {
+	if !strings.HasPrefix(config.Values["StripeApiSecret"], "sk_") && !strings.HasPrefix(config.Values["StripeApiSecret"], "rk_") {
 		return "", errors.New("invalid Stripe API key")
 	}
-
-	stripe.Key = setting.StripeApiSecret
 
 	// Use custom URLs if provided, otherwise use defaults
 	if successURL == "" {
@@ -391,7 +397,7 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 		CancelURL:         stripe.String(cancelURL),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
-				Price:    stripe.String(setting.StripePriceId),
+				Price:    stripe.String(config.Values["StripePriceId"]),
 				Quantity: stripe.Int64(amount),
 			},
 		},
@@ -409,7 +415,9 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 		params.Customer = stripe.String(customerId)
 	}
 
-	result, err := session.New(params)
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: config.Values["StripeApiSecret"]}
+	result, err := client.New(params)
+	stopRejectedPaymentGateway(model.PaymentProviderStripe, config.RevisionID, err)
 	if err != nil {
 		return "", err
 	}

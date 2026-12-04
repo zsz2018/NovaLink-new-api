@@ -27,19 +27,26 @@ import (
 func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
 
-	epayMethods := []map[string]string{}
-	if complianceConfirmed && isEpayWebhookConfigured() {
-		epayMethods = epayPaymentMethods()
-	}
+	epayConfig := activePaymentGateway(model.PaymentProviderEpay, false)
+	epayMethods := epayConfiguredMethods(epayConfig.Values["PayMethods"])
+	stripeConfig := activePaymentGateway(model.PaymentProviderStripe, true)
+	creemConfig := activePaymentGateway(model.PaymentProviderCreem, true)
+	waffoConfig := activePaymentGateway(model.PaymentProviderWaffo, false)
+	pancakeConfig := activePaymentGateway(model.PaymentProviderWaffoPancake, true)
+	enableStripe, enableCreem := stripeConfig.RevisionID > 0, creemConfig.RevisionID > 0
+	enableWaffo, enableWaffoPancake := waffoConfig.RevisionID > 0, pancakeConfig.RevisionID > 0
+	stripeWallet := enableStripe && paymentGatewayConfigured(model.PaymentProviderStripe, stripeConfig.Values, false)
+	creemWallet := enableCreem && paymentGatewayConfigured(model.PaymentProviderCreem, creemConfig.Values, false)
+	pancakeWallet := enableWaffoPancake && paymentGatewayConfigured(model.PaymentProviderWaffoPancake, pancakeConfig.Values, false)
 	payMethods := []map[string]string{}
 	for _, gateway := range []struct {
 		enabled           bool
 		kind, name, color string
 		minimum           int
 	}{
-		{isStripeTopUpEnabled(), model.PaymentMethodStripe, "Stripe", "#635BFF", setting.StripeMinTopUp},
-		{isWaffoPancakeTopUpEnabled(), model.PaymentMethodWaffoPancake, "Waffo Pancake", "#F97316", setting.WaffoPancakeMinTopUp},
-		{isWaffoTopUpEnabled(), model.PaymentMethodWaffo, "Waffo (Global Payment)", "#3B82F6", setting.WaffoMinTopUp},
+		{stripeWallet, model.PaymentMethodStripe, "Stripe", "#635BFF", setting.StripeMinTopUp},
+		{pancakeWallet, model.PaymentMethodWaffoPancake, "Waffo Pancake", "#F97316", setting.WaffoPancakeMinTopUp},
+		{enableWaffo, model.PaymentMethodWaffo, "Waffo (Global Payment)", "#3B82F6", setting.WaffoMinTopUp},
 	} {
 		if !gateway.enabled {
 			continue
@@ -54,30 +61,31 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 		payMethods = append(payMethods, method)
 	}
-	enableWaffo := isWaffoTopUpEnabled()
-	enableWaffoPancake := isWaffoPancakeTopUpEnabled()
 	alipayEnabled, alipayMinimum := alipayDirectAvailability()
 	amountOptions, customAmount := operation_setting.GetTopUpAmountSettings()
 
 	data := gin.H{
-		"enable_online_topup":              len(epayMethods) > 0,
-		"epay_pay_methods":                 epayPaymentMethodsForWallet(epayMethods),
-		"enable_alipay_direct":             alipayEnabled,
-		"alipay_direct_min_topup":          alipayMinimum,
-		"enable_stripe_topup":              isStripeTopUpEnabled(),
-		"enable_creem_topup":               isCreemTopUpEnabled(),
-		"enable_waffo_topup":               enableWaffo,
-		"enable_waffo_pancake_topup":       enableWaffoPancake,
-		"enable_redemption":                complianceConfirmed,
-		"payment_compliance_confirmed":     complianceConfirmed,
-		"payment_compliance_terms_version": operation_setting.CurrentComplianceTermsVersion,
+		"enable_online_topup":               len(epayMethods) > 0,
+		"epay_pay_methods":                  epayPaymentMethodsForWallet(epayMethods),
+		"enable_alipay_direct":              alipayEnabled,
+		"alipay_direct_min_topup":           alipayMinimum,
+		"enable_stripe_topup":               stripeWallet,
+		"enable_creem_topup":                creemWallet,
+		"enable_waffo_topup":                enableWaffo,
+		"enable_waffo_pancake_topup":        pancakeWallet,
+		"enable_stripe_subscription":        enableStripe,
+		"enable_creem_subscription":         enableCreem,
+		"enable_waffo_pancake_subscription": enableWaffoPancake,
+		"enable_redemption":                 complianceConfirmed,
+		"payment_compliance_confirmed":      complianceConfirmed,
+		"payment_compliance_terms_version":  operation_setting.CurrentComplianceTermsVersion,
 		"waffo_pay_methods": func() any {
 			if enableWaffo {
 				return setting.GetWaffoPayMethods()
 			}
 			return nil
 		}(),
-		"creem_products":          setting.CreemProducts,
+		"creem_products":          creemConfig.Values["CreemProducts"],
 		"pay_methods":             payMethods,
 		"min_topup":               getMinTopup(),
 		"stripe_min_topup":        setting.StripeMinTopUp,
@@ -101,25 +109,40 @@ type AmountRequest struct {
 }
 
 func GetEpayClient() *epay.Client {
-	if operation_setting.PayAddress == "" || operation_setting.EpayId == "" {
+	payment := operation_setting.GetPaymentSetting()
+	return epayClientForConfig(map[string]string{
+		"PayAddress": operation_setting.PayAddress, "EpayId": operation_setting.EpayId, "EpayKey": operation_setting.EpayKey,
+		operation_setting.EpaySignTypeOptionKey:           payment.EpaySignType,
+		operation_setting.EpayMerchantPrivateKeyOptionKey: payment.EpayMerchantPrivateKey,
+		operation_setting.EpayPlatformPublicKeyOptionKey:  payment.EpayPlatformPublicKey,
+	})
+}
+
+func epayClientForConfig(values map[string]string) *epay.Client {
+	if values["PayAddress"] == "" || values["EpayId"] == "" {
 		return nil
 	}
-	config := &epay.Config{
-		PartnerID: operation_setting.EpayId,
-		Key:       operation_setting.EpayKey,
-	}
-	if paymentSetting := operation_setting.GetPaymentSetting(); paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
+	config := &epay.Config{PartnerID: values["EpayId"], Key: values["EpayKey"]}
+	if values[operation_setting.EpaySignTypeOptionKey] == operation_setting.EpaySignTypeRSA {
 		config.SignType = epay.SignTypeRSA
-		config.MerchantPrivateKey = paymentSetting.EpayMerchantPrivateKey
-		config.PlatformPublicKey = paymentSetting.EpayPlatformPublicKey
-	} else if operation_setting.EpayKey == "" {
+		config.MerchantPrivateKey = values[operation_setting.EpayMerchantPrivateKeyOptionKey]
+		config.PlatformPublicKey = values[operation_setting.EpayPlatformPublicKeyOptionKey]
+	} else if config.Key == "" {
 		return nil
 	}
-	withUrl, err := epay.NewClient(config, operation_setting.PayAddress)
+	client, err := epay.NewClient(config, values["PayAddress"])
 	if err != nil {
 		return nil
 	}
-	return withUrl
+	return client
+}
+
+func epayOrderClient(tradeNo string, subscription bool) *epay.Client {
+	values, err := model.OrderPaymentGatewayConfiguration(model.PaymentProviderEpay, tradeNo, !subscription, subscription)
+	if err != nil {
+		return nil
+	}
+	return epayClientForConfig(values)
 }
 
 func epayCallbackPartnerMatches(client *epay.Client, params map[string]string) bool {
@@ -276,10 +299,7 @@ func rejectInvalidWalletTopUp(c *gin.Context, userId int, amount int64) bool {
 }
 
 func RequestEpay(c *gin.Context) {
-	if !isEpayTopUpEnabled() {
-		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
-		return
-	}
+	config := checkoutGateway(c).Values
 	var req EpayRequest
 	err := c.ShouldBindJSON(&req)
 	if err != nil {
@@ -306,7 +326,7 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 
-	method, available := epayPaymentMethod(req.PaymentMethod)
+	method, available := findEpayMethod(epayConfiguredMethods(config["PayMethods"]), req.PaymentMethod)
 	if !available {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
@@ -322,7 +342,7 @@ func RequestEpay(c *gin.Context) {
 	notifyUrl, _ := url.Parse(callBackAddress + "/api/user/epay/notify")
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("USR%dNO%s", id, tradeNo)
-	client := GetEpayClient()
+	client := epayClientForConfig(config)
 	if client == nil {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
@@ -357,13 +377,13 @@ func RequestEpay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	err = topUp.Insert()
+	err = topUp.InsertGatewayOrder(checkoutGateway(c).RevisionID)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
-		paymentError(c, common.NewMessage("Failed to create order"))
+		paymentGatewayOrderError(c, err)
 		return
 	}
-	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))
+	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f", id, tradeNo, req.PaymentMethod, req.Amount, payMoney))
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": params, "url": uri})
 }
 
@@ -410,12 +430,6 @@ func UnlockOrder(tradeNo string) {
 }
 
 func EpayNotify(c *gin.Context) {
-	if !isEpayWebhookEnabled() {
-		logger.LogWarn(c.Request.Context(), common.LogText("Epay webhook rejected reason=webhook_disabled path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
-		_, _ = c.Writer.Write([]byte("fail"))
-		return
-	}
-
 	var params map[string]string
 
 	if c.Request.Method == "POST" {
@@ -436,14 +450,13 @@ func EpayNotify(c *gin.Context) {
 			return r
 		}, map[string]string{})
 	}
-	logger.LogInfo(c.Request.Context(), common.LogText("Epay webhook received request path=%q client_ip=%s method=%s params=%q", c.Request.RequestURI, c.ClientIP(), c.Request.Method, common.GetJsonString(params)))
 
 	if len(params) == 0 {
 		logger.LogWarn(c.Request.Context(), common.LogText("Epay webhook params are empty path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		_, _ = c.Writer.Write([]byte("fail"))
 		return
 	}
-	client := GetEpayClient()
+	client := epayOrderClient(params["out_trade_no"], false)
 	if client == nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay client is not initialized path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		_, err := c.Writer.Write([]byte("fail"))

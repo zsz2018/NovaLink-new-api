@@ -1,13 +1,9 @@
 package model
 
 import (
-	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -29,7 +25,6 @@ const (
 )
 
 var (
-	ErrAlipayDirectKey              = common.NewMessage("ALIPAY_DIRECT_KEY must be a base64-encoded 32-byte key")
 	ErrAlipayDirectUnavailable      = common.NewMessage("No Alipay merchant is available for this order")
 	ErrAlipayDirectConflict         = common.NewMessage("Alipay order conflicts with an existing request")
 	ErrAlipayDirectInvalidOrder     = common.NewMessage("Invalid Alipay order")
@@ -71,8 +66,8 @@ func SaveAlipayDirectSettings(in AlipayDirectSettings) error {
 	if err != nil || price.Exponent() < -8 || price.Exponent() > 8 || !price.IsPositive() || price.GreaterThan(decimal.NewFromInt(maxAlipayDirectFen)) {
 		return common.NewMessage("Invalid Alipay checkout settings")
 	}
-	if in.Enabled && !AlipayDirectKeyConfigured() {
-		return ErrAlipayDirectKey
+	if in.Enabled && !PaymentCredentialKeyConfigured() {
+		return ErrPaymentCredentialKey
 	}
 	columns := []string{"enabled", "price", "min_top_up"}
 	if in.QueryDelayMinutes != 0 {
@@ -136,47 +131,38 @@ type alipayDirectKeys struct {
 }
 
 func alipayDirectCipher() (cipher.AEAD, error) {
-	key, err := base64.StdEncoding.DecodeString(os.Getenv("ALIPAY_DIRECT_KEY"))
-	if err != nil || len(key) != 32 {
-		return nil, ErrAlipayDirectKey
-	}
-	block, err := aes.NewCipher(key)
+	root, err := paymentCredentialRootKey()
 	if err != nil {
-		return nil, ErrAlipayDirectKey
+		return nil, err
 	}
-	return cipher.NewGCM(block)
-}
-
-func AlipayDirectKeyConfigured() bool {
-	_, err := alipayDirectCipher()
-	return err == nil
+	return paymentCredentialCipher(root, paymentCredentialAlipayPurpose)
 }
 
 func (r AlipayDirectCredentials) encryptionContext() []byte {
-	return fmt.Appendf(nil, "alipay-direct-v1:%d:%d:%t:%s:%s", r.Id, r.MerchantId, r.Sandbox, r.AppId, r.SellerId)
+	return fmt.Appendf(nil, "alipay-direct-v2:%d:%d:%t:%s:%s", r.Id, r.MerchantId, r.Sandbox, r.AppId, r.SellerId)
+}
+
+func (r AlipayDirectCredentials) openKeys(aead cipher.AEAD) (alipayDirectKeys, error) {
+	var keys alipayDirectKeys
+	plain, err := openPaymentCredential(aead, paymentCredentialAlipayPrefix, r.EncryptedKeys, r.encryptionContext())
+	if err != nil {
+		return keys, err
+	}
+	if err := common.Unmarshal(plain, &keys); err != nil || keys.PrivateKey == "" || keys.AlipayPublicKey == "" {
+		return alipayDirectKeys{}, errPaymentCredentialData
+	}
+	return keys, nil
 }
 
 func (r *AlipayDirectCredentials) decrypt() error {
+	r.PrivateKey, r.AlipayPublicKey = "", ""
 	aead, err := alipayDirectCipher()
 	if err != nil {
 		return err
 	}
-	secretErr := errors.New("unable to decrypt Alipay credential revision")
-	data, ok := strings.CutPrefix(r.EncryptedKeys, "v1:")
-	if !ok {
-		return secretErr
-	}
-	sealed, err := base64.StdEncoding.DecodeString(data)
-	if err != nil || len(sealed) < aead.NonceSize()+aead.Overhead() {
-		return secretErr
-	}
-	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], r.encryptionContext())
+	keys, err := r.openKeys(aead)
 	if err != nil {
-		return secretErr
-	}
-	var keys alipayDirectKeys
-	if err = common.Unmarshal(plain, &keys); err != nil || keys.PrivateKey == "" || keys.AlipayPublicKey == "" {
-		return secretErr
+		return err
 	}
 	r.PrivateKey, r.AlipayPublicKey = keys.PrivateKey, keys.AlipayPublicKey
 	return nil
@@ -187,8 +173,11 @@ func GetAlipayDirectCredentials(revisionId int) (*AlipayDirectCredentials, error
 		return nil, gorm.ErrRecordNotFound
 	}
 	var rev AlipayDirectCredentials
-	if err := DB.Take(&rev, revisionId).Error; err != nil {
-		return nil, err
+	if err := paymentCredentialDB(DB).Take(&rev, revisionId).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		return nil, errPaymentCredentialStore
 	}
 	if err := rev.decrypt(); err != nil {
 		return nil, err
@@ -345,20 +334,17 @@ func SaveAlipayDirectMerchant(id int, in AlipayDirectMerchantInput) (*AlipayDire
 				return err
 			}
 			rev := AlipayDirectCredentials{MerchantId: merchant.Id, AppId: merchant.AppId, SellerId: merchant.SellerId, Sandbox: merchant.Sandbox}
-			if err = tx.Create(&rev).Error; err != nil {
-				return err
+			credentialDB := paymentCredentialDB(tx)
+			if err = credentialDB.Create(&rev).Error; err != nil {
+				return errPaymentCredentialStore
 			}
 			clear, err := common.Marshal(keys)
 			if err != nil {
-				return err
+				return errPaymentCredentialData
 			}
-			nonce := make([]byte, aead.NonceSize())
-			if _, err := rand.Read(nonce); err != nil {
-				return err
-			}
-			rev.EncryptedKeys = "v1:" + base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, clear, rev.encryptionContext()))
-			if err = tx.Model(&rev).Update("encrypted_keys", rev.EncryptedKeys).Error; err != nil {
-				return err
+			rev.EncryptedKeys = sealPaymentCredential(aead, paymentCredentialAlipayPrefix, rev.encryptionContext(), clear)
+			if err = credentialDB.Model(&rev).Update("encrypted_keys", rev.EncryptedKeys).Error; err != nil {
+				return errPaymentCredentialStore
 			}
 			merchant.RevisionId = rev.Id
 		}

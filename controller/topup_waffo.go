@@ -23,24 +23,24 @@ import (
 	"github.com/waffo-com/waffo-go/types/order"
 )
 
-func getWaffoSDK() (*waffo.Waffo, error) {
+func waffoSDKForConfig(values map[string]string) (*waffo.Waffo, error) {
 	env := config.Sandbox
-	apiKey := setting.WaffoSandboxApiKey
-	privateKey := setting.WaffoSandboxPrivateKey
-	publicKey := setting.WaffoSandboxPublicCert
-	if !setting.WaffoSandbox {
+	apiKey := values["WaffoSandboxApiKey"]
+	privateKey := values["WaffoSandboxPrivateKey"]
+	publicKey := values["WaffoSandboxPublicCert"]
+	if values["WaffoSandbox"] != "true" {
 		env = config.Production
-		apiKey = setting.WaffoApiKey
-		privateKey = setting.WaffoPrivateKey
-		publicKey = setting.WaffoPublicCert
+		apiKey = values["WaffoApiKey"]
+		privateKey = values["WaffoPrivateKey"]
+		publicKey = values["WaffoPublicCert"]
 	}
 	builder := config.NewConfigBuilder().
 		APIKey(apiKey).
 		PrivateKey(privateKey).
 		WaffoPublicKey(publicKey).
 		Environment(env)
-	if setting.WaffoMerchantId != "" {
-		builder = builder.MerchantID(setting.WaffoMerchantId)
+	if values["WaffoMerchantId"] != "" {
+		builder = builder.MerchantID(values["WaffoMerchantId"])
 	}
 	cfg, err := builder.Build()
 	if err != nil {
@@ -145,11 +145,7 @@ func RequestWaffoAmount(c *gin.Context) {
 
 // RequestWaffoPay 创建 Waffo 支付订单
 func RequestWaffoPay(c *gin.Context) {
-	if !setting.WaffoEnabled {
-		paymentError(c, common.NewMessage("Waffo payment is not enabled"))
-		return
-	}
-
+	values := checkoutGateway(c).Values
 	var req WaffoPayRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
@@ -231,13 +227,13 @@ func RequestWaffoPay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	if err := topUp.Insert(); err != nil {
+	if err := topUp.InsertGatewayOrder(checkoutGateway(c).RevisionID); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, merchantOrderId, req.Amount, err.Error()))
-		paymentError(c, common.NewMessage("Failed to create order"))
+		paymentGatewayOrderError(c, err)
 		return
 	}
 
-	sdk, err := getWaffoSDK()
+	sdk, err := waffoSDKForConfig(values)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo SDK initialization failed user_id=%d trade_no=%s error=%q", id, merchantOrderId, err.Error()))
 		topUp.Status = common.TopUpStatusFailed
@@ -248,12 +244,12 @@ func RequestWaffoPay(c *gin.Context) {
 
 	callbackAddr := service.GetCallbackAddress()
 	notifyUrl := callbackAddr + "/api/waffo/webhook"
-	if setting.WaffoNotifyUrl != "" {
-		notifyUrl = setting.WaffoNotifyUrl
+	if values["WaffoNotifyUrl"] != "" {
+		notifyUrl = values["WaffoNotifyUrl"]
 	}
 	returnUrl := paymentReturnPath("/wallet?show_history=true")
-	if setting.WaffoReturnUrl != "" {
-		returnUrl = setting.WaffoReturnUrl
+	if values["WaffoReturnUrl"] != "" {
+		returnUrl = values["WaffoReturnUrl"]
 	}
 
 	currency := getWaffoCurrency()
@@ -267,7 +263,7 @@ func RequestWaffoPay(c *gin.Context) {
 		OrderRequestedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		NotifyURL:        notifyUrl,
 		MerchantInfo: &order.MerchantInfo{
-			MerchantID: setting.WaffoMerchantId,
+			MerchantID: values["WaffoMerchantId"],
 		},
 		UserInfo: &order.UserInfo{
 			UserID:       strconv.Itoa(user.Id),
@@ -292,7 +288,11 @@ func RequestWaffoPay(c *gin.Context) {
 		return
 	}
 	if !resp.IsSuccess() {
-		logger.LogWarn(c.Request.Context(), common.LogText("Waffo order creation rejected user_id=%d trade_no=%s code=%s message=%q response=%q", id, merchantOrderId, resp.Code, resp.Message, common.GetJsonString(resp)))
+		switch resp.Code {
+		case "A0001", "A0002", "A0004", "A0006", "C0002":
+			_ = model.StopPaymentGatewayRevision(model.PaymentProviderWaffo, checkoutGateway(c).RevisionID)
+		}
+		logger.LogWarn(c.Request.Context(), common.LogText("Waffo order creation rejected user_id=%d trade_no=%s code=%s", id, merchantOrderId, resp.Code))
 		topUp.Status = common.TopUpStatusFailed
 		_ = topUp.Update()
 		paymentError(c, common.NewMessage("Failed to start payment"))
@@ -334,12 +334,6 @@ type webhookSubscriptionInfo struct {
 
 // WaffoWebhook 处理 Waffo 回调通知（支付/退款/订阅）
 func WaffoWebhook(c *gin.Context) {
-	if !isWaffoWebhookEnabled() {
-		logger.LogWarn(c.Request.Context(), common.LogText("Waffo webhook rejected reason=webhook_disabled path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
-		c.AbortWithStatus(http.StatusForbidden)
-		return
-	}
-
 	bodyBytes, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo webhook failed to read request body path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
@@ -347,7 +341,17 @@ func WaffoWebhook(c *gin.Context) {
 		return
 	}
 
-	sdk, err := getWaffoSDK()
+	var candidate webhookPayloadWithSubInfo
+	if common.Unmarshal(bodyBytes, &candidate) != nil {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	values, err := model.OrderPaymentGatewayConfiguration(model.PaymentProviderWaffo, candidate.Result.MerchantOrderID, true, false)
+	if err != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	sdk, err := waffoSDKForConfig(values)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo webhook SDK initialization failed path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
 		c.AbortWithStatus(http.StatusInternalServerError)
@@ -357,18 +361,17 @@ func WaffoWebhook(c *gin.Context) {
 	wh := sdk.Webhook()
 	bodyStr := string(bodyBytes)
 	signature := c.GetHeader("X-SIGNATURE")
-	logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook received request path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, bodyStr))
 
 	// 验证请求签名
 	if !wh.VerifySignature(bodyStr, signature) {
-		logger.LogWarn(c.Request.Context(), common.LogText("Waffo webhook signature verification failed path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, bodyStr))
+		logger.LogWarn(c.Request.Context(), common.LogText("Waffo webhook signature verification failed path=%q client_ip=%s", c.Request.URL.Path, c.ClientIP()))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
 
 	var event core.WebhookEvent
 	if err := common.Unmarshal(bodyBytes, &event); err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Waffo webhook failed to parse path=%q client_ip=%s error=%q body=%q", c.Request.RequestURI, c.ClientIP(), err.Error(), bodyStr))
+		logger.LogError(c.Request.Context(), common.LogText("Waffo webhook failed to parse path=%q client_ip=%s", c.Request.URL.Path, c.ClientIP()))
 		sendWaffoWebhookResponse(c, wh, false, "invalid payload")
 		return
 	}
@@ -378,12 +381,12 @@ func WaffoWebhook(c *gin.Context) {
 		// 解析为扩展类型，区分普通支付和订阅支付
 		var payload webhookPayloadWithSubInfo
 		if err := common.Unmarshal(bodyBytes, &payload); err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to parse payment callback payload event_type=%s client_ip=%s error=%q body=%q", event.EventType, c.ClientIP(), err.Error(), bodyStr))
+			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to parse payment callback payload event_type=%s client_ip=%s", event.EventType, c.ClientIP()))
 			sendWaffoWebhookResponse(c, wh, false, "invalid payment payload")
 			return
 		}
 		logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook verified and parsed event_type=%s merchant_order_id=%s order_status=%s client_ip=%s", event.EventType, payload.Result.MerchantOrderID, payload.Result.OrderStatus, c.ClientIP()))
-		handleWaffoPayment(c, wh, &payload.Result.PaymentNotificationResult)
+		handleWaffoPayment(c, wh, &payload.Result.PaymentNotificationResult, values["WaffoMerchantId"])
 	default:
 		logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook ignored event event_type=%s client_ip=%s", event.EventType, c.ClientIP()))
 		sendWaffoWebhookResponse(c, wh, true, "")
@@ -391,13 +394,13 @@ func WaffoWebhook(c *gin.Context) {
 }
 
 // handleWaffoPayment 处理支付完成通知
-func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.PaymentNotificationResult) {
+func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.PaymentNotificationResult, expectedMerchant string) {
 	// Our checkout uses the same ID for paymentRequestId and merchantOrderId.
 	// Reject explicit conflicts before any status change; these SDK fields are
 	// optional, so absent metadata does not change existing callback behavior.
 	merchantID, hasMerchantID := result.MerchantInfo["merchantId"]
 	if (result.PaymentRequestID != "" && result.PaymentRequestID != result.MerchantOrderID) ||
-		(hasMerchantID && setting.WaffoMerchantId != "" && merchantID != setting.WaffoMerchantId) {
+		(hasMerchantID && expectedMerchant != "" && merchantID != expectedMerchant) {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo top-up processing failed trade_no=%s client_ip=%s error=%q", result.MerchantOrderID, c.ClientIP(), "payment order mismatch"))
 		sendWaffoWebhookResponse(c, wh, false, "payment order mismatch")
 		return
