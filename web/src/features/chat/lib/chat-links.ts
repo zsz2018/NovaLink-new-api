@@ -174,17 +174,21 @@ export function resolveChatUrl({
   if (url.includes('{aionuiConfig}')) {
     const payload = {
       platform: 'new-api',
-      baseUrl: safeServerAddress,
-      apiKey: safeApiKey,
+      base_url: safeServerAddress,
+      api_key: safeApiKey,
     }
     const encoded = encodeURIComponent(toBase64(JSON.stringify(payload)))
     return replaceToken(url, '{aionuiConfig}', encoded)
   }
 
   if (url.includes('{deepchatConfig}')) {
+    const baseUrl = safeServerAddress
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\/v1$/, '')
     const payload = {
       id: 'new-api',
-      baseUrl: safeServerAddress,
+      baseUrl: baseUrl ? `${baseUrl}/v1` : '',
       apiKey: safeApiKey,
     }
     const encoded = encodeURIComponent(toBase64(JSON.stringify(payload)))

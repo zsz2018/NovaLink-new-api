@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
@@ -30,77 +29,38 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-const APP_CONFIGS = {
-  claude: {
-    label: 'Claude',
-    defaultName: 'My Claude',
-    modelFields: [
-      { key: 'model', labelKey: 'Primary Model', required: true },
-      { key: 'haikuModel', labelKey: 'Haiku Model', required: false },
-      { key: 'sonnetModel', labelKey: 'Sonnet Model', required: false },
-      { key: 'opusModel', labelKey: 'Opus Model', required: false },
-    ],
-  },
-  codex: {
-    label: 'Codex',
-    defaultName: 'My Codex',
-    modelFields: [{ key: 'model', labelKey: 'Primary Model', required: true }],
-  },
-  gemini: {
-    label: 'Gemini',
-    defaultName: 'My Gemini',
-    modelFields: [{ key: 'model', labelKey: 'Primary Model', required: true }],
-  },
-} as const
+import {
+  buildCCSwitchLink,
+  CC_SWITCH_APPS,
+  getCCSwitchAddress,
+  type CCSwitchApp,
+  type CCSwitchModelField,
+} from '../../lib/cc-switch'
 
-type AppType = keyof typeof APP_CONFIGS
+const appOptions = Object.entries(CC_SWITCH_APPS)
+const DEFAULT_APP = 'claude'
 
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
-
-function buildCCSwitchURL(
-  app: string,
-  name: string,
-  models: Record<string, string>,
-  apiKey: string
-): string {
-  const serverAddress = getServerAddress()
-  const endpoint = app === 'codex' ? `${serverAddress}/v1` : serverAddress
-  const params = new URLSearchParams()
-  params.set('resource', 'provider')
-  params.set('app', app)
-  params.set('name', name)
-  params.set('endpoint', endpoint)
-  params.set('apiKey', apiKey)
-  for (const [k, v] of Object.entries(models)) {
-    if (v) params.set(k, v)
-  }
-  params.set('homepage', serverAddress)
-  params.set('enabled', 'true')
-  return `ccswitch://v1/import?${params.toString()}`
-}
+const modelFields = [
+  { key: 'model', labelKey: 'Primary Model' },
+  { key: 'haikuModel', labelKey: 'Haiku Model' },
+  { key: 'sonnetModel', labelKey: 'Sonnet Model' },
+  { key: 'opusModel', labelKey: 'Opus Model' },
+] as const
 
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   tokenKey: string
+  serverAddress: string
 }
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
-  const [app, setApp] = useState<AppType>('claude')
-  const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
-  const [models, setModels] = useState<Record<string, string>>({})
+  const [app, setApp] = useState<CCSwitchApp>(DEFAULT_APP)
+  const [name, setName] = useState<string | null>(null)
+  const [models, setModels] = useState<
+    Partial<Record<CCSwitchModelField, string>>
+  >({})
 
   const { data: modelsData } = useQuery({
     queryKey: ['user-models-ccswitch'],
@@ -119,32 +79,36 @@ export function CCSwitchDialog(props: Props) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setModels({})
 
-      setApp('claude')
-
-      setName(APP_CONFIGS.claude.defaultName)
+      setApp(DEFAULT_APP)
+      setName(null)
     }
   }, [props.open])
 
-  const currentConfig = APP_CONFIGS[app]
+  const currentConfig = CC_SWITCH_APPS[app]
+  const modelRequired = 'modelRequired' in currentConfig
+  const address = getCCSwitchAddress(props.serverAddress)
+  const defaultName = address ? new URL(address).hostname : currentConfig.label
+  const providerName = name ?? defaultName
+  const tokenKey = props.tokenKey.trim()
+  const canImport = Boolean(
+    address &&
+    tokenKey &&
+    tokenKey !== 'sk-' &&
+    providerName.trim() &&
+    (!modelRequired || models.model?.trim())
+  )
 
-  const handleAppChange = (val: string) => {
-    const appVal = val as AppType
-    setApp(appVal)
-    setName(APP_CONFIGS[appVal].defaultName)
+  const handleAppChange = (value: string): void => {
+    if (!Object.hasOwn(CC_SWITCH_APPS, value)) return
+    setApp(value as CCSwitchApp)
     setModels({})
   }
 
-  const handleSubmit = () => {
-    if (!models.model) {
-      toast.warning(t('Please select a primary model'))
-      return
-    }
-    const key = props.tokenKey.startsWith('sk-')
-      ? props.tokenKey
-      : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(app, name, models, key)
-    window.open(url, '_blank')
-    props.onOpenChange(false)
+  const handleSubmit = (): void => {
+    if (!canImport || !address) return
+    const link = buildCCSwitchLink(app, providerName, address, tokenKey, models)
+    // The browser must launch the native app within the user's click gesture.
+    window.open(link, '_blank', 'noopener,noreferrer')
   }
 
   return (
@@ -160,24 +124,22 @@ export function CCSwitchDialog(props: Props) {
           <Button variant='outline' onClick={() => props.onOpenChange(false)}>
             {t('Cancel')}
           </Button>
-          <Button onClick={handleSubmit}>{t('Open CC Switch')}</Button>
+          <Button onClick={handleSubmit} disabled={!canImport}>
+            {t('Open CC Switch')}
+          </Button>
         </>
       }
     >
       <div className='space-y-4'>
         <div className='space-y-2'>
-          <Label>{t('Application')}</Label>
+          <Label id='cc-switch-application'>{t('Application')}</Label>
           <RadioGroup
+            aria-labelledby='cc-switch-application'
             value={app}
             onValueChange={handleAppChange}
-            className='flex gap-4'
+            className='grid grid-cols-2 gap-2 sm:grid-cols-3'
           >
-            {(
-              Object.entries(APP_CONFIGS) as [
-                AppType,
-                (typeof APP_CONFIGS)[AppType],
-              ][]
-            ).map(([key, cfg]) => (
+            {appOptions.map(([key, cfg]) => (
               <div key={key} className='flex items-center gap-2'>
                 <RadioGroupItem value={key} id={`app-${key}`} />
                 <Label htmlFor={`app-${key}`} className='cursor-pointer'>
@@ -192,30 +154,60 @@ export function CCSwitchDialog(props: Props) {
           <Label htmlFor='cc-switch-name'>{t('Name')}</Label>
           <Input
             id='cc-switch-name'
-            value={name}
+            value={providerName}
             onChange={(event) => setName(event.target.value)}
-            placeholder={currentConfig.defaultName}
+            placeholder={defaultName}
           />
         </div>
 
-        {currentConfig.modelFields.map((field) => (
-          <div key={field.key} className='space-y-2'>
-            <Label htmlFor={`cc-switch-${field.key}`} required={field.required}>
-              {t(field.labelKey)}
-            </Label>
-            <Combobox
-              id={`cc-switch-${field.key}`}
-              aria-label={t(field.labelKey)}
-              options={modelOptions}
-              value={models[field.key] || ''}
-              onValueChange={(v) =>
-                setModels((prev) => ({ ...prev, [field.key]: v ?? '' }))
-              }
-              placeholder={t('Select or enter model name')}
-              emptyText={t('No models found')}
-            />
-          </div>
-        ))}
+        {(currentConfig.apiFormat === 'anthropic'
+          ? modelFields
+          : modelFields.slice(0, 1)
+        ).map((field) => {
+          const required = field.key === 'model' && modelRequired
+          const options =
+            !required && models[field.key]
+              ? [{ value: '', label: t('Use default') }, ...modelOptions]
+              : modelOptions
+          return (
+            <div key={field.key} className='space-y-2'>
+              <Label htmlFor={`cc-switch-${field.key}`} required={required}>
+                {t(field.labelKey)}
+              </Label>
+              <Combobox
+                id={`cc-switch-${field.key}`}
+                aria-label={t(field.labelKey)}
+                aria-required={required}
+                options={options}
+                value={models[field.key] ?? ''}
+                onValueChange={(value) =>
+                  setModels((prev) => ({ ...prev, [field.key]: value ?? '' }))
+                }
+                placeholder={t('Select model')}
+                emptyText={t('No models found')}
+              />
+            </div>
+          )
+        })}
+
+        {!address && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t(
+              'CC Switch import requires an HTTPS server address or a local loopback address.'
+            )}
+          </p>
+        )}
+        <p className='text-muted-foreground text-sm'>
+          {t('Use CC Switch v4.0.47 or later to confirm the import.')}{' '}
+          <a
+            href='https://github.com/farion1231/cc-switch/releases/latest'
+            target='_blank'
+            rel='noopener noreferrer'
+            className='underline underline-offset-4'
+          >
+            {t('Download')}
+          </a>
+        </p>
       </div>
     </Dialog>
   )

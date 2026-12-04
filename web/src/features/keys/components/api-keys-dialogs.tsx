@@ -16,13 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
+
 import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
 import { useApiKeys } from './api-keys-provider'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
 
 export function ApiKeysDialogs() {
-  const { open, setOpen, currentRow, resolvedKey } = useApiKeys()
+  const { open, setOpen, currentRow, resolvedKey, setResolvedKey } =
+    useApiKeys()
+  const { serverAddress } = useChatPresets()
 
   return (
     <>
@@ -34,8 +38,13 @@ export function ApiKeysDialogs() {
       <ApiKeysDeleteDialog />
       <CCSwitchDialog
         open={open === 'cc-switch'}
-        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        onOpenChange={(isOpen) => {
+          if (isOpen) return
+          setOpen(null)
+          setResolvedKey('')
+        }}
         tokenKey={resolvedKey}
+        serverAddress={serverAddress}
       />
     </>
   )
