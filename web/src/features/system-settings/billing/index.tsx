@@ -88,7 +88,6 @@ const defaultBillingSettings: BillingSettings = {
   CreemWebhookSecret: '',
   CreemTestMode: false,
   CreemProducts: '[]',
-  WaffoEnabled: false,
   WaffoApiKey: '',
   WaffoPrivateKey: '',
   WaffoPublicCert: '',

@@ -314,7 +314,7 @@ func TestWalletCustomTopUpAmountPolicy(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SubscriptionPlan{}, &model.AlipayDirectSettings{}, &model.AlipayDirectMerchant{}, &model.AlipayDirectOrder{}))
 	const userID = 42100
 	require.NoError(t, db.Create(&model.User{Id: userID, Username: "custom_topup_user", Status: common.UserStatusEnabled, Group: "default"}).Error)
-	t.Setenv("ALIPAY_DIRECT_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	require.NoError(t, model.SaveAlipayDirectSettings(model.AlipayDirectSettings{Enabled: true, Price: "1", MinTopUp: 1}))
 	require.NoError(t, db.Create(&model.AlipayDirectMerchant{AppId: "test-app", SellerId: "test-seller", Enabled: true, Mode: model.AlipayDirectModePage, RevisionId: 1}).Error)
 

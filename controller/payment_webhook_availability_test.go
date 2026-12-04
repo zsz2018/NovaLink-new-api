@@ -43,194 +43,78 @@ func confirmPaymentComplianceForTest(t *testing.T) {
 	paymentSetting.ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
 }
 
-func TestStripeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalAPISecret := setting.StripeApiSecret
-	originalWebhookSecret := setting.StripeWebhookSecret
-	originalPriceID := setting.StripePriceId
+func setupPaymentWebhookDB(t *testing.T, models ...any) *gorm.DB {
+	t.Helper()
+	t.Setenv("LOG_SQL_DSN", "")
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("p", 32))))
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis, oldBatch, oldQuota := common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit
+	oldOptions, oldMaster := common.OptionMap, common.IsMasterNode
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := db.DB()
+	require.NoError(t, err)
+	// Subscription completion reads the plan and DB timestamp outside its transaction.
+	connection.SetMaxOpenConns(4)
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = false, false, 500_000
+	common.OptionMap = make(map[string]string)
+	common.IsMasterNode = false
 	t.Cleanup(func() {
-		setting.StripeApiSecret = originalAPISecret
-		setting.StripeWebhookSecret = originalWebhookSecret
-		setting.StripePriceId = originalPriceID
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+		common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = oldRedis, oldBatch, oldQuota
+		common.OptionMap, common.IsMasterNode = oldOptions, oldMaster
+		assert.NoError(t, connection.Close())
 	})
-
-	setting.StripeWebhookSecret = ""
-	setting.StripeApiSecret = "sk_test_123"
-	setting.StripePriceId = "price_123"
-	require.False(t, isStripeWebhookEnabled())
-
-	setting.StripeWebhookSecret = "whsec_test"
-	require.True(t, isStripeWebhookEnabled())
-
-	setting.StripePriceId = ""
-	require.False(t, isStripeWebhookEnabled())
+	require.NoError(t, model.InitLogDB())
+	common.IsMasterNode = oldMaster
+	require.NoError(t, db.AutoMigrate(append(model.PaymentGatewayPersistenceModels(), models...)...))
+	return db
 }
 
-func TestCreemWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalAPIKey := setting.CreemApiKey
-	originalProducts := setting.CreemProducts
-	originalWebhookSecret := setting.CreemWebhookSecret
-	t.Cleanup(func() {
-		setting.CreemApiKey = originalAPIKey
-		setting.CreemProducts = originalProducts
-		setting.CreemWebhookSecret = originalWebhookSecret
-	})
-
-	setting.CreemWebhookSecret = ""
-	setting.CreemApiKey = "creem_api_key"
-	setting.CreemProducts = `[{"productId":"prod_123"}]`
-	require.False(t, isCreemWebhookEnabled())
-
-	setting.CreemWebhookSecret = "creem_secret"
-	require.True(t, isCreemWebhookEnabled())
-
-	setting.CreemProducts = "[]"
-	require.False(t, isCreemWebhookEnabled())
-}
-
-func TestWaffoWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalEnabled := setting.WaffoEnabled
-	originalSandbox := setting.WaffoSandbox
-	originalAPIKey := setting.WaffoApiKey
-	originalPrivateKey := setting.WaffoPrivateKey
-	originalPublicCert := setting.WaffoPublicCert
-	originalSandboxAPIKey := setting.WaffoSandboxApiKey
-	originalSandboxPrivateKey := setting.WaffoSandboxPrivateKey
-	originalSandboxPublicCert := setting.WaffoSandboxPublicCert
-	t.Cleanup(func() {
-		setting.WaffoEnabled = originalEnabled
-		setting.WaffoSandbox = originalSandbox
-		setting.WaffoApiKey = originalAPIKey
-		setting.WaffoPrivateKey = originalPrivateKey
-		setting.WaffoPublicCert = originalPublicCert
-		setting.WaffoSandboxApiKey = originalSandboxAPIKey
-		setting.WaffoSandboxPrivateKey = originalSandboxPrivateKey
-		setting.WaffoSandboxPublicCert = originalSandboxPublicCert
-	})
-
-	setting.WaffoEnabled = true
-	setting.WaffoSandbox = false
-	setting.WaffoApiKey = ""
-	setting.WaffoPrivateKey = "private"
-	setting.WaffoPublicCert = "public"
-	require.False(t, isWaffoWebhookEnabled())
-
-	setting.WaffoApiKey = "api"
-	require.True(t, isWaffoWebhookEnabled())
-
-	setting.WaffoEnabled = false
-	require.False(t, isWaffoWebhookEnabled())
-
-	setting.WaffoEnabled = true
-	setting.WaffoSandbox = true
-	setting.WaffoSandboxApiKey = ""
-	setting.WaffoSandboxPrivateKey = "sandbox_private"
-	setting.WaffoSandboxPublicCert = "sandbox_public"
-	require.False(t, isWaffoWebhookEnabled())
-
-	setting.WaffoSandboxApiKey = "sandbox_api"
-	require.True(t, isWaffoWebhookEnabled())
-}
-
-func TestWaffoPancakeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalMerchantID := setting.WaffoPancakeMerchantID
-	originalPrivateKey := setting.WaffoPancakePrivateKey
-	originalProductID := setting.WaffoPancakeProductID
-	t.Cleanup(func() {
-		setting.WaffoPancakeMerchantID = originalMerchantID
-		setting.WaffoPancakePrivateKey = originalPrivateKey
-		setting.WaffoPancakeProductID = originalProductID
-	})
-
-	// Presence of all three credentials enables the gateway. Webhook public
-	// keys are bundled in the SDK and there is no separate Enabled toggle —
-	// clear any of the three fields to disable.
-	setting.WaffoPancakeMerchantID = ""
-	setting.WaffoPancakePrivateKey = "private"
-	setting.WaffoPancakeProductID = "product"
-	require.False(t, isWaffoPancakeWebhookEnabled())
-
-	setting.WaffoPancakeMerchantID = "merchant"
-	require.True(t, isWaffoPancakeWebhookEnabled())
-
-	setting.WaffoPancakeProductID = ""
-	require.False(t, isWaffoPancakeWebhookEnabled())
-
-	setting.WaffoPancakeProductID = "product"
-	setting.WaffoPancakePrivateKey = ""
-	require.False(t, isWaffoPancakeWebhookEnabled())
-}
-
-func TestEpayWebhookRemainsEnabledWhenMerchantStopsNewOrders(t *testing.T) {
-	confirmPaymentComplianceForTest(t)
-	originalPayAddress := operation_setting.PayAddress
-	originalEpayID := operation_setting.EpayId
-	originalEpayKey := operation_setting.EpayKey
-	paymentSetting := operation_setting.GetPaymentSetting()
-	originalSignType := paymentSetting.EpaySignType
-	originalMerchantPrivateKey := paymentSetting.EpayMerchantPrivateKey
-	originalPlatformPublicKey := paymentSetting.EpayPlatformPublicKey
-	originalPayMethods := operation_setting.PayMethods
-	t.Cleanup(func() {
-		operation_setting.PayAddress = originalPayAddress
-		operation_setting.EpayId = originalEpayID
-		operation_setting.EpayKey = originalEpayKey
-		paymentSetting.EpaySignType = originalSignType
-		paymentSetting.EpayMerchantPrivateKey = originalMerchantPrivateKey
-		paymentSetting.EpayPlatformPublicKey = originalPlatformPublicKey
-		operation_setting.PayMethods = originalPayMethods
-	})
-
-	operation_setting.PayAddress = "https://pay.example.com"
-	operation_setting.EpayId = "epay_id"
-	operation_setting.EpayKey = ""
-	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
-	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
-	require.False(t, isEpayWebhookEnabled())
-
-	operation_setting.EpayKey = "epay_key"
-	require.True(t, isEpayWebhookEnabled())
-
-	operation_setting.PayMethods = nil
-	require.False(t, isEpayTopUpEnabled())
-	require.True(t, isEpayWebhookEnabled())
-	operation_setting.PayMethods = []map[string]string{{"type": "stripe"}, {"type": "alipay_direct"}}
-	require.False(t, isEpayTopUpEnabled())
-	require.True(t, isEpayWebhookEnabled())
-
-	// RSA needs both keys, and the MD5 key no longer counts.
-	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
-	paymentSetting.EpaySignType = operation_setting.EpaySignTypeRSA
-	paymentSetting.EpayMerchantPrivateKey = "merchant_private_key"
-	paymentSetting.EpayPlatformPublicKey = ""
-	require.False(t, isEpayWebhookEnabled())
-
-	paymentSetting.EpayPlatformPublicKey = "platform_public_key"
-	operation_setting.EpayKey = ""
-	require.True(t, isEpayWebhookEnabled())
+// stoppedWebhookRevision creates the immutable checkout configuration and stops
+// new payments before callbacks arrive; notification handling must still work.
+func stoppedWebhookRevision(t *testing.T, provider string) model.PaymentGatewayConfiguration {
+	t.Helper()
+	draft, err := model.PaymentGatewayDraft(provider)
+	require.NoError(t, err)
+	require.NoError(t, model.SetPaymentGatewayConfiguration(provider, draft))
+	active, err := model.PaymentGatewayActiveConfiguration(provider)
+	require.NoError(t, err)
+	require.Positive(t, active.RevisionID)
+	require.NoError(t, model.SetPaymentGatewayConfiguration(provider, nil))
+	return active
 }
 
 func TestEpayChannelListRequiresMerchantConfiguration(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
 	setupEpayCallbackTest(t)
 	originalStripeAPI, originalStripeWebhook, originalStripePrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
 	t.Cleanup(func() {
 		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = originalStripeAPI, originalStripeWebhook, originalStripePrice
 	})
-	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "fixture", "fixture", "fixture"
-	operation_setting.GetPaymentSetting().EpaySignType = operation_setting.EpaySignTypeMD5
-	operation_setting.PayMethods = []map[string]string{
-		{"type": "alipay", "name": "Alipay"},
-		{"type": "stripe", "name": "Credit card"},
-	}
-	for _, configured := range []bool{false, true} {
-		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
-			operation_setting.EpayKey = ""
-			if configured {
-				operation_setting.EpayKey = "fixture"
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"PayAddress": "https://pay.example.com", "EpayId": "epay_id", "EpayKey": "test-key",
+		"PayMethods":      `[{"type":"alipay","name":"Alipay"},{"type":"stripe","name":"Credit card"}]`,
+		"StripeApiSecret": "sk_live_fixture", "StripeWebhookSecret": "whsec_fixture", "StripePriceId": "price_fixture",
+	}))
+	stripe, err := model.PaymentGatewayDraft(model.PaymentProviderStripe)
+	require.NoError(t, err)
+	require.NoError(t, model.SetPaymentGatewayConfiguration(model.PaymentProviderStripe, stripe))
+	for _, state := range []string{"saved", "enabled", "channels removed"} {
+		t.Run(state, func(t *testing.T) {
+			if state != "saved" {
+				draft, err := model.PaymentGatewayDraft(model.PaymentProviderEpay)
+				require.NoError(t, err)
+				require.NoError(t, model.SetPaymentGatewayConfiguration(model.PaymentProviderEpay, draft))
 			}
+			if state == "channels removed" {
+				require.NoError(t, model.UpdateOption("PayMethods", `[{"type":"stripe","name":"Credit card"}]`))
+			}
+			configured := state == "enabled"
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
@@ -265,38 +149,33 @@ type epayCallbackCase struct {
 	validPending bool
 }
 
-// setupEpayCallbackTest configures an Epay gateway and leaves model.DB nil:
-// rejected callbacks and valid non-success events must never reach settlement,
-// so an accidental attempt to settle fails the test.
-func setupEpayCallbackTest(t *testing.T) {
+func setupEpayCallbackTest(t *testing.T) *gorm.DB {
 	t.Helper()
-	confirmPaymentComplianceForTest(t)
-	originalPayAddress := operation_setting.PayAddress
-	originalEpayID := operation_setting.EpayId
-	originalEpayKey := operation_setting.EpayKey
+	oldPayAddress, oldEpayID, oldEpayKey := operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey
+	oldCallbackAddress, oldPayMethods := operation_setting.CustomCallbackAddress, operation_setting.PayMethods
 	paymentSetting := operation_setting.GetPaymentSetting()
-	originalSignType := paymentSetting.EpaySignType
-	originalMerchantPrivateKey := paymentSetting.EpayMerchantPrivateKey
-	originalPlatformPublicKey := paymentSetting.EpayPlatformPublicKey
-	originalPayMethods := operation_setting.PayMethods
-	originalServerAddress := system_setting.ServerAddress
-	originalDB := model.DB
+	oldPaymentSetting := *paymentSetting
+	oldServerAddress := system_setting.ServerAddress
 	t.Cleanup(func() {
-		operation_setting.PayAddress = originalPayAddress
-		operation_setting.EpayId = originalEpayID
-		operation_setting.EpayKey = originalEpayKey
-		paymentSetting.EpaySignType = originalSignType
-		paymentSetting.EpayMerchantPrivateKey = originalMerchantPrivateKey
-		paymentSetting.EpayPlatformPublicKey = originalPlatformPublicKey
-		operation_setting.PayMethods = originalPayMethods
-		system_setting.ServerAddress = originalServerAddress
-		model.DB = originalDB
+		operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey = oldPayAddress, oldEpayID, oldEpayKey
+		operation_setting.CustomCallbackAddress, operation_setting.PayMethods = oldCallbackAddress, oldPayMethods
+		*paymentSetting = oldPaymentSetting
+		system_setting.ServerAddress = oldServerAddress
 	})
-	operation_setting.PayAddress = "https://pay.example.com"
-	operation_setting.EpayId = "epay_id"
-	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
+	paymentSetting.EpayMerchantPrivateKey, paymentSetting.EpayPlatformPublicKey = "", ""
 	system_setting.ServerAddress = "https://dashboard.example.com"
-	model.DB = nil
+	return setupPaymentWebhookDB(t)
+}
+
+func insertEpayCallbackOrders(t *testing.T, revision int, tradeNumbers ...string) {
+	t.Helper()
+	for _, tradeNo := range tradeNumbers {
+		wallet := model.TopUp{TradeNo: tradeNo, PaymentProvider: model.PaymentProviderEpay, PaymentMethod: "alipay", Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revision}
+		subscription := model.SubscriptionOrder{TradeNo: tradeNo, PaymentProvider: model.PaymentProviderEpay, PaymentMethod: "alipay", Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revision}
+		require.NoError(t, model.DB.Create(&wallet).Error)
+		require.NoError(t, model.DB.Create(&subscription).Error)
+	}
 }
 
 // assertEpayCallbacksVerifyBeforeSettlement sends each callback to the top-up
@@ -378,10 +257,11 @@ func newEpayRSAKeyPairForTest(t *testing.T) (string, string) {
 
 func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 	setupEpayCallbackTest(t)
-	paymentSetting := operation_setting.GetPaymentSetting()
-	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
-	operation_setting.EpayKey = "test-key"
-	require.True(t, isEpayWebhookEnabled())
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"PayAddress": "https://pay.example.com", "EpayId": "epay_id", "EpayKey": "test-key",
+	}))
+	revision := stoppedWebhookRevision(t, model.PaymentProviderEpay)
+	insertEpayCallbackOrders(t, revision.RevisionID, "order", "other&out_trade_no=order")
 
 	// Both ambiguous maps below had this same valid signing string in v0.0.4.
 	// This must fail because of parameter ambiguity, not a mismatched signature.
@@ -418,17 +298,22 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 
 func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 	setupEpayCallbackTest(t)
-	paymentSetting := operation_setting.GetPaymentSetting()
 	merchantPrivateKey, merchantPublicKey := newEpayRSAKeyPairForTest(t)
 	platformPrivateKey, platformPublicKey := newEpayRSAKeyPairForTest(t)
-	paymentSetting.EpaySignType = operation_setting.EpaySignTypeRSA
-	// A leftover MD5 key must not be accepted once RSA is selected.
-	operation_setting.EpayKey = "test-key"
-	paymentSetting.EpayMerchantPrivateKey = merchantPrivateKey
-	paymentSetting.EpayPlatformPublicKey = platformPublicKey
-	require.True(t, isEpayWebhookEnabled())
+	// Keep an MD5 key in the draft to verify RSA callbacks cannot fall back to it.
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"PayAddress": "https://pay.example.com", "EpayId": "epay_id", "EpayKey": "test-key",
+		operation_setting.EpayMerchantPrivateKeyOptionKey: merchantPrivateKey,
+		operation_setting.EpayPlatformPublicKeyOptionKey:  platformPublicKey,
+	}))
+	require.NoError(t, model.UpdateOption(operation_setting.EpaySignTypeOptionKey, operation_setting.EpaySignTypeRSA))
+	active := stoppedWebhookRevision(t, model.PaymentProviderEpay)
+	insertEpayCallbackOrders(t, active.RevisionID, "order")
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"EpayId": "rotated_epay_id", operation_setting.EpayPlatformPublicKeyOptionKey: merchantPublicKey,
+	}))
 
-	client := GetEpayClient()
+	client := epayClientForConfig(active.Values)
 	require.NotNil(t, client)
 	notifyURL, err := url.Parse("https://dashboard.example.com/api/user/epay/notify")
 	require.NoError(t, err)
@@ -505,28 +390,23 @@ func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 
 func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
-	oldDB, oldLogDB := model.DB, model.LOG_DB
-	oldType, oldRedis := common.MainDatabaseType(), common.RedisEnabled
 	oldStripeKey, oldStripePrice, oldStripeWebhook := setting.StripeApiSecret, setting.StripePriceId, setting.StripeWebhookSecret
 	oldCreemKey, oldCreemProducts, oldCreemWebhook := setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	connection, err := db.DB()
-	require.NoError(t, err)
-	connection.SetMaxOpenConns(1)
-	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
-	setting.StripeApiSecret, setting.StripePriceId, setting.StripeWebhookSecret = "sk_test_receipts", "price_receipts", "whsec_receipts"
-	setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = "creem_receipts", `[{"productId":"receipt-product"}]`, "creem_webhook_receipts"
 	t.Cleanup(func() {
-		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogDB, oldRedis
-		common.SetMainDatabaseType(oldType)
 		setting.StripeApiSecret, setting.StripePriceId, setting.StripeWebhookSecret = oldStripeKey, oldStripePrice, oldStripeWebhook
 		setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = oldCreemKey, oldCreemProducts, oldCreemWebhook
-		assert.NoError(t, connection.Close())
 	})
-	models := append([]any{&model.User{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)
-	require.NoError(t, db.AutoMigrate(models...))
+	models := append([]any{&model.User{}, &model.Redemption{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)
+	db := setupPaymentWebhookDB(t, models...)
+	const stripeSecret, creemSecret = "whsec_receipts", "creem_webhook_receipts"
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"StripeApiSecret": "sk_live_receipts", "StripePriceId": "price_receipts", "StripeWebhookSecret": stripeSecret,
+		"CreemApiKey": "creem_receipts", "CreemWebhookSecret": creemSecret,
+	}))
+	revisions := map[string]int{
+		model.PaymentProviderStripe: stoppedWebhookRevision(t, model.PaymentProviderStripe).RevisionID,
+		model.PaymentProviderCreem:  stoppedWebhookRevision(t, model.PaymentProviderCreem).RevisionID,
+	}
 	require.NoError(t, db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error)
 	router := gin.New()
 	router.POST("/stripe", StripeWebhook)
@@ -550,16 +430,16 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 			if !tc.missingUser {
 				require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Status: common.UserStatusEnabled}).Error)
 			}
-			order := model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: tc.provider, PaymentMethod: tc.provider, Status: common.TopUpStatusPending}
+			order := model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: tc.provider, PaymentMethod: tc.provider, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revisions[tc.provider]}
 			require.NoError(t, db.Create(&order).Error)
 			var payload map[string]any
 			if tc.provider == model.PaymentProviderStripe {
-				object := map[string]any{"id": "cs_test_receipt", "object": "checkout.session", "client_reference_id": tradeNo, "status": "complete", "payment_status": "paid", "amount_total": 1234, "currency": tc.currency}
+				object := map[string]any{"id": "cs_live_receipt", "object": "checkout.session", "client_reference_id": tradeNo, "status": "complete", "payment_status": "paid", "amount_total": 1234, "currency": tc.currency}
 				eventType := "checkout.session.completed"
 				if tc.missingUser {
 					eventType = "checkout.session.async_payment_succeeded"
 				}
-				payload = map[string]any{"id": "evt_receipt", "object": "event", "type": eventType, "data": map[string]any{"object": object}}
+				payload = map[string]any{"id": "evt_receipt", "object": "event", "livemode": true, "type": eventType, "data": map[string]any{"object": object}}
 			} else {
 				paidOrder := map[string]any{"id": "creem-order", "status": "paid", "type": "onetime", "currency": tc.currency}
 				if !tc.missingAmount {
@@ -572,10 +452,10 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 			var header, signature string
 			if tc.provider == model.PaymentProviderStripe {
 				header = "Stripe-Signature"
-				signature = webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: setting.StripeWebhookSecret}).Header
+				signature = webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: stripeSecret}).Header
 			} else {
 				header = CreemSignatureHeader
-				signature = generateCreemSignature(string(body), setting.CreemWebhookSecret)
+				signature = generateCreemSignature(string(body), creemSecret)
 			}
 			if tc.tampered {
 				body = []byte(strings.Replace(string(body), "1234", "9999", 1))
@@ -663,7 +543,7 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 // setupWaffoPaymentWebhookTest uses only throwaway RSA keys. Pancake v0.3.1
 // resolves these environment variables before its bundled public keys, so tests
 // exercise the real configured verifier without replacing any production code.
-func setupWaffoPaymentWebhookTest(t *testing.T) (*gorm.DB, *gin.Engine, *waffoutils.KeyPair, *waffoutils.KeyPair) {
+func setupWaffoPaymentWebhookTest(t *testing.T) (*gorm.DB, *gin.Engine, *waffoutils.KeyPair, *waffoutils.KeyPair, map[string]int) {
 	t.Helper()
 	confirmPaymentComplianceForTest(t)
 	platform, err := waffoutils.GenerateKeyPair()
@@ -673,45 +553,34 @@ func setupWaffoPaymentWebhookTest(t *testing.T) (*gorm.DB, *gin.Engine, *waffout
 	t.Setenv("WAFFO_WEBHOOK_PUBLIC_KEY", "")
 	t.Setenv("WAFFO_WEBHOOK_TEST_PUBLIC_KEY", platform.PublicKey)
 	t.Setenv("WAFFO_WEBHOOK_PROD_PUBLIC_KEY", merchant.PublicKey)
-	oldEnabled, oldSandbox, oldMerchant := setting.WaffoEnabled, setting.WaffoSandbox, setting.WaffoMerchantId
+	oldMerchant := setting.WaffoMerchantId
 	oldAPIKey, oldPrivateKey, oldPublicKey := setting.WaffoApiKey, setting.WaffoPrivateKey, setting.WaffoPublicCert
 	oldPancakeMerchant, oldPancakeKey := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey
 	oldProduct, oldStore := setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID
-	oldDB, oldLogDB := model.DB, model.LOG_DB
-	oldType, oldRedis, oldBatch, oldQuota := common.MainDatabaseType(), common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
-	connection, err := db.DB()
-	require.NoError(t, err)
-	// Subscription completion also reads the plan and DB timestamp outside its
-	// transaction, so those reads need another connection to the same test DB.
-	connection.SetMaxOpenConns(4)
-	model.DB, model.LOG_DB = db, db
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
-	common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = false, false, 500_000
-	setting.WaffoEnabled, setting.WaffoSandbox, setting.WaffoMerchantId = true, false, "receipt-merchant"
-	setting.WaffoApiKey, setting.WaffoPrivateKey, setting.WaffoPublicCert = "receipt-api-key", merchant.PrivateKey, platform.PublicKey
-	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "receipt-merchant", merchant.PrivateKey
-	setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = "receipt-product", "receipt-store"
 	t.Cleanup(func() {
-		setting.WaffoEnabled, setting.WaffoSandbox, setting.WaffoMerchantId = oldEnabled, oldSandbox, oldMerchant
+		setting.WaffoMerchantId = oldMerchant
 		setting.WaffoApiKey, setting.WaffoPrivateKey, setting.WaffoPublicCert = oldAPIKey, oldPrivateKey, oldPublicKey
 		setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = oldPancakeMerchant, oldPancakeKey
 		setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = oldProduct, oldStore
-		model.DB, model.LOG_DB = oldDB, oldLogDB
-		common.SetMainDatabaseType(oldType)
-		common.RedisEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = oldRedis, oldBatch, oldQuota
-		assert.NoError(t, connection.Close())
 	})
-	models := append([]any{&model.User{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionOrder{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)
-	require.NoError(t, db.AutoMigrate(models...))
+	models := append([]any{&model.User{}, &model.Redemption{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)
+	db := setupPaymentWebhookDB(t, models...)
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"WaffoMerchantId": "receipt-merchant", "WaffoApiKey": "receipt-api-key", "WaffoPrivateKey": merchant.PrivateKey, "WaffoPublicCert": platform.PublicKey,
+		"WaffoPancakeMerchantID": "receipt-merchant", "WaffoPancakePrivateKey": merchant.PrivateKey,
+		"WaffoPancakeProductID": "receipt-product", "WaffoPancakeStoreID": "receipt-store",
+	}))
+	revisions := map[string]int{
+		model.PaymentProviderWaffo:        stoppedWebhookRevision(t, model.PaymentProviderWaffo).RevisionID,
+		model.PaymentProviderWaffoPancake: stoppedWebhookRevision(t, model.PaymentProviderWaffoPancake).RevisionID,
+	}
 	require.NoError(t, db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error)
 	_, err = model.SaveUserCreditConfig(model.DefaultUserCreditConfig())
 	require.NoError(t, err)
 	router := gin.New()
 	router.POST("/waffo", WaffoWebhook)
 	router.POST("/waffo_pancake/:env", WaffoPancakeWebhook)
-	return db, router, platform, merchant
+	return db, router, platform, merchant, revisions
 }
 
 func signWaffoPaymentWebhookForTest(t *testing.T, provider, body, privateKey string, timestamp int64) string {
@@ -729,7 +598,7 @@ func signWaffoPaymentWebhookForTest(t *testing.T, provider, body, privateKey str
 }
 
 func TestWaffoVerifiedPaymentWebhookReceipts(t *testing.T) {
-	db, router, platform, merchant := setupWaffoPaymentWebhookTest(t)
+	db, router, platform, merchant, revisions := setupWaffoPaymentWebhookTest(t)
 	plan := model.SubscriptionPlan{Id: 9_600_001, Title: "Receipt plan", PriceAmount: 2, Currency: "USD", DurationUnit: "day", DurationValue: 1, TotalAmount: 700, Enabled: true}
 	require.NoError(t, db.Create(&plan).Error)
 	model.InvalidateSubscriptionPlanCache(plan.Id)
@@ -766,9 +635,9 @@ func TestWaffoVerifiedPaymentWebhookReceipts(t *testing.T) {
 					}
 				}
 				require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Status: common.UserStatusEnabled, Group: "default", Quota: 37}).Error)
-				order := model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: target.provider, PaymentMethod: target.provider, Status: common.TopUpStatusPending}
+				order := model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: target.provider, PaymentMethod: target.provider, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revisions[target.provider]}
 				if target.kind == "subscription" {
-					require.NoError(t, db.Create(&model.SubscriptionOrder{UserId: userID, PlanId: plan.Id, TradeNo: tradeNo, Money: 2, PaymentProvider: target.provider, PaymentMethod: target.provider, Status: common.TopUpStatusPending}).Error)
+					require.NoError(t, db.Create(&model.SubscriptionOrder{UserId: userID, PlanId: plan.Id, TradeNo: tradeNo, Money: 2, PaymentProvider: target.provider, PaymentMethod: target.provider, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revisions[target.provider]}).Error)
 				} else {
 					require.NoError(t, db.Create(&order).Error)
 				}
@@ -793,11 +662,13 @@ func TestWaffoVerifiedPaymentWebhookReceipts(t *testing.T) {
 					data := map[string]any{"merchantOrderId": tradeNo, "paymentRequestId": tradeNo, "orderStatus": "PAY_SUCCESS", "orderCurrency": "USD", "orderAmount": "2.00", "userCurrency": tc.currency,
 						"merchantInfo": map[string]any{"merchantId": setting.WaffoMerchantId}}
 					payload := map[string]any{"eventType": "PAYMENT_NOTIFICATION", "result": data}
+					key := platform.PrivateKey
 					path, header, amountKey, source := "/waffo", "X-SIGNATURE", "finalDealAmount", "waffo.finalDealAmount"
 					if target.provider == model.PaymentProviderWaffoPancake {
 						data = map[string]any{"orderId": "ORD_provider_internal_only", "orderMerchantExternalId": tradeNo, "merchantProvidedBuyerIdentity": fmt.Sprintf("new-api-user-%d", userID), "currency": tc.currency, "amount": "29.00", "taxAmount": "1.34", "subtotal": "30.00"}
-						payload = map[string]any{"id": "receipt-event-" + tradeNo, "eventId": "PAY_provider_internal_only", "eventType": "order.completed", "storeId": setting.WaffoPancakeStoreID, "mode": "test", "data": data}
-						path, header, amountKey, source = "/waffo_pancake/test", "X-Waffo-Signature", "total", "waffo_pancake.total"
+						payload = map[string]any{"id": "receipt-event-" + tradeNo, "eventId": "PAY_provider_internal_only", "eventType": "order.completed", "storeId": setting.WaffoPancakeStoreID, "mode": "prod", "data": data}
+						key = merchant.PrivateKey
+						path, header, amountKey, source = "/waffo_pancake/prod", "X-Waffo-Signature", "total", "waffo_pancake.total"
 					}
 					missingAmount := tc.missingAmount || tc.nullAmount || (tc.lateAmount && attempt == 0)
 					if tc.nullAmount {
@@ -813,7 +684,7 @@ func TestWaffoVerifiedPaymentWebhookReceipts(t *testing.T) {
 					require.NoError(t, err)
 					request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
 					request.Header.Set("Content-Type", "application/json")
-					request.Header.Set(header, signWaffoPaymentWebhookForTest(t, target.provider, string(body), platform.PrivateKey, time.Now().UnixMilli()))
+					request.Header.Set(header, signWaffoPaymentWebhookForTest(t, target.provider, string(body), key, time.Now().UnixMilli()))
 					recorder := httptest.NewRecorder()
 					router.ServeHTTP(recorder, request)
 					transactionFailed := failTable != ""
@@ -913,7 +784,7 @@ func TestWaffoVerifiedPaymentWebhookReceipts(t *testing.T) {
 }
 
 func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
-	db, router, platform, merchant := setupWaffoPaymentWebhookTest(t)
+	db, router, platform, merchant, revisions := setupWaffoPaymentWebhookTest(t)
 	userID := 3100
 	for _, target := range []struct {
 		provider, kind string
@@ -926,10 +797,10 @@ func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
 			"missing signature", "malformed signature", "wrong signing key", "tampered amount", "tampered order",
 			"wrong provider", "missing order reference", "unknown order", "unrelated event", "invalid actual amount",
 			"wrong merchant", "wrong payment request", "optional Waffo metadata absent", "closed order",
-			"stale timestamp", "changed timestamp", "wrong buyer", "missing buyer", "wrong store", "wrong environment",
+			"stale timestamp", "changed timestamp", "wrong buyer", "missing buyer", "wrong store", "wrong environment", "signed test event",
 		} {
 			waffoOnly := scenario == "wrong merchant" || scenario == "wrong payment request" || scenario == "optional Waffo metadata absent" || scenario == "closed order"
-			pancakeOnly := scenario == "stale timestamp" || scenario == "changed timestamp" || scenario == "wrong buyer" || scenario == "missing buyer" || scenario == "wrong store" || scenario == "wrong environment"
+			pancakeOnly := scenario == "stale timestamp" || scenario == "changed timestamp" || scenario == "wrong buyer" || scenario == "missing buyer" || scenario == "wrong store" || scenario == "wrong environment" || scenario == "signed test event"
 			if (waffoOnly && target.provider != model.PaymentProviderWaffo) || (pancakeOnly && target.provider != model.PaymentProviderWaffoPancake) {
 				continue
 			}
@@ -953,9 +824,9 @@ func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
 					provider = model.PaymentProviderStripe
 				}
 				if target.kind == "subscription" {
-					require.NoError(t, db.Create(&model.SubscriptionOrder{UserId: userID, TradeNo: tradeNo, PaymentProvider: provider, PaymentMethod: provider, Status: common.TopUpStatusPending}).Error)
+					require.NoError(t, db.Create(&model.SubscriptionOrder{UserId: userID, TradeNo: tradeNo, PaymentProvider: provider, PaymentMethod: provider, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revisions[provider]}).Error)
 				} else {
-					require.NoError(t, db.Create(&model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: provider, PaymentMethod: provider, Status: common.TopUpStatusPending}).Error)
+					require.NoError(t, db.Create(&model.TopUp{UserId: userID, TradeNo: tradeNo, Amount: 100, Money: 2, PaymentProvider: provider, PaymentMethod: provider, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: revisions[provider]}).Error)
 				}
 				data := map[string]any{"merchantOrderId": tradeNo, "paymentRequestId": tradeNo, "orderStatus": "PAY_SUCCESS", "finalDealAmount": "12.34", "userCurrency": "EUR", "merchantInfo": map[string]any{"merchantId": setting.WaffoMerchantId}}
 				payload := map[string]any{"eventType": "PAYMENT_NOTIFICATION", "result": data}
@@ -964,8 +835,8 @@ func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
 					// An internal orderId equal to a local trade_no must never be
 					// used as a fallback when the external order binding is absent.
 					data = map[string]any{"orderId": tradeNo, "orderMerchantExternalId": tradeNo, "merchantProvidedBuyerIdentity": fmt.Sprintf("new-api-user-%d", userID), "total": "12.34", "currency": "EUR", "amount": "2.00"}
-					payload = map[string]any{"id": "rejected-event-" + tradeNo, "eventType": "order.completed", "storeId": setting.WaffoPancakeStoreID, "mode": "test", "data": data}
-					path, header, amountKey, orderKey = "/waffo_pancake/test", "X-Waffo-Signature", "total", "orderMerchantExternalId"
+					payload = map[string]any{"id": "rejected-event-" + tradeNo, "eventType": "order.completed", "storeId": setting.WaffoPancakeStoreID, "mode": "prod", "data": data}
+					path, header, amountKey, orderKey = "/waffo_pancake/prod", "X-Waffo-Signature", "total", "orderMerchantExternalId"
 				}
 				switch scenario {
 				case "missing order reference":
@@ -991,13 +862,19 @@ func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
 					delete(data, "merchantProvidedBuyerIdentity")
 				case "wrong store":
 					payload["storeId"] = "another-store"
-				case "wrong environment":
-					payload["mode"] = "prod"
+				case "wrong environment", "signed test event":
+					payload["mode"] = "test"
+					if scenario == "signed test event" {
+						path = "/waffo_pancake/test"
+					}
 				}
 				bodyBytes, err := common.Marshal(payload)
 				require.NoError(t, err)
 				body := string(bodyBytes)
 				timestamp, key := time.Now().UnixMilli(), platform.PrivateKey
+				if target.provider == model.PaymentProviderWaffoPancake && payload["mode"] == "prod" {
+					key = merchant.PrivateKey
+				}
 				if scenario == "stale timestamp" {
 					timestamp -= 10 * 60 * 1000
 				}
@@ -1035,14 +912,15 @@ func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				router.ServeHTTP(recorder, request)
 				accepted := scenario == "optional Waffo metadata absent"
-				if signatureRejected {
+				noKnownOrder := scenario == "wrong provider" || scenario == "missing order reference" || scenario == "unknown order"
+				if noKnownOrder || scenario == "wrong store" || scenario == "signed test event" || (target.provider == model.PaymentProviderWaffo && scenario == "tampered order") {
+					assert.Equal(t, http.StatusForbidden, recorder.Code)
+				} else if signatureRejected {
 					status := http.StatusBadRequest
 					if target.provider == model.PaymentProviderWaffoPancake {
 						status = http.StatusUnauthorized
 					}
 					assert.Equal(t, status, recorder.Code)
-				} else if scenario == "wrong store" {
-					assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 				} else if target.provider == model.PaymentProviderWaffoPancake && scenario == "invalid actual amount" {
 					assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 					assert.Equal(t, "retry", recorder.Body.String())
@@ -1093,25 +971,17 @@ func TestWaffoPaymentWebhooksRejectInvalidEvidence(t *testing.T) {
 }
 
 func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
-	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Option{}))
-	originalOptionMap := common.OptionMap
+	setupPaymentWebhookDB(t)
 	paymentSetting := operation_setting.GetPaymentSetting()
 	originalSignType := paymentSetting.EpaySignType
 	originalMerchantPrivateKey := paymentSetting.EpayMerchantPrivateKey
 	originalPlatformPublicKey := paymentSetting.EpayPlatformPublicKey
 	t.Cleanup(func() {
-		common.OptionMap = originalOptionMap
 		paymentSetting.EpaySignType = originalSignType
 		paymentSetting.EpayMerchantPrivateKey = originalMerchantPrivateKey
 		paymentSetting.EpayPlatformPublicKey = originalPlatformPublicKey
 	})
 	// A site upgraded from an MD5-only release has no saved RSA settings.
-	common.OptionMap = map[string]string{
-		operation_setting.EpaySignTypeOptionKey:           operation_setting.EpaySignTypeMD5,
-		operation_setting.EpayMerchantPrivateKeyOptionKey: "",
-		operation_setting.EpayPlatformPublicKeyOptionKey:  "",
-	}
 	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
 	paymentSetting.EpayMerchantPrivateKey = ""
 	paymentSetting.EpayPlatformPublicKey = ""
@@ -1154,7 +1024,7 @@ func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
 	assert.Equal(t, merchantPrivateKey, paymentSetting.EpayMerchantPrivateKey)
 	assert.Equal(t, platformPublicKey, paymentSetting.EpayPlatformPublicKey)
 
-	// The private key is never sent back to the settings page; the public key may be.
+	// Signing credentials are write-only in the settings API.
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = httptest.NewRequest(http.MethodGet, "/api/option/", nil)
@@ -1170,6 +1040,6 @@ func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
 		returned[option.Key] = option.Value
 	}
 	assert.Equal(t, operation_setting.EpaySignTypeMD5, returned[signTypeKey])
-	assert.Equal(t, platformPublicKey, returned[publicKeyKey])
+	assert.NotContains(t, returned, publicKeyKey)
 	assert.NotContains(t, returned, privateKeyKey)
 }

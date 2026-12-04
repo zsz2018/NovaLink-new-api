@@ -20,7 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ALIPAY_ADMIN_PATH } from '@/features/wallet/alipay-direct-api'
 import { api } from '@/lib/api'
@@ -30,6 +30,21 @@ import { PaymentSettingsSection } from '../payment-settings-section'
 
 type PaymentProps = ComponentProps<typeof PaymentSettingsSection>
 type PaymentValues = PaymentProps['defaultValues']
+
+const GATEWAYS_PATH = '/api/option/payment-gateways'
+const gatewayTabs = [
+  ['Epay', 'epay'],
+  ['Stripe', 'stripe'],
+  ['Creem', 'creem'],
+  ['Waffo', 'waffo'],
+  ['Waffo Pancake', 'waffo_pancake'],
+] as const
+const emptyGateways = Object.fromEntries(
+  gatewayTabs.map(([, gateway]) => [
+    gateway,
+    { enabled: false, configured: false },
+  ])
+)
 
 const defaults: PaymentValues = {
   PayAddress: 'https://pay.example.com',
@@ -64,7 +79,6 @@ function PaymentFixture(props: { values: PaymentValues }) {
       <PaymentSettingsSection
         defaultValues={props.values}
         waffoDefaultValues={{
-          WaffoEnabled: false,
           WaffoApiKey: '',
           WaffoPrivateKey: '',
           WaffoPublicCert: '',
@@ -110,7 +124,181 @@ async function openEpayTab(values: Partial<PaymentValues> = {}) {
   return user
 }
 
+beforeEach(() => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: emptyGateways },
+  })
+})
+
 afterEach(() => vi.restoreAllMocks())
+
+describe('payment gateway lifecycle', () => {
+  it.each(gatewayTabs)(
+    'stops %s immediately and waits for the saved state',
+    async (tab, gateway) => {
+      let enabled = true
+      let returnStatus!: (value: unknown) => void
+      const nextStatus = new Promise((resolve) => {
+        returnStatus = resolve
+      })
+      vi.mocked(api.get).mockImplementation(async () => {
+        if (!enabled) await nextStatus
+        return {
+          data: {
+            success: true,
+            data: {
+              ...emptyGateways,
+              [gateway]: { enabled, configured: true },
+            },
+          },
+        }
+      })
+      const request = vi.spyOn(api, 'put').mockImplementation(async () => {
+        enabled = false
+        return { data: { success: true } }
+      })
+      const remove = vi.spyOn(api, 'delete')
+      const user = await openEpayTab()
+      await user.click(screen.getByRole('tab', { name: tab }))
+      const stop = await screen.findByRole('button', { name: 'Stop' })
+      expect(screen.getByRole('status')).toHaveTextContent('Active')
+      expect(
+        screen.getByRole('button', { name: 'Clear configuration' })
+      ).toBeDisabled()
+      await user.click(stop)
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        `${GATEWAYS_PATH}/${gateway}`,
+        { enabled: false }
+      )
+      expect(remove).not.toHaveBeenCalled()
+      expect(stop).toBeDisabled()
+      expect(screen.getByRole('status')).toHaveTextContent('Active')
+      returnStatus(undefined)
+      expect(
+        await screen.findByRole('button', { name: 'Enable' })
+      ).toBeEnabled()
+      expect(screen.getByRole('status')).toHaveTextContent('Stopped')
+    }
+  )
+
+  it('leaves Stop available when an enabled gateway has incomplete configuration', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...emptyGateways, epay: { enabled: true, configured: false } },
+      },
+    })
+    await openEpayTab()
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeEnabled()
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Payment gateway configuration is incomplete'
+    )
+    expect(
+      screen.getByRole('button', { name: 'Clear configuration' })
+    ).toBeDisabled()
+  })
+
+  it('enables a stopped gateway independently of unsaved form edits', async () => {
+    let enabled = false
+    vi.mocked(api.get).mockImplementation(async () => ({
+      data: {
+        success: true,
+        data: {
+          ...emptyGateways,
+          epay: { enabled, configured: true },
+        },
+      },
+    }))
+    const request = vi.spyOn(api, 'put').mockImplementation(async () => {
+      enabled = true
+      return { data: { success: true } }
+    })
+    const user = await openEpayTab()
+    const secret = screen.getByLabelText('Epay secret key')
+    await user.type(secret, 'unsaved-secret')
+    await user.click(await screen.findByRole('button', { name: 'Enable' }))
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeEnabled()
+    expect(request).toHaveBeenCalledExactlyOnceWith(`${GATEWAYS_PATH}/epay`, {
+      enabled: true,
+    })
+    expect(secret).toHaveValue('unsaved-secret')
+  })
+
+  it('clears a stopped gateway only after confirmation and refreshes its availability', async () => {
+    let configured = true
+    vi.mocked(api.get).mockImplementation(async () => ({
+      data: {
+        success: true,
+        data: {
+          ...emptyGateways,
+          epay: { enabled: false, configured },
+        },
+      },
+    }))
+    const request = vi.spyOn(api, 'delete').mockImplementation(async () => {
+      configured = false
+      return { data: { success: true } }
+    })
+    const user = await openEpayTab()
+    const clear = await screen.findByRole('button', {
+      name: 'Clear configuration',
+    })
+    await user.type(screen.getByLabelText('Epay secret key'), 'unsaved-secret')
+    clear.focus()
+    await user.keyboard('{Enter}')
+    let dialog = screen.getByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(request).not.toHaveBeenCalled()
+    await waitFor(() => expect(clear).toHaveFocus())
+    await user.click(clear)
+    dialog = screen.getByRole('alertdialog')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Clear configuration' })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(request).toHaveBeenCalledExactlyOnceWith(`${GATEWAYS_PATH}/epay`)
+    expect(screen.getByRole('status')).toHaveTextContent('Not configured')
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeDisabled()
+    expect(screen.getByLabelText('Epay secret key')).toHaveValue('')
+  })
+
+  it('keeps the clear dialog and stopped status when the server rejects the deletion', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          ...emptyGateways,
+          epay: { enabled: false, configured: true },
+        },
+      },
+    })
+    const request = vi.spyOn(api, 'delete').mockResolvedValue({
+      data: {
+        success: false,
+        message_key:
+          'Stop the payment gateway before clearing its configuration',
+      },
+    })
+    const user = await openEpayTab()
+    await user.click(
+      await screen.findByRole('button', { name: 'Clear configuration' })
+    )
+    const clear = within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: 'Clear configuration',
+    })
+    await user.click(clear)
+    expect(request).toHaveBeenCalledExactlyOnceWith(`${GATEWAYS_PATH}/epay`)
+    await waitFor(() => expect(clear).toBeEnabled())
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Cancel',
+      })
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped')
+  })
+})
 
 describe('Epay signature type', () => {
   it('shows only the MD5 secret by default and only the RSA keys after choosing RSA', async () => {
@@ -181,9 +369,11 @@ describe('Epay signature type', () => {
     expect(
       screen.getByRole('textbox', { name: 'Merchant private key' })
     ).toHaveValue('')
-    expect(
-      screen.getByRole('textbox', { name: 'Platform public key' })
-    ).toHaveValue('saved-platform-public-key')
+    const publicKey = screen.getByRole('textbox', {
+      name: 'Platform public key',
+    })
+    expect(publicKey).toHaveValue('saved-platform-public-key')
+    await user.clear(publicKey)
 
     await user.click(screen.getByRole('combobox', { name: 'Signature type' }))
     await user.click(screen.getByRole('option', { name: 'MD5' }))
@@ -277,7 +467,10 @@ async function openAlipayTab(
     | 'archived'
     | 'deleted' = () => 'active'
 ) {
-  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === GATEWAYS_PATH) {
+      return { data: { success: true, data: emptyGateways } }
+    }
     if (url === `${ALIPAY_ADMIN_PATH}/orders`) {
       const params = config?.params as
         | { trade_no?: string; merchant_id?: number }

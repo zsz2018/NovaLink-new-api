@@ -45,7 +45,8 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Plan amount is too low")
 		return
 	}
-	if _, available := epayPaymentMethod(req.PaymentMethod); !isEpayTopUpEnabled() || !available {
+	config := checkoutGateway(c).Values
+	if _, available := findEpayMethod(epayConfiguredMethods(config["PayMethods"]), req.PaymentMethod); !available {
 		common.ApiErrorT(c, "Payment method does not exist")
 		return
 	}
@@ -78,7 +79,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("SUBUSR%dNO%s", userId, tradeNo)
 
-	client := GetEpayClient()
+	client := epayClientForConfig(config)
 	if client == nil {
 		common.ApiErrorT(c, "Payment information has not been configured by administrator")
 		return
@@ -94,8 +95,8 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	if err := order.Insert(); err != nil {
-		common.ApiErrorT(c, "Failed to create order")
+	if err := order.InsertGatewayOrder(checkoutGateway(c).RevisionID); err != nil {
+		paymentGatewayOrderError(c, err)
 		return
 	}
 	uri, params, err := client.Purchase(&epay.PurchaseArgs{
@@ -141,7 +142,7 @@ func SubscriptionEpayNotify(c *gin.Context) {
 		return
 	}
 
-	client := GetEpayClient()
+	client := epayOrderClient(params["out_trade_no"], true)
 	if client == nil {
 		_, _ = c.Writer.Write([]byte("fail"))
 		return
@@ -201,7 +202,7 @@ func SubscriptionEpayReturn(c *gin.Context) {
 		return
 	}
 
-	client := GetEpayClient()
+	client := epayOrderClient(params["out_trade_no"], true)
 	if client == nil {
 		c.Redirect(http.StatusFound, paymentReturnPath("/wallet?pay=fail"))
 		return

@@ -41,7 +41,7 @@ func GetAlipayDirectAdmin(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{"enabled": settings.Enabled, "price": settings.Price, "min_topup": settings.MinTopUp,
-		"query_delay_minutes": settings.EffectiveQueryDelayMinutes(), "key_configured": model.AlipayDirectKeyConfigured(), "merchants": merchants})
+		"query_delay_minutes": settings.EffectiveQueryDelayMinutes(), "key_configured": model.PaymentCredentialKeyConfigured(), "merchants": merchants})
 }
 
 func UpdateAlipayDirectAdmin(c *gin.Context) {

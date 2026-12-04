@@ -72,7 +72,7 @@ func StartAlipayDirectReconciliation() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			if !model.AlipayDirectKeyConfigured() {
+			if !model.PaymentCredentialKeyConfigured() {
 				continue
 			}
 			now := time.Now()

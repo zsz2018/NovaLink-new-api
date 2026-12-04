@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
@@ -44,11 +43,11 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		common.ApiErrorT(c, "StripePriceId is not configured for this plan")
 		return
 	}
-	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
+	if !strings.HasPrefix(checkoutGateway(c).Values["StripeApiSecret"], "sk_") && !strings.HasPrefix(checkoutGateway(c).Values["StripeApiSecret"], "rk_") {
 		common.ApiErrorT(c, "Stripe is not configured or key is invalid")
 		return
 	}
-	if setting.StripeWebhookSecret == "" {
+	if checkoutGateway(c).Values["StripeWebhookSecret"] == "" {
 		common.ApiErrorT(c, "Stripe webhook is not configured")
 		return
 	}
@@ -79,13 +78,6 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	reference := fmt.Sprintf("sub-stripe-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "sub_ref_" + common.Sha1([]byte(reference))
 
-	payLink, err := genStripeSubscriptionLink(referenceId, user.StripeCustomer, user.Email, plan.StripePriceId)
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create subscription payment link trade_no=%s plan_id=%d error=%q", referenceId, plan.Id, err.Error()))
-		paymentError(c, common.NewMessage("Failed to start payment"))
-		return
-	}
-
 	order := &model.SubscriptionOrder{
 		UserId:          userId,
 		PlanId:          plan.Id,
@@ -96,8 +88,15 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	if err := order.Insert(); err != nil {
-		paymentError(c, common.NewMessage("Failed to create order"))
+	if err := order.InsertGatewayOrder(checkoutGateway(c).RevisionID); err != nil {
+		paymentGatewayOrderError(c, err)
+		return
+	}
+
+	payLink, err := genStripeSubscriptionLink(referenceId, user.StripeCustomer, user.Email, plan.StripePriceId, checkoutGateway(c))
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create subscription payment link trade_no=%s plan_id=%d error=%q", referenceId, plan.Id, err.Error()))
+		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
 
@@ -109,8 +108,7 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	})
 }
 
-func genStripeSubscriptionLink(referenceId string, customerId string, email string, priceId string) (string, error) {
-	stripe.Key = setting.StripeApiSecret
+func genStripeSubscriptionLink(referenceId string, customerId string, email string, priceId string, config model.PaymentGatewayConfiguration) (string, error) {
 
 	params := &stripe.CheckoutSessionParams{
 		ClientReferenceID: stripe.String(referenceId),
@@ -134,7 +132,9 @@ func genStripeSubscriptionLink(referenceId string, customerId string, email stri
 		params.Customer = stripe.String(customerId)
 	}
 
-	result, err := session.New(params)
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: config.Values["StripeApiSecret"]}
+	result, err := client.New(params)
+	stopRejectedPaymentGateway(model.PaymentProviderStripe, config.RevisionID, err)
 	if err != nil {
 		return "", err
 	}

@@ -98,6 +98,9 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 	defer passkeyOptionMutex.Unlock()
 	values = maps.Clone(values)
 	for key, value := range values {
+		if PaymentGatewayStateOption(key) || paymentGatewayOptionProvider(key) != "" {
+			return nil, errPaymentCredentialMixedPasskey
+		}
 		if err := validateOptionValue(key, value); err != nil {
 			return nil, err
 		}

@@ -369,6 +369,11 @@ func InitResources() error {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
 	}
+	if !common.IsMasterNode {
+		if err = model.VerifyPaymentCredentialStorage(); err != nil {
+			return fmt.Errorf("verify payment credential storage: %w", err)
+		}
+	}
 	if err = model.InitWalletAccounting(); err != nil {
 		return fmt.Errorf("initialize wallet accounting: %w", err)
 	}

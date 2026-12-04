@@ -177,8 +177,8 @@ func ReserveAlipayDirectOrder(in AlipayDirectOrderInput) (*AlipayDirectOrder, er
 				return ErrAlipayDirectConflict
 			}
 		}
-		if !AlipayDirectKeyConfigured() {
-			return ErrAlipayDirectKey
+		if !PaymentCredentialKeyConfigured() {
+			return ErrPaymentCredentialKey
 		}
 		now := common.GetTimestamp()
 		if in.AmountFen < 1 || in.AmountFen > maxAlipayDirectFen || in.ExpiresAt <= now || in.ExpiresAt > now+86400 {

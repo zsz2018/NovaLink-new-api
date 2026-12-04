@@ -1,15 +1,19 @@
 package model
 
 import (
+	"bytes"
 	"encoding/base64"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -17,6 +21,230 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
+
+func TestPaymentCredentialMigration(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			verifyPaymentCredentialMigration(t, dialect)
+		})
+	}
+}
+
+func verifyPaymentCredentialMigration(t *testing.T, dialect string) {
+	dsn := "local"
+	oldPath := common.SQLitePath
+	switch dialect {
+	case "mysql":
+		dsn = os.Getenv("TEST_PAYMENT_CREDENTIAL_MYSQL_DSN")
+		if dsn == "" {
+			t.Skip("dedicated TEST_PAYMENT_CREDENTIAL_MYSQL_DSN is not configured")
+		}
+		config, err := mysqlDriver.ParseDSN(dsn)
+		require.NoError(t, err)
+		require.Equal(t, "payment_credential_verify", config.DBName)
+		require.Contains(t, []string{"127.0.0.1", "localhost"}, strings.Split(config.Addr, ":")[0])
+	case "postgres":
+		dsn = os.Getenv("TEST_PAYMENT_CREDENTIAL_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("dedicated TEST_PAYMENT_CREDENTIAL_POSTGRES_DSN is not configured")
+		}
+		config, err := url.Parse(dsn)
+		require.NoError(t, err)
+		require.Equal(t, "/payment_credential_verify", config.Path)
+		require.Contains(t, []string{"127.0.0.1", "localhost"}, config.Hostname())
+		require.Empty(t, config.Query().Get("dbname"))
+	case "sqlite":
+		common.SQLitePath = filepath.Join(t.TempDir(), "credential.db")
+	}
+	t.Setenv("PAYMENT_CREDENTIAL_TEST_DSN", dsn)
+	db, dbType, err := chooseDB("PAYMENT_CREDENTIAL_TEST_DSN", false)
+	require.NoError(t, err)
+	db = paymentCredentialDB(db)
+	oldDB, oldDBType := DB, common.MainDatabaseType()
+	oldMap := common.OptionMap
+	oldEpayID := operation_setting.EpayId
+	oldValues := make(map[string]string)
+	for name, value := range paymentCredentialOptionValues {
+		oldValues[name] = *value
+	}
+	DB = db
+	common.SetMainDatabaseType(dbType)
+	initCol()
+	common.OptionMap = make(map[string]string)
+	t.Cleanup(func() {
+		assert.NoError(t, closeDB(db))
+		DB, common.SQLitePath, common.OptionMap = oldDB, oldPath, oldMap
+		operation_setting.EpayId = oldEpayID
+		common.SetMainDatabaseType(oldDBType)
+		initCol()
+		for name, value := range oldValues {
+			*paymentCredentialOptionValues[name] = value
+		}
+	})
+	var version string
+	if dialect == "sqlite" {
+		require.NoError(t, db.Raw("SELECT sqlite_version()").Scan(&version).Error)
+	} else {
+		require.NoError(t, db.Raw("SELECT version()").Scan(&version).Error)
+	}
+	t.Logf("database version: %s", version)
+
+	storageModels := []any{&Option{}, &AlipayDirectCredentials{}, &AlipayDirectOrder{}, &paymentCredentialOption{}, &SystemTask{}, &TopUp{}, &SubscriptionOrder{}, &paymentGatewayRevision{}}
+	require.NoError(t, db.Migrator().DropTable(storageModels...))
+	require.NoError(t, db.AutoMigrate(storageModels...))
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", "")
+	require.NoError(t, initializePaymentCredentialStorage(db, true))
+	require.NoError(t, initializePaymentCredentialStorage(db, true))
+	require.NoError(t, initializePaymentCredentialStorage(db, false))
+	require.NoError(t, db.Migrator().DropTable(&paymentCredentialOption{}))
+
+	// Existing non-Alipay gateways stored their settings in plaintext.
+	for name := range paymentCredentialOptionValues {
+		require.NoError(t, db.Create(&Option{Key: name, Value: "old-secret-for-" + name}).Error)
+	}
+	require.NoError(t, db.Create(&Option{Key: "EpayId", Value: "ordinary-merchant-id"}).Error)
+	require.NoError(t, db.AutoMigrate(&paymentCredentialOption{}))
+
+	require.ErrorIs(t, initializePaymentCredentialStorage(db, true), ErrPaymentCredentialKey)
+	var count int64
+	require.NoError(t, db.Model(&paymentCredentialOption{}).Count(&count).Error)
+	assert.Zero(t, count, "failed migration must roll back vault rows and its marker")
+	require.NoError(t, db.Model(&Option{}).Where(paymentCredentialOptionKeys).Count(&count).Error)
+	assert.EqualValues(t, len(paymentCredentialOptionValues), count)
+
+	rootKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", rootKey)
+	oldSessionSecret := common.SessionSecret
+	common.SessionSecret = rootKey
+	assert.False(t, PaymentCredentialKeyConfigured())
+	common.SessionSecret = oldSessionSecret
+	require.ErrorIs(t, initializePaymentCredentialStorage(db, false), errPaymentCredentialMigrationRequired)
+	require.NoError(t, initializePaymentCredentialStorage(db, true))
+
+	// Alipay uses the common root key from its first save. Restarts verify its
+	// ciphertext while leaving the order's original revision reference intact.
+	aead, err := alipayDirectCipher()
+	require.NoError(t, err)
+	for idx := range 2 {
+		revision := AlipayDirectCredentials{Id: 40 + idx, MerchantId: 12, AppId: "345", SellerId: "678", Sandbox: true}
+		plain, err := common.Marshal(alipayDirectKeys{PrivateKey: fmt.Sprintf("alipay-private-%d", idx), AlipayPublicKey: "alipay-public"})
+		require.NoError(t, err)
+		revision.EncryptedKeys = sealPaymentCredential(aead, paymentCredentialAlipayPrefix, revision.encryptionContext(), plain)
+		require.NoError(t, db.Create(&revision).Error)
+	}
+	order := AlipayDirectOrder{TradeNo: "credential-restart-order", RequestHash: "restart-request", MerchantId: 12, RevisionId: 40, Status: AlipayDirectStatusPending}
+	require.NoError(t, db.Create(&order).Error)
+	var savedOrder AlipayDirectOrder
+	require.NoError(t, db.Take(&savedOrder, order.Id).Error)
+	rev, err := GetAlipayDirectCredentials(savedOrder.RevisionId)
+	require.NoError(t, err)
+	assert.Equal(t, 40, rev.Id)
+	assert.Equal(t, "alipay-private-0", rev.PrivateKey)
+	assert.Equal(t, "alipay-public", rev.AlipayPublicKey)
+	newer, err := GetAlipayDirectCredentials(41)
+	require.NoError(t, err)
+	assert.Equal(t, "alipay-private-1", newer.PrivateKey)
+	require.NoError(t, initializePaymentCredentialStorage(db, true))
+	require.NoError(t, initializePaymentCredentialStorage(db, false))
+	retained, err := GetAlipayDirectCredentials(40)
+	require.NoError(t, err)
+	assert.Equal(t, rev.EncryptedKeys, retained.EncryptedKeys)
+	encodedRevision, err := common.Marshal(retained)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encodedRevision), retained.PrivateKey)
+
+	require.NoError(t, db.Model(&Option{}).Where(paymentCredentialOptionKeys).Count(&count).Error)
+	assert.Zero(t, count)
+	require.NoError(t, LoadOptionsFromDatabase())
+	for name, value := range paymentCredentialOptionValues {
+		assert.Equal(t, "old-secret-for-"+name, *value)
+		assert.NotContains(t, common.OptionMap, name)
+	}
+	visible, err := AllOption()
+	require.NoError(t, err)
+	require.Len(t, visible, 1)
+	assert.Equal(t, "EpayId", visible[0].Key)
+
+	require.NoError(t, UpdateOption("EpayKey", "rotated-key"))
+	require.NoError(t, UpdateOptionsBulk(map[string]string{"StripeApiSecret": "stripe-new-secret", "EpayId": "changed-id"}))
+	var stripe paymentCredentialOption
+	require.NoError(t, db.Take(&stripe, "name = ?", "StripeApiSecret").Error)
+	assert.NotContains(t, stripe.Ciphertext, "stripe-new-secret")
+	assert.Equal(t, "rotated-key", *paymentCredentialOptionValues["EpayKey"])
+	assert.Equal(t, "stripe-new-secret", *paymentCredentialOptionValues["StripeApiSecret"])
+	require.ErrorIs(t, UpdateOptionsBulk(map[string]string{"StripeApiSecret": "mixed-secret", "passkey.rp_id": "example.test"}), errPaymentCredentialMixedPasskey)
+
+	// Changing the draft or stopping it must fence a checkout that already read
+	// the previous activation. Both new and pre-versioning orders remain verifiable.
+	provider := PaymentProviderWaffoPancake
+	draftKey := "WaffoPancakePrivateKey"
+	legacyOrder := TopUp{TradeNo: "legacy-pancake", PaymentProvider: provider}
+	require.NoError(t, db.Create(&legacyOrder).Error)
+	legacyDraft, err := PaymentGatewayDraft(provider)
+	require.NoError(t, err)
+	require.NoError(t, UpdateOption(draftKey, "second-pancake-key"))
+	require.ErrorIs(t, SetPaymentGatewayConfiguration(provider, legacyDraft), ErrPaymentGatewayChanged)
+	_, err = PaymentGatewayActiveConfiguration(provider)
+	require.ErrorIs(t, err, ErrPaymentGatewayUnavailable)
+	newDraft, err := PaymentGatewayDraft(provider)
+	require.NoError(t, err)
+	require.NoError(t, SetPaymentGatewayConfiguration(provider, newDraft))
+	active, err := PaymentGatewayActiveConfiguration(provider)
+	require.NoError(t, err)
+	versionedOrder := TopUp{TradeNo: "versioned-pancake", PaymentProvider: provider}
+	require.NoError(t, versionedOrder.InsertGatewayOrder(active.RevisionID))
+	require.ErrorIs(t, ClearPaymentGatewayConfig(provider), ErrPaymentGatewayMustStop)
+	require.NoError(t, StopPaymentGatewayRevision(provider, active.RevisionID))
+	lateOrder := SubscriptionOrder{TradeNo: "late-pancake", PaymentProvider: provider}
+	require.ErrorIs(t, lateOrder.InsertGatewayOrder(active.RevisionID), ErrPaymentGatewayUnavailable)
+	require.NoError(t, SetPaymentGatewayConfiguration(provider, newDraft))
+	require.NoError(t, StopPaymentGatewayRevision(provider, active.RevisionID))
+	reactivated, err := PaymentGatewayActiveConfiguration(provider)
+	require.NoError(t, err)
+	assert.NotEqual(t, active.RevisionID, reactivated.RevisionID)
+	require.NoError(t, SetPaymentGatewayConfiguration(provider, nil))
+	require.ErrorIs(t, ActivatePaymentGateway(provider, func(map[string]string) error {
+		return SetPaymentGatewayConfiguration(provider, nil)
+	}), ErrPaymentGatewayChanged)
+	require.NoError(t, ClearPaymentGatewayConfig(provider))
+	cleared, err := PaymentGatewayDraft(provider)
+	require.NoError(t, err)
+	assert.Empty(t, cleared[draftKey])
+	assert.Empty(t, cleared["WaffoPancakeStoreID"])
+	oldOrderConfig, err := OrderPaymentGatewayConfiguration(provider, legacyOrder.TradeNo, true, false)
+	require.NoError(t, err)
+	assert.Equal(t, legacyDraft[draftKey], oldOrderConfig[draftKey])
+	orderConfig, err := OrderPaymentGatewayConfiguration(provider, versionedOrder.TradeNo, true, false)
+	require.NoError(t, err)
+	assert.Equal(t, "second-pancake-key", orderConfig[draftKey])
+	_, err = OrderPaymentGatewayConfiguration(PaymentProviderStripe, versionedOrder.TradeNo, true, false)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, initializePaymentCredentialStorage(db, true))
+	require.NoError(t, initializePaymentCredentialStorage(db, false))
+
+	// Ciphertext is bound to its option and fails closed even on a live reload.
+	require.NoError(t, db.Model(&paymentCredentialOption{}).Where("name = ?", "EpayKey").Update("ciphertext", stripe.Ciphertext).Error)
+	require.ErrorIs(t, LoadOptionsFromDatabase(), errPaymentCredentialData)
+	assert.Empty(t, *paymentCredentialOptionValues["EpayKey"])
+	assert.Empty(t, *paymentCredentialOptionValues["StripeApiSecret"])
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return ClearPaymentCredentialOptionsTx(tx, []string{"EpayKey"})
+	}))
+	require.NoError(t, RefreshPaymentCredentialOptions())
+	assert.Empty(t, *paymentCredentialOptionValues["EpayKey"])
+	assert.Equal(t, "stripe-new-secret", *paymentCredentialOptionValues["StripeApiSecret"])
+
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	require.ErrorIs(t, initializePaymentCredentialStorage(db, false), errPaymentCredentialData)
+	_, err = GetAlipayDirectCredentials(40)
+	require.ErrorIs(t, err, errPaymentCredentialData)
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", "")
+	require.ErrorIs(t, UpdateOptionsBulk(map[string]string{"EpayId": "must-roll-back", "StripeApiSecret": "forbidden"}), ErrPaymentCredentialKey)
+	var visibleOption Option
+	require.NoError(t, db.Take(&visibleOption, commonKeyCol+" = ?", "EpayId").Error)
+	assert.Equal(t, "changed-id", visibleOption.Value)
+	assert.Equal(t, "stripe-new-secret", *paymentCredentialOptionValues["StripeApiSecret"])
+}
 
 func TestAlipayDirectDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
@@ -45,7 +273,7 @@ func TestAlipayDirectDatabaseMatrix(t *testing.T) {
 				common.SQLitePath = filepath.Join(t.TempDir(), "alipay.db") + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 			}
 			t.Setenv("ALIPAY_TEST_DSN", dsn)
-			t.Setenv("ALIPAY_DIRECT_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+			t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 			db, dbType, err := chooseDB("ALIPAY_TEST_DSN", false)
 			require.NoError(t, err)
 			db = db.Session(&gorm.Session{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})

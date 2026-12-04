@@ -333,7 +333,6 @@ export type BillingSettings = {
   CreemWebhookSecret: string
   CreemTestMode: boolean
   CreemProducts: string
-  WaffoEnabled: boolean
   WaffoApiKey: string
   WaffoPrivateKey: string
   WaffoPublicCert: string

@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 
 	// Import oauth package to register providers via init()
@@ -145,15 +146,15 @@ func SetApiRouter(router *gin.Engine) {
 				alipay.POST("/orders/:trade_no/refresh", middleware.UserCriticalRateLimit("alipay-direct-refresh"), controller.RefreshAlipayDirectUserOrder)
 				selfRoute.GET("/topup/self", controller.GetUserTopUps)
 				selfRoute.POST("/topup", middleware.CriticalRateLimit(), controller.TopUp)
-				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequestEpay)
-				selfRoute.POST("/amount", controller.RequestAmount)
-				selfRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.RequestStripePay)
-				selfRoute.POST("/stripe/amount", controller.RequestStripeAmount)
-				selfRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.RequestCreemPay)
-				selfRoute.POST("/waffo/amount", controller.RequestWaffoAmount)
-				selfRoute.POST("/waffo/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPay)
-				selfRoute.POST("/waffo-pancake/amount", controller.RequestWaffoPancakeAmount)
-				selfRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPancakePay)
+				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderEpay, false), controller.RequestEpay)
+				selfRoute.POST("/amount", controller.RequirePaymentGateway(model.PaymentProviderEpay, false), controller.RequestAmount)
+				selfRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderStripe, false), controller.RequestStripePay)
+				selfRoute.POST("/stripe/amount", controller.RequirePaymentGateway(model.PaymentProviderStripe, false), controller.RequestStripeAmount)
+				selfRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderCreem, false), controller.RequestCreemPay)
+				selfRoute.POST("/waffo/amount", controller.RequirePaymentGateway(model.PaymentProviderWaffo, false), controller.RequestWaffoAmount)
+				selfRoute.POST("/waffo/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderWaffo, false), controller.RequestWaffoPay)
+				selfRoute.POST("/waffo-pancake/amount", controller.RequirePaymentGateway(model.PaymentProviderWaffoPancake, false), controller.RequestWaffoPancakeAmount)
+				selfRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderWaffoPancake, false), controller.RequestWaffoPancakePay)
 				selfRoute.POST("/aff_transfer", middleware.UserCriticalRateLimit("aff-transfer"), controller.TransferAffQuota)
 				selfRoute.PUT("/setting", controller.UpdateUserSetting)
 
@@ -226,10 +227,10 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionRoute.GET("/self", controller.GetSubscriptionSelf)
 			subscriptionRoute.PUT("/self/preference", controller.UpdateSubscriptionPreference)
 			subscriptionRoute.POST("/balance/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestBalancePay)
-			subscriptionRoute.POST("/epay/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestEpay)
-			subscriptionRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestStripePay)
-			subscriptionRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestCreemPay)
-			subscriptionRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestWaffoPancakePay)
+			subscriptionRoute.POST("/epay/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderEpay, true), controller.SubscriptionRequestEpay)
+			subscriptionRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderStripe, true), controller.SubscriptionRequestStripePay)
+			subscriptionRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderCreem, true), controller.SubscriptionRequestCreemPay)
+			subscriptionRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequirePaymentGateway(model.PaymentProviderWaffoPancake, true), controller.SubscriptionRequestWaffoPancakePay)
 		}
 		subscriptionAdminRoute := apiRouter.Group("/subscription/admin")
 		subscriptionAdminRoute.Use(middleware.AdminAuth())
@@ -275,6 +276,10 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.POST("/model_pricing/convert", controller.PreviewModelPricingConversion)
 			optionRoute.POST("/model_pricing/preview", controller.PreviewModelPricing)
 			optionRoute.POST("/payment_compliance", controller.ConfirmPaymentCompliance)
+			paymentGateways := optionRoute.Group("/payment-gateways", middleware.DisableCache(), controller.AlipayDirectAdminSession)
+			paymentGateways.GET("", controller.GetPaymentGateways)
+			paymentGateways.PUT("/:gateway", controller.UpdatePaymentGateway)
+			paymentGateways.DELETE("/:gateway", controller.ClearPaymentGateway)
 			alipay := optionRoute.Group("/alipay-direct", middleware.DisableCache(), controller.AlipayDirectAdminSession)
 			alipay.GET("", controller.GetAlipayDirectAdmin)
 			alipay.PUT("", controller.UpdateAlipayDirectAdmin)

@@ -383,6 +383,8 @@ func migrateDB() error {
 		&UserBulkBatch{},
 		&UserBulkItem{},
 		&PaymentReceipt{},
+		&paymentCredentialOption{},
+		&paymentGatewayRevision{},
 		&AlipayDirectSettings{},
 		&AlipayDirectMerchant{},
 		&AlipayDirectCredentials{},
@@ -397,6 +399,9 @@ func migrateDB() error {
 		err = DB.AutoMigrate(UserOperationModels()...)
 	}
 	if err != nil {
+		return err
+	}
+	if err := initializePaymentCredentialStorage(DB, true); err != nil {
 		return err
 	}
 	if err := migrateSupportTicketStatuses(DB); err != nil {
