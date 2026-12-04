@@ -175,7 +175,7 @@ func validateMonitorBillingMapping(mapping MonitorMapping) error {
 func monitorCollectionPage(raw string, site MonitorSite) (string, error) {
 	origin, err := monitorOrigin(raw)
 	parsed, parseErr := url.Parse(raw)
-	if err != nil || parseErr != nil || len(raw) > 2048 || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || parsed.Fragment != "" {
+	if err != nil || parseErr != nil || len(raw) > 2048 || origin == site.BackupOrigin || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || parsed.Fragment != "" {
 		return "", errors.New("Invalid monitor collection page")
 	}
 	query, err := url.ParseQuery(parsed.RawQuery)
@@ -228,7 +228,7 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 	for _, request := range extraction.Requests {
 		origin, err := monitorOrigin(request.URL)
 		parsed, parseErr := url.Parse(request.URL)
-		if err != nil || parseErr != nil || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || parsed.RawQuery != "" || parsed.Fragment != "" || len(request.URL) > 2048 || request.ID == "" || len(request.ID) > 64 || requests[request.ID].ID != "" || !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, request.Method) || len(request.Query) > 30 {
+		if err != nil || parseErr != nil || origin == site.BackupOrigin || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || parsed.RawQuery != "" || parsed.Fragment != "" || len(request.URL) > 2048 || request.ID == "" || len(request.ID) > 64 || requests[request.ID].ID != "" || !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, request.Method) || len(request.Query) > 30 {
 			return errors.New("Invalid monitor extraction rules")
 		}
 		for key, value := range request.Query {
@@ -310,6 +310,24 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 // receiving or reconstructing upstream response bodies.
 func validateMonitorBatch(result MonitorBatchResult, execution MonitorExecution, since int64) (MonitorData, error) {
 	data := result.Data
+	if result.ExecutionOrigin == "" {
+		return data, errors.New("Invalid monitor execution origin")
+	}
+	if result.ExecutionOrigin != execution.Site.Origin {
+		if execution.Mode != "collect" || execution.Site.BackupOrigin == "" || result.ExecutionOrigin != execution.Site.BackupOrigin {
+			return data, errors.New("Invalid monitor execution origin")
+		}
+		backup, err := monitorBackupFlow(execution.Flow, execution.Site)
+		if err != nil {
+			return data, err
+		}
+		site, err := monitorBackupSite(execution.Site)
+		if err != nil {
+			return data, err
+		}
+		execution.Site, execution.Flow = site, backup
+	}
+	data.ExecutionOrigin = execution.Site.Origin
 	if result.SchemaVersion != 1 || result.FlowRevision != execution.Flow.Revision || execution.Flow.Extraction == nil {
 		return data, errors.New("Monitor result does not match the saved mapping revision")
 	}
@@ -488,14 +506,18 @@ func SubmitMonitorBrowserResult(device *model.MonitorDevice, id string, request 
 		return nil, err
 	}
 	snapshot := model.MonitorSnapshot{ID: monitorID("snap_"), JobID: id, AccountID: job.AccountID, Data: model.LongText(encoded), Complete: request.Result.Complete, Confirmed: request.Result.Complete, CreatedAt: now}
+	message := ""
 	if snapshot.Confirmed {
 		snapshot.ConfirmedAt = now
+		if data.ExecutionOrigin == execution.Site.BackupOrigin {
+			message = "Collection completed using the backup site"
+		}
 	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := monitorBrowserOwner(tx, device.ID, now); err != nil {
 			return err
 		}
-		updated := tx.Model(&model.MonitorJob{}).Where("id = ? AND device_id = ? AND mode = ? AND status IN ? AND lease_hash = ? AND lease_until >= ? AND flow_revision = ?", id, device.ID, "collect", []string{"running", "awaiting_user"}, monitorHash(request.LeaseToken), common.GetTimestamp(), request.Result.FlowRevision).Updates(map[string]any{"status": "completed", "complete": snapshot.Complete, "lease_hash": "", "control": "", "message": "", "updated_at": now})
+		updated := tx.Model(&model.MonitorJob{}).Where("id = ? AND device_id = ? AND mode = ? AND status IN ? AND lease_hash = ? AND lease_until >= ? AND flow_revision = ?", id, device.ID, "collect", []string{"running", "awaiting_user"}, monitorHash(request.LeaseToken), common.GetTimestamp(), request.Result.FlowRevision).Updates(map[string]any{"status": "completed", "complete": snapshot.Complete, "lease_hash": "", "control": "", "message": message, "updated_at": now})
 		if updated.Error != nil {
 			return updated.Error
 		}

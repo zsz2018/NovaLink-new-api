@@ -1,5 +1,8 @@
 import type { TFunction } from 'i18next'
 
+export const confirmMonitorBackupMessage =
+  'Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site'
+
 // Exact executor/server messages only. Stored messages are translated when read;
 // unknown upstream errors and operator text must never become i18next input.
 const fixedMonitorMessages = new Set([
@@ -162,6 +165,12 @@ const fixedMonitorMessages = new Set([
   'Complete the website verification and resume from the admin site',
   'Continuing after manual verification',
   'Task tab is unavailable',
+  'Collection completed using the backup site',
+  'Primary site is unavailable; switching to the backup site',
+  confirmMonitorBackupMessage,
+  'Backup site is unavailable',
+  'The task website is unavailable',
+  'Invalid monitor execution origin',
   'Task page origin is not authorized',
   'The requested account credential is not configured',
   'The page action did not complete',

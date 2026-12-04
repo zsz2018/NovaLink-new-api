@@ -1,5 +1,18 @@
 {
   "translation": {
+    "The backup origin must not also be an additional allowed origin": "The backup origin must not also be an additional allowed origin",
+    "Invalid monitor execution origin": "Invalid monitor execution origin",
+    "Backup website origin": "Backup website origin",
+    "Optional. Used for collection when the primary site is unavailable.": "Optional. Used for collection when the primary site is unavailable.",
+    "Use HTTPS or loopback HTTP without a path, query, fragment or credentials": "Use HTTPS or loopback HTTP without a path, query, fragment or credentials",
+    "The backup origin must differ from the primary origin": "The backup origin must differ from the primary origin",
+    "Data collection origin": "Data collection origin",
+    "Collection completed using the backup site": "Collection completed using the backup site",
+    "Primary site is unavailable; switching to the backup site": "Primary site is unavailable; switching to the backup site",
+    "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site": "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site",
+    "Backup site is unavailable": "Backup site is unavailable",
+    "The task website is unavailable": "The task website is unavailable",
+    "Continue on the backup site": "Continue on the backup site",
     "Site documents": "Site documents",
     "Document unavailable": "Document unavailable",
     "This document address is already in use": "This document address is already in use",

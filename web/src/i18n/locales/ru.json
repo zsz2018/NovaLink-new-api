@@ -1,5 +1,18 @@
 {
   "translation": {
+    "The backup origin must not also be an additional allowed origin": "Резервный адрес не должен также входить в список дополнительных разрешённых адресов",
+    "Invalid monitor execution origin": "Недопустимый адрес выполнения задачи мониторинга",
+    "Backup website origin": "Адрес резервного сайта",
+    "Optional. Used for collection when the primary site is unavailable.": "Необязательно. Используется для сбора данных, когда основной сайт недоступен.",
+    "Use HTTPS or loopback HTTP without a path, query, fragment or credentials": "Используйте HTTPS или HTTP на адресе обратной петли без пути, параметров запроса, фрагмента и учётных данных",
+    "The backup origin must differ from the primary origin": "Резервный адрес должен отличаться от основного",
+    "Data collection origin": "Адрес источника собранных данных",
+    "Collection completed using the backup site": "Сбор данных завершён на резервном сайте",
+    "Primary site is unavailable; switching to the backup site": "Основной сайт недоступен; переключение на резервный сайт",
+    "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site": "Основной сайт недоступен; подтвердите, что выполненные действия можно повторить, прежде чем продолжить на резервном сайте",
+    "Backup site is unavailable": "Резервный сайт недоступен",
+    "The task website is unavailable": "Сайт задачи недоступен",
+    "Continue on the backup site": "Продолжить на резервном сайте",
     "Site documents": "Документация сайта",
     "Document unavailable": "Документ недоступен",
     "This document address is already in use": "Этот адрес документа уже занят",

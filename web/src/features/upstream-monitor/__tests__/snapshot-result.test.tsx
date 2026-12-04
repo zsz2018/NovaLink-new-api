@@ -159,6 +159,7 @@ describe('structured collection result', () => {
       ...snapshot,
       data: {
         ...snapshot.data,
+        execution_origin: 'https://backup.example',
         pricing_status: 'unavailable',
         groups: [
           {
@@ -187,6 +188,9 @@ describe('structured collection result', () => {
     expect(
       screen.queryByText(/Official price estimate/)
     ).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Data collection origin: https://backup.example')
+    ).toBeVisible()
     const json = JSON.stringify(factual.data, null, 2)
     expect(screen.getByRole('textbox')).toHaveValue(json)
     await user.click(
@@ -195,6 +199,9 @@ describe('structured collection result', () => {
     expect(clipboard).toHaveBeenCalledWith(json)
     await act(() => translations.changeLanguage('zhCN'))
     expect(screen.getByText('已采到账户/余额/倍率；未取得报价')).toBeVisible()
+    expect(
+      screen.getByText('实际采集来源地址: https://backup.example')
+    ).toBeVisible()
     expect(screen.getByRole('textbox')).toHaveValue(json)
   })
 

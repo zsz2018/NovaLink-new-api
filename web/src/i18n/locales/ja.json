@@ -1,5 +1,18 @@
 {
   "translation": {
+    "The backup origin must not also be an additional allowed origin": "予備のオリジンを追加の許可済みオリジンにも指定することはできません",
+    "Invalid monitor execution origin": "監視タスクの実行元オリジンが無効です",
+    "Backup website origin": "予備サイトのオリジン",
+    "Optional. Used for collection when the primary site is unavailable.": "任意。メインサイトが利用できない場合の収集に使用します。",
+    "Use HTTPS or loopback HTTP without a path, query, fragment or credentials": "パス、クエリ、フラグメント、認証情報を含まない HTTPS またはループバック HTTP を使用してください",
+    "The backup origin must differ from the primary origin": "予備のオリジンはメインのオリジンと異なる必要があります",
+    "Data collection origin": "データ収集元のオリジン",
+    "Collection completed using the backup site": "予備サイトでの収集が完了しました",
+    "Primary site is unavailable; switching to the backup site": "メインサイトが利用できないため、予備サイトに切り替えています",
+    "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site": "メインサイトが利用できません。実行済みの操作を繰り返せることを確認してから、予備サイトで続行してください",
+    "Backup site is unavailable": "予備サイトが利用できません",
+    "The task website is unavailable": "タスクのウェブサイトが利用できません",
+    "Continue on the backup site": "予備サイトで続行",
     "Site documents": "サイトドキュメント",
     "Document unavailable": "ドキュメントを表示できません",
     "This document address is already in use": "このドキュメントのアドレスは使用中です",

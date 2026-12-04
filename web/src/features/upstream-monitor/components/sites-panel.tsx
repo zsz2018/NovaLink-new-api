@@ -105,6 +105,11 @@ export function SitesPanel(props: {
                   <div className='text-muted-foreground text-xs'>
                     {item.origin}
                   </div>
+                  {item.backup_origin && (
+                    <div className='text-muted-foreground text-xs'>
+                      {t('Backup website origin')}: {item.backup_origin}
+                    </div>
+                  )}
                 </div>
               ),
             },

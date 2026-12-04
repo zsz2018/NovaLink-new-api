@@ -1,5 +1,18 @@
 {
   "translation": {
+    "The backup origin must not also be an additional allowed origin": "L’origine de secours ne doit pas aussi figurer parmi les origines supplémentaires autorisées",
+    "Invalid monitor execution origin": "Origine d’exécution de la surveillance non valide",
+    "Backup website origin": "Origine du site de secours",
+    "Optional. Used for collection when the primary site is unavailable.": "Facultatif. Utilisée pour la collecte lorsque le site principal est indisponible.",
+    "Use HTTPS or loopback HTTP without a path, query, fragment or credentials": "Utilisez HTTPS ou HTTP sur une adresse de bouclage, sans chemin, paramètres, fragment ni identifiants",
+    "The backup origin must differ from the primary origin": "L’origine de secours doit être différente de l’origine principale",
+    "Data collection origin": "Origine de la collecte des données",
+    "Collection completed using the backup site": "Collecte terminée sur le site de secours",
+    "Primary site is unavailable; switching to the backup site": "Le site principal est indisponible ; passage au site de secours",
+    "Primary site is unavailable; confirm that completed actions can be repeated before continuing on the backup site": "Le site principal est indisponible ; confirmez que les actions déjà effectuées peuvent être répétées avant de continuer sur le site de secours",
+    "Backup site is unavailable": "Le site de secours est indisponible",
+    "The task website is unavailable": "Le site web de la tâche est indisponible",
+    "Continue on the backup site": "Continuer sur le site de secours",
     "Site documents": "Documentation du site",
     "Document unavailable": "Document indisponible",
     "This document address is already in use": "Cette adresse de document est déjà utilisée",

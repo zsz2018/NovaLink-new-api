@@ -10,15 +10,19 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"golang.org/x/net/idna"
 	"gorm.io/gorm"
 )
 
@@ -215,13 +219,54 @@ func SaveMonitorConfig(config MonitorConfig) (MonitorConfig, error) {
 
 func monitorOrigin(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" || len(raw) > 2048 || strings.ContainsAny(parsed.Host, "\\*%") || strings.Contains(raw, "\\") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 || strings.IndexFunc(raw, unicode.IsControl) >= 0 || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		return "", errors.New("Invalid monitor URL")
 	}
-	if parsed.Scheme == "http" && parsed.Hostname() != "localhost" && parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "::1" {
+	port := parsed.Port()
+	if port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || value == 0 {
+			return "", errors.New("Invalid monitor URL")
+		}
+		port = strconv.FormatUint(value, 10)
+	} else if strings.HasSuffix(parsed.Host, ":") {
+		return "", errors.New("Invalid monitor URL")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		address, err := netip.ParseAddr(host)
+		if err != nil || address.Zone() != "" {
+			return "", errors.New("Invalid monitor URL")
+		}
+		host = address.String()
+	} else {
+		host, err = idna.Lookup.ToASCII(host)
+		if err != nil || host == "." || strings.Contains(host, "..") {
+			return "", errors.New("Invalid monitor URL")
+		}
+		// Browsers interpret numeric final labels as IPv4, including shorthand,
+		// octal and hex spellings. Accept only canonical dotted IPv4 addresses.
+		label := strings.TrimSuffix(host, ".")
+		label = label[strings.LastIndexByte(label, '.')+1:]
+		if strings.Trim(label, "0123456789") == "" || strings.HasPrefix(label, "0x") {
+			address, err := netip.ParseAddr(host)
+			if err != nil || !address.Is4() || address.String() != host {
+				return "", errors.New("Invalid monitor URL")
+			}
+		}
+	}
+	if parsed.Scheme == "http" && host != "localhost" && host != "127.0.0.1" && host != "::1" {
 		return "", errors.New("Monitor websites must use HTTPS")
 	}
-	return strings.ToLower(parsed.Scheme + "://" + parsed.Host), nil
+	if parsed.Scheme == "https" && port == "443" || parsed.Scheme == "http" && port == "80" {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return parsed.Scheme + "://" + host, nil
 }
 
 func monitorFinite(value float64) bool {
@@ -263,7 +308,7 @@ func validateMonitorSelector(selector string) error {
 
 func validateMonitorPageURL(raw string, site MonitorSite, exact bool) error {
 	origin, err := monitorOrigin(raw)
-	if err != nil || len(raw) > 2048 || strings.Contains(raw, "\\") || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || exact && strings.ContainsAny(raw, "?#") {
+	if err != nil || len(raw) > 2048 || strings.Contains(raw, "\\") || origin == site.BackupOrigin || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || exact && strings.ContainsAny(raw, "?#") {
 		return errors.New("Monitor navigation is outside the configured origins")
 	}
 	return nil
@@ -548,8 +593,14 @@ func validateMonitorConfig(config MonitorConfig) error {
 		return err
 	}
 	for _, flow := range config.Flows {
-		if err := validateMonitorExtraction(flow.Extraction, sites[flow.SiteID]); err != nil {
+		site := sites[flow.SiteID]
+		if err := validateMonitorExtraction(flow.Extraction, site); err != nil {
 			return err
+		}
+		if site.BackupOrigin != "" {
+			if _, err := monitorBackupFlow(flow, site); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -571,10 +622,17 @@ func validateMonitorConfigStructure(config MonitorConfig) (map[string]MonitorSit
 		if _, exists := sites[site.ID]; exists {
 			return nil, errors.New("Duplicate monitor site")
 		}
+		if site.BackupOrigin != "" {
+			if _, err := monitorBackupSite(site); err != nil {
+				return nil, err
+			}
+		}
+		allowedOrigins := map[string]bool{}
 		for _, allowed := range site.AllowedOrigins {
-			if normalized, err := monitorOrigin(allowed); err != nil || normalized != allowed {
+			if normalized, err := monitorOrigin(allowed); err != nil || normalized != allowed || allowed == site.BackupOrigin || allowedOrigins[allowed] {
 				return nil, errors.New("Invalid allowed origin")
 			}
+			allowedOrigins[allowed] = true
 		}
 		sites[site.ID] = site
 	}

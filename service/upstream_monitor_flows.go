@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +12,98 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
+
+// monitorBackupSite uses the backup as the sole first-party origin.
+// Extra authorized sources remain available, but the primary can never be used by
+// a backup attempt, even if an operator explicitly repeated it in allowed_origins.
+func monitorBackupSite(site MonitorSite) (MonitorSite, error) {
+	origin, err := monitorOrigin(site.BackupOrigin)
+	if err != nil || origin != site.BackupOrigin || origin == site.Origin {
+		return MonitorSite{}, errors.New("Invalid monitor site")
+	}
+	allowed := make([]string, 0, len(site.AllowedOrigins))
+	for _, origin := range site.AllowedOrigins {
+		if origin != site.Origin && origin != site.BackupOrigin {
+			allowed = append(allowed, origin)
+		}
+	}
+	site.Origin, site.BackupOrigin, site.AllowedOrigins = site.BackupOrigin, "", allowed
+	return site, nil
+}
+
+// Only URL-bearing protocol fields are remapped. Never rewrite selectors, text,
+// query values, mapping constants or URLs belonging to extra authorized sources.
+func monitorBackupURL(raw, primary, backup string) string {
+	origin, err := monitorOrigin(raw)
+	if err != nil || origin != primary {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	// The validated parsed authority determines the boundary, not a string prefix
+	// of the primary host. Preserve the exact escaped path, query and fragment.
+	return backup + raw[len(parsed.Scheme)+3+len(parsed.Host):]
+}
+
+func monitorBackupSteps(steps []MonitorStep, primary, backup string) {
+	for i := range steps {
+		step := &steps[i]
+		step.URL = monitorBackupURL(step.URL, primary, backup)
+		if step.Condition != nil {
+			step.Condition.URL = monitorBackupURL(step.Condition.URL, primary, backup)
+		}
+		monitorBackupSteps(step.Steps, primary, backup)
+		monitorBackupSteps(step.Otherwise, primary, backup)
+	}
+}
+
+// Derive from the immutable primary plan, without retaining aliases to its tree.
+// This is shared by collect polling and result validation; backup_flow supplied
+// by a caller is never an authority for expected source URLs.
+func monitorBackupFlow(flow MonitorFlow, site MonitorSite) (MonitorFlow, error) {
+	backupSite, err := monitorBackupSite(site)
+	if err != nil {
+		return MonitorFlow{}, err
+	}
+	if err := validateMonitorFlowSteps(flow, site); err != nil {
+		return MonitorFlow{}, err
+	}
+	if err := validateMonitorExtraction(flow.Extraction, site); err != nil {
+		return MonitorFlow{}, err
+	}
+	encoded, err := common.Marshal(flow)
+	if err != nil {
+		return MonitorFlow{}, err
+	}
+	var backup MonitorFlow
+	if err := common.Unmarshal(encoded, &backup); err != nil {
+		return MonitorFlow{}, err
+	}
+	monitorBackupSteps(backup.Steps, site.Origin, backupSite.Origin)
+	if backup.Login != nil {
+		backup.Login.URL = monitorBackupURL(backup.Login.URL, site.Origin, backupSite.Origin)
+		monitorBackupSteps(backup.Login.Steps, site.Origin, backupSite.Origin)
+		if backup.Login.Success != nil {
+			backup.Login.Success.URL = monitorBackupURL(backup.Login.Success.URL, site.Origin, backupSite.Origin)
+		}
+	}
+	for i := range backup.Extraction.Requests {
+		rule := &backup.Extraction.Requests[i]
+		rule.URL = monitorBackupURL(rule.URL, site.Origin, backupSite.Origin)
+		for j := range rule.PageURLs {
+			rule.PageURLs[j] = monitorBackupURL(rule.PageURLs[j], site.Origin, backupSite.Origin)
+		}
+	}
+	if err := validateMonitorFlowSteps(backup, backupSite); err != nil {
+		return MonitorFlow{}, err
+	}
+	if err := validateMonitorExtraction(backup.Extraction, backupSite); err != nil {
+		return MonitorFlow{}, err
+	}
+	return backup, nil
+}
 
 // SaveMonitorBrowserFlow grants an active browser recording only the right to
 // save its assigned flow. Other configuration and encrypted secrets stay intact.
@@ -127,8 +220,14 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 	// An unchanged flow may need an explicit rebuild of its obsolete mappings.
 	// Validate this recording against the current site without rewriting or
 	// admitting the unrelated extraction rules for execution.
-	if err := validateMonitorExtraction(flow.Extraction, sites[flow.SiteID]); err != nil {
+	site := sites[flow.SiteID]
+	if err := validateMonitorExtraction(flow.Extraction, site); err != nil {
 		return flow, err
+	}
+	if site.BackupOrigin != "" {
+		if _, err := monitorBackupFlow(flow, site); err != nil {
+			return flow, err
+		}
 	}
 	expectedVersion := config.Version
 	config.Version++

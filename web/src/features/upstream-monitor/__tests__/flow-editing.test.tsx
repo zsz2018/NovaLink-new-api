@@ -883,10 +883,14 @@ describe('browser flow handoff', () => {
       ['<all_urls>'],
     ]) {
       expect(
-        monitorSiteAuthorized(site, {
-          sidebar_open: false,
-          granted_origins: patterns,
-        })
+        monitorSiteAuthorized(
+          site,
+          {
+            sidebar_open: false,
+            granted_origins: patterns,
+          },
+          'record'
+        )
       ).toBe(true)
     }
     for (const patterns of [
@@ -896,12 +900,39 @@ describe('browser flow handoff', () => {
       ['https://api.vendor.example:443/*', 'https://login.vendor.example/*'],
     ]) {
       expect(
-        monitorSiteAuthorized(site, {
-          sidebar_open: true,
-          granted_origins: patterns,
-        })
+        monitorSiteAuthorized(
+          site,
+          {
+            sidebar_open: true,
+            granted_origins: patterns,
+          },
+          'record'
+        )
       ).toBe(false)
     }
+  })
+
+  test('collection authorization requires the backup host while recording uses only the primary and additional origins', () => {
+    const site = { ...config.sites[0], backup_origin: 'https://backup.example' }
+    const primaryOnly = {
+      sidebar_open: true,
+      granted_origins: ['https://provider.example/*'],
+    }
+    expect(monitorSiteAuthorized(site, primaryOnly, 'record')).toBe(true)
+    expect(monitorSiteAuthorized(site, primaryOnly, 'collect')).toBe(false)
+    expect(
+      monitorSiteAuthorized(
+        site,
+        {
+          ...primaryOnly,
+          granted_origins: [
+            ...primaryOnly.granted_origins,
+            'https://backup.example/*',
+          ],
+        },
+        'collect'
+      )
+    ).toBe(true)
   })
 
   test('a new configuration task can start without an existing flow', async () => {
