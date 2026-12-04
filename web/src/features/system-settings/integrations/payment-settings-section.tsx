@@ -69,9 +69,15 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import { AlipayDirectSettings } from './alipay-direct-settings'
 import { AmountDiscountVisualEditor } from './amount-discount-visual-editor'
 import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
 import { CreemProductsVisualEditor } from './creem-products-visual-editor'
+import {
+  editableEpayChannels,
+  mergeEpayChannels,
+  validateEpayChannels,
+} from './epay-channels'
 import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
 import {
   formatJsonForEditor,
@@ -105,7 +111,31 @@ function isHttpOriginUrl(value: string) {
   }
 }
 
+const customAmountSchema = z
+  .object({
+    enabled: z.boolean(),
+    min: z.number().int().min(1),
+    max: z.number().int().min(0),
+  })
+  .refine((value) => value.max === 0 || value.max >= value.min, {
+    path: ['max'],
+    message: 'The maximum custom top-up amount must be at least the minimum',
+  })
+
+const defaultCustomAmount = { enabled: true, min: 1, max: 0 }
+
+function parseCustomAmountSetting(raw?: string) {
+  try {
+    const parsed = customAmountSchema.safeParse(JSON.parse(raw || '{}'))
+    if (parsed.success) return parsed.data
+  } catch {
+    // Invalid persisted settings use the server defaults.
+  }
+  return defaultCustomAmount
+}
+
 const paymentSchema = z.object({
+  CustomAmount: customAmountSchema,
   PayAddress: z.string().refine((value) => {
     const trimmed = value.trim()
     if (!trimmed) return true
@@ -116,8 +146,8 @@ const paymentSchema = z.object({
   EpaySignType: z.string(),
   EpayMerchantPrivateKey: z.string(),
   EpayPlatformPublicKey: z.string(),
-  Price: z.coerce.number().min(0),
-  MinTopUp: z.coerce.number().min(0),
+  Price: z.coerce.number().positive(),
+  MinTopUp: z.coerce.number().int().min(1),
   CustomCallbackAddress: z
     .string()
     .refine(
@@ -125,13 +155,8 @@ const paymentSchema = z.object({
       'Enter only a top-level callback domain, for example https://api.example.com, without any path.'
     ),
   PayMethods: z.string().superRefine((value, ctx) => {
-    const error = getJsonError(value)
-    if (error) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: error,
-      })
-    }
+    const message = validateEpayChannels(value)
+    if (message) ctx.addIssue({ code: 'custom', message })
   }),
   AmountOptions: z.string().superRefine((value, ctx) => {
     const error = getJsonError(value, (parsed) => Array.isArray(parsed))
@@ -196,7 +221,7 @@ type PaymentFormValues = z.infer<typeof paymentSchema>
 type WaffoFormFieldValues = Omit<WaffoSettingsValues, 'WaffoPayMethods'>
 type PaymentBaseFormValues = Omit<
   PaymentFormValues,
-  keyof WaffoFormFieldValues | keyof WaffoPancakeSettingsValues
+  keyof WaffoFormFieldValues | keyof WaffoPancakeSettingsValues | 'CustomAmount'
 >
 
 const CURRENT_COMPLIANCE_TERMS_VERSION = 'v1'
@@ -211,6 +236,7 @@ type PaymentComplianceDefaults = {
 
 type PaymentSettingsSectionProps = {
   defaultValues: PaymentBaseFormValues
+  customAmountSetting?: string
   waffoDefaultValues: WaffoSettingsValues
   waffoPancakeDefaultValues: WaffoPancakeSettingsValues
   waffoPancakeProvisionedStoreID?: string
@@ -229,6 +255,7 @@ function parseWaffoPayMethods(value: string): PayMethod[] {
 
 export function PaymentSettingsSection({
   defaultValues,
+  customAmountSetting,
   waffoDefaultValues,
   waffoPancakeDefaultValues,
   waffoPancakeProvisionedStoreID,
@@ -241,10 +268,16 @@ export function PaymentSettingsSection({
   const initialFormValues = React.useMemo<PaymentFormValues>(
     () => ({
       ...defaultValues,
+      CustomAmount: parseCustomAmountSetting(customAmountSetting),
       ...waffoDefaultValues,
       ...waffoPancakeDefaultValues,
     }),
-    [defaultValues, waffoDefaultValues, waffoPancakeDefaultValues]
+    [
+      defaultValues,
+      customAmountSetting,
+      waffoDefaultValues,
+      waffoPancakeDefaultValues,
+    ]
   )
   const initialRef = React.useRef(initialFormValues)
   const defaultsSignature = React.useMemo(
@@ -252,6 +285,7 @@ export function PaymentSettingsSection({
     [initialFormValues]
   )
 
+  const [paymentTab, setPaymentTab] = React.useState('general')
   const [payMethodsVisualMode, setPayMethodsVisualMode] = React.useState(true)
   const [amountOptionsVisualMode, setAmountOptionsVisualMode] =
     React.useState(true)
@@ -366,7 +400,7 @@ export function PaymentSettingsSection({
     mode: 'onChange', // Enable real-time validation
     defaultValues: {
       ...initialFormValues,
-      PayMethods: formatJsonForEditor(initialFormValues.PayMethods),
+      PayMethods: editableEpayChannels(initialFormValues.PayMethods),
       AmountOptions: formatJsonForEditor(initialFormValues.AmountOptions),
       AmountDiscount: formatJsonForEditor(initialFormValues.AmountDiscount),
       CreemProducts: formatJsonForEditor(initialFormValues.CreemProducts),
@@ -423,7 +457,7 @@ export function PaymentSettingsSection({
     initialRef.current = parsedDefaults
     form.reset({
       ...parsedDefaults,
-      PayMethods: formatJsonForEditor(parsedDefaults.PayMethods),
+      PayMethods: editableEpayChannels(parsedDefaults.PayMethods),
       AmountOptions: formatJsonForEditor(parsedDefaults.AmountOptions),
       AmountDiscount: formatJsonForEditor(parsedDefaults.AmountDiscount),
       CreemProducts: formatJsonForEditor(parsedDefaults.CreemProducts),
@@ -432,6 +466,7 @@ export function PaymentSettingsSection({
 
   const onSubmit = async (values: PaymentFormValues) => {
     const sanitized = {
+      CustomAmount: JSON.stringify(values.CustomAmount),
       PayAddress: removeTrailingSlash(values.PayAddress),
       EpayId: values.EpayId.trim(),
       EpayKey: values.EpayKey.trim(),
@@ -441,7 +476,10 @@ export function PaymentSettingsSection({
       Price: values.Price,
       MinTopUp: values.MinTopUp,
       CustomCallbackAddress: removeTrailingSlash(values.CustomCallbackAddress),
-      PayMethods: values.PayMethods.trim(),
+      PayMethods: mergeEpayChannels(
+        values.PayMethods,
+        initialRef.current.PayMethods
+      ),
       AmountOptions: values.AmountOptions.trim(),
       AmountDiscount: values.AmountDiscount.trim(),
       StripeApiSecret: values.StripeApiSecret.trim(),
@@ -585,6 +623,15 @@ export function PaymentSettingsSection({
       normalizeJsonForComparison(initial.PayMethods)
     ) {
       updates.push({ key: 'PayMethods', value: sanitized.PayMethods })
+    }
+
+    if (
+      sanitized.CustomAmount !== JSON.stringify(initialRef.current.CustomAmount)
+    ) {
+      updates.push({
+        key: 'payment_setting.custom_amount',
+        value: sanitized.CustomAmount,
+      })
     }
 
     if (
@@ -909,31 +956,40 @@ export function PaymentSettingsSection({
         onConfirm={() => confirmComplianceMutation.mutate()}
       />
 
-      <Form {...form}>
-        <SettingsForm
-          onSubmit={form.handleSubmit(onSubmit)}
-          className={cn(
-            'gap-y-8',
-            !complianceConfirmed && 'pointer-events-none opacity-40'
-          )}
-          data-no-autosubmit='true'
-        >
-          <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending || isSubmitting}
-            saveLabel='Save all settings'
-          />
-          <Tabs defaultValue='general' className='min-w-0'>
-            <div className='overflow-x-auto pb-1'>
-              <TabsList className='grid min-w-[44rem] grid-cols-6'>
-                <TabsTrigger value='general'>{t('General')}</TabsTrigger>
-                <TabsTrigger value='epay'>Epay</TabsTrigger>
-                <TabsTrigger value='stripe'>{t('Stripe')}</TabsTrigger>
-                <TabsTrigger value='creem'>Creem</TabsTrigger>
-                <TabsTrigger value='waffo-pancake'>Waffo Pancake</TabsTrigger>
-                <TabsTrigger value='waffo'>Waffo</TabsTrigger>
-              </TabsList>
-            </div>
+      <Tabs
+        value={paymentTab}
+        onValueChange={setPaymentTab}
+        className='min-w-0'
+      >
+        <div className='overflow-x-auto pb-1'>
+          <TabsList className='grid min-w-[44rem] grid-cols-7'>
+            <TabsTrigger value='general'>{t('General')}</TabsTrigger>
+            <TabsTrigger value='alipay-direct'>
+              {t('Alipay (AIpay)')}
+            </TabsTrigger>
+            <TabsTrigger value='epay'>Epay</TabsTrigger>
+            <TabsTrigger value='stripe'>{t('Stripe')}</TabsTrigger>
+            <TabsTrigger value='creem'>Creem</TabsTrigger>
+            <TabsTrigger value='waffo-pancake'>Waffo Pancake</TabsTrigger>
+            <TabsTrigger value='waffo'>Waffo</TabsTrigger>
+          </TabsList>
+        </div>
+        <Form {...form}>
+          <SettingsForm
+            onSubmit={form.handleSubmit(onSubmit)}
+            className={cn(
+              'gap-y-8',
+              !complianceConfirmed && 'pointer-events-none opacity-40'
+            )}
+            data-no-autosubmit='true'
+          >
+            {paymentTab !== 'alipay-direct' && (
+              <SettingsPageFormActions
+                onSave={form.handleSubmit(onSubmit)}
+                isSaving={updateOption.isPending || isSubmitting}
+                saveLabel='Save all settings'
+              />
+            )}
 
             <TabsContent value='general' className={paymentTabContentClassName}>
               <div className='space-y-4'>
@@ -946,117 +1002,83 @@ export function PaymentSettingsSection({
                   </p>
                 </div>
 
-                <div className='grid gap-6 md:grid-cols-2'>
+                <div className='space-y-4 rounded-lg border p-4'>
                   <FormField
                     control={form.control}
-                    name='Price'
+                    name='CustomAmount.enabled'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>
-                          {t('Price (local currency / USD)')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            step='0.01'
-                            min={0}
-                            {...safeNumberFieldProps(field)}
-                          />
-                        </FormControl>
+                        <div className='flex items-center justify-between gap-4'>
+                          <FormLabel>
+                            {t('Allow custom top-up amounts')}
+                          </FormLabel>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </div>
                         <FormDescription>
                           {t(
-                            'How much to charge for each US dollar of balance (Epay)'
+                            'Use the same units as the preset amounts. When disabled, users can only choose a preset.'
                           )}
                         </FormDescription>
-                        <FormMessage />
                       </FormItem>
                     )}
                   />
-
-                  <FormField
-                    control={form.control}
-                    name='MinTopUp'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Minimum top-up (USD)')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            step='0.01'
-                            min={0}
-                            {...safeNumberFieldProps(field)}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t('Smallest USD amount users can recharge (Epay)')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-
-                <FormField
-                  control={form.control}
-                  name='PayMethods'
-                  render={({ field }) => (
-                    <FormItem>
-                      <div className='mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
-                        <FormLabel>{t('Payment methods')}</FormLabel>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          size='sm'
-                          onClick={() =>
-                            setPayMethodsVisualMode(!payMethodsVisualMode)
-                          }
-                          className='w-full sm:w-auto'
-                        >
-                          {payMethodsVisualMode ? (
-                            <>
-                              <Code2 className='mr-2 h-3 w-3' />
-                              {t('JSON Editor')}
-                            </>
-                          ) : (
-                            <>
-                              <Eye className='mr-2 h-3 w-3' />
-                              {t('Visual Editor')}
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                      <FormControl>
-                        {payMethodsVisualMode ? (
-                          <PaymentMethodsVisualEditor
-                            value={field.value}
-                            onChange={field.onChange}
-                          />
-                        ) : (
-                          <JsonCodeEditor
-                            value={field.value}
-                            onChange={field.onChange}
-                            name={field.name}
-                            onBlur={field.onBlur}
-                            textareaRef={field.ref}
-                            placeholder={t(
-                              '[{"name":"支付宝","type":"alipay","icon":"SiAlipay"}]'
-                            )}
-                            heightClassName='h-40 min-h-40 max-h-40'
-                            aria-invalid={Boolean(
-                              form.formState.errors.PayMethods
-                            )}
-                          />
+                  {form.watch('CustomAmount.enabled') && (
+                    <div className='grid items-start gap-6 md:grid-cols-2'>
+                      <FormField
+                        control={form.control}
+                        name='CustomAmount.min'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Minimum custom amount')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                type='number'
+                                min={1}
+                                step={1}
+                                onChange={(event) =>
+                                  field.onChange(Number(event.target.value))
+                                }
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
                         )}
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'Configured as PayMethods JSON. The type value decides which payment flow is used: stripe for Stripe, waffo_pancake for Waffo Pancake, and other values are sent to Epay as the type parameter.'
+                      />
+                      <FormField
+                        control={form.control}
+                        name='CustomAmount.max'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Maximum custom amount')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                type='number'
+                                min={0}
+                                step={1}
+                                onChange={(event) =>
+                                  field.onChange(Number(event.target.value))
+                                }
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Enter 0 for no site-wide maximum. Gateway limits still apply.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
                         )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
+                      />
+                    </div>
                   )}
-                />
+                </div>
 
                 <div className='grid gap-6 md:grid-cols-2 md:items-start'>
                   <FormField
@@ -1200,6 +1222,118 @@ export function PaymentSettingsSection({
                     )}
                   </AlertDescription>
                 </Alert>
+
+                <div className='grid gap-6 md:grid-cols-2'>
+                  <FormField
+                    control={form.control}
+                    name='Price'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Price (local currency / USD)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            step='0.01'
+                            min={0.01}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'How much to charge for each US dollar of balance (Epay)'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='MinTopUp'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Minimum top-up (USD)')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            step='1'
+                            min={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t('Smallest USD amount users can recharge (Epay)')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name='PayMethods'
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className='mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
+                        <FormLabel>{t('Epay channels')}</FormLabel>
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          onClick={() =>
+                            setPayMethodsVisualMode(!payMethodsVisualMode)
+                          }
+                          className='w-full sm:w-auto'
+                        >
+                          {payMethodsVisualMode ? (
+                            <>
+                              <Code2 className='mr-2 h-3 w-3' />
+                              {t('JSON Editor')}
+                            </>
+                          ) : (
+                            <>
+                              <Eye className='mr-2 h-3 w-3' />
+                              {t('Visual Editor')}
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                      <FormControl>
+                        {payMethodsVisualMode ? (
+                          <PaymentMethodsVisualEditor
+                            value={field.value}
+                            onChange={field.onChange}
+                          />
+                        ) : (
+                          <JsonCodeEditor
+                            value={field.value}
+                            onChange={field.onChange}
+                            name={field.name}
+                            onBlur={field.onBlur}
+                            textareaRef={field.ref}
+                            placeholder={t(
+                              '[{"name":"支付宝","type":"alipay","icon":"SiAlipay"}]'
+                            )}
+                            heightClassName='h-40 min-h-40 max-h-40'
+                            aria-invalid={Boolean(
+                              form.formState.errors.PayMethods
+                            )}
+                          />
+                        )}
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Enter the channel type codes provided by your Epay gateway. Users select a channel after choosing Epay.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
                 <div className='grid gap-6 md:grid-cols-2'>
                   <FormField
@@ -1761,9 +1895,15 @@ export function PaymentSettingsSection({
                 onPayMethodsChange={setWaffoPayMethods}
               />
             </TabsContent>
-          </Tabs>
-        </SettingsForm>
-      </Form>
+          </SettingsForm>
+        </Form>
+        <TabsContent
+          value='alipay-direct'
+          className={paymentTabContentClassName}
+        >
+          {complianceConfirmed && <AlipayDirectSettings />}
+        </TabsContent>
+      </Tabs>
     </SettingsSection>
   )
 }

@@ -174,7 +174,7 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
 		}
-		if expectedPaymentProvider != "" && topUp.PaymentProvider != expectedPaymentProvider {
+		if topUp.PaymentProvider == PaymentProviderAlipayDirect || expectedPaymentProvider != "" && topUp.PaymentProvider != expectedPaymentProvider {
 			return ErrPaymentMethodMismatch
 		}
 		if topUp.Status != common.TopUpStatusPending {
@@ -495,6 +495,10 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		// 行级锁，避免并发补单
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return common.NewMessage("Top-up order does not exist")
+		}
+
+		if topUp.PaymentProvider == PaymentProviderAlipayDirect {
+			return ErrPaymentMethodMismatch
 		}
 
 		// 幂等处理：已成功直接返回

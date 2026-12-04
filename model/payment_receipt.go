@@ -10,8 +10,13 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// PaymentReceipt stores only fields from an authenticated successful payment
-// notification. Amount is in the currency's major unit, never wallet quota.
+const (
+	PaymentReceiptSourceVerifiedCallback = "verified_callback"
+	PaymentReceiptSourceVerifiedQuery    = "verified_query"
+)
+
+// PaymentReceipt stores facts from authenticated successful payment evidence.
+// Amount is in the currency's major unit, never wallet quota.
 // A missing currency remains empty: even a signed amount does not establish it.
 // Existing order fields are deliberately left intact.
 type PaymentReceipt struct {
@@ -22,6 +27,8 @@ type PaymentReceipt struct {
 	PaymentProvider string `json:"payment_provider" gorm:"type:varchar(50)"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
 	Amount          string `json:"amount" gorm:"type:varchar(64)"`
+	PaidOrderAmount string `json:"paid_order_amount,omitempty" gorm:"type:varchar(64)"`
+	BuyerPayAmount  string `json:"buyer_pay_amount,omitempty" gorm:"type:varchar(64)"`
 	Currency        string `json:"currency" gorm:"type:varchar(16)"`
 	Source          string `json:"source" gorm:"type:varchar(128)"`
 	EventID         string `json:"event_id" gorm:"type:varchar(255)"`
@@ -143,16 +150,27 @@ func verifiedWalletReceipt(tx *gorm.DB, topUp TopUp) (PaymentReceipt, error) {
 		return receipt, gorm.ErrRecordNotFound
 	}
 	switch topUp.PaymentProvider {
-	case PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake:
+	case PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake, PaymentProviderAlipayDirect:
 	default:
 		return receipt, gorm.ErrRecordNotFound
 	}
 	if err := tx.Where("trade_no = ?", topUp.TradeNo).First(&receipt).Error; err != nil {
 		return receipt, err
 	}
-	amount, err := decimal.NewFromString(receipt.Amount)
-	if err != nil || !amount.IsPositive() || receipt.UserID != topUp.UserId || receipt.PaymentProvider != topUp.PaymentProvider || receipt.OrderKind != "wallet" || receipt.Source == "" || receipt.VerifiedAt <= 0 || receipt.PaidAt < topUp.CreateTime {
+	if !receipt.hasVerifiedPositivePayment() || receipt.UserID != topUp.UserId || receipt.PaymentProvider != topUp.PaymentProvider || receipt.OrderKind != "wallet" || receipt.Source == "" || receipt.VerifiedAt <= 0 || receipt.PaidAt < topUp.CreateTime {
 		return PaymentReceipt{}, gorm.ErrRecordNotFound
 	}
 	return receipt, nil
+}
+
+func (r PaymentReceipt) hasVerifiedPositivePayment() bool {
+	amount := r.Amount
+	if r.PaymentProvider == PaymentProviderAlipayDirect {
+		if r.Source != PaymentReceiptSourceVerifiedCallback && r.Source != PaymentReceiptSourceVerifiedQuery || r.Currency != "CNY" {
+			return false
+		}
+		amount = r.PaidOrderAmount
+	}
+	value, err := decimal.NewFromString(amount)
+	return err == nil && value.IsPositive()
 }

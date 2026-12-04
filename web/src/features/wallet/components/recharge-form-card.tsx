@@ -42,6 +42,7 @@ import {
   getDiscountLabel,
   getPaymentIcon,
   getMinTopupAmount,
+  isRechargeAmountAllowed,
   calculatePresetPricing,
 } from '../lib'
 import type {
@@ -62,6 +63,10 @@ interface RechargeFormCardProps {
   onTopupAmountChange: (amount: number) => void
   paymentAmount: number
   calculating: boolean
+  onEpaySelect?: () => void
+  onAlipaySelect?: () => void
+  checkoutLocked?: boolean
+  onResumeAlipay?: () => void
   onPaymentMethodSelect: (method: PaymentMethod) => void
   paymentLoading: string | null
   redemptionCode: string
@@ -92,6 +97,10 @@ export function RechargeFormCard({
   onTopupAmountChange,
   paymentAmount,
   calculating,
+  onEpaySelect,
+  onAlipaySelect,
+  checkoutLocked,
+  onResumeAlipay,
   onPaymentMethodSelect,
   paymentLoading,
   redemptionCode,
@@ -124,23 +133,41 @@ export function RechargeFormCard({
 
   const handleAmountChange = (value: string) => {
     setLocalAmount(value)
-    const numValue = Number.parseInt(value) || 0
-    if (numValue >= 0) {
-      onTopupAmountChange(numValue)
-    }
+    onTopupAmountChange(Number(value))
   }
 
+  const hasEpay =
+    topupInfo?.enable_online_topup &&
+    (topupInfo.epay_pay_methods?.length ?? 0) > 0
+  const hasAlipay = topupInfo?.enable_alipay_direct
   const hasConfigurableTopup =
-    topupInfo?.enable_online_topup ||
+    hasEpay ||
+    hasAlipay ||
     topupInfo?.enable_stripe_topup ||
     enableWaffoTopup ||
     enableWaffoPancakeTopup
   const hasAnyTopup = hasConfigurableTopup || enableCreemTopup
-  const hasStandardPaymentMethods =
-    Array.isArray(topupInfo?.pay_methods) && topupInfo.pay_methods.length > 0
+  const methods = [
+    ...(hasAlipay
+      ? [
+          {
+            type: 'alipay_direct',
+            name: t('Alipay (Official)'),
+            icon: 'SiAlipay',
+            min_topup: topupInfo.alipay_direct_min_topup,
+          },
+        ]
+      : []),
+    ...(hasEpay ? [{ type: 'epay', name: 'Epay' }] : []),
+    ...(topupInfo?.pay_methods ?? []),
+  ]
+  const hasStandardPaymentMethods = methods.length > 0
   const hasWaffoPaymentMethods =
     Array.isArray(waffoPayMethods) && waffoPayMethods.length > 0
-  const minTopup = getMinTopupAmount(topupInfo)
+  const custom = topupInfo?.custom_amount
+  const customEnabled = custom?.enabled !== false
+  const amountAllowed = isRechargeAmountAllowed(topupInfo, topupAmount)
+  const minTopup = Math.max(getMinTopupAmount(topupInfo), custom?.min ?? 1)
   const redemptionEnabled = topupInfo?.enable_redemption !== false
 
   if (loading) {
@@ -217,6 +244,11 @@ export function RechargeFormCard({
       contentClassName='space-y-4 sm:space-y-6'
     >
       {/* Online Topup Section */}
+      {checkoutLocked && onResumeAlipay && (
+        <Button variant='outline' onClick={onResumeAlipay}>
+          {t('Track your Alipay order')}
+        </Button>
+      )}
       {hasAnyTopup ? (
         <div className='space-y-4 sm:space-y-6'>
           {hasConfigurableTopup && (
@@ -259,31 +291,35 @@ export function RechargeFormCard({
                             <div className='text-base font-semibold sm:text-lg'>
                               {formatNumber(displayValue)}
                             </div>
-                            {hasDiscount && (
+                            {!hasAlipay && hasDiscount && (
                               <div className='text-xs font-medium text-green-600'>
                                 {getDiscountLabel(discount, t)}
                               </div>
                             )}
                           </div>
-                          <div className='text-muted-foreground mt-1.5 w-full text-xs sm:mt-2'>
-                            {hasDiscount && savedAmount > 0 ? (
-                              <Trans
-                                t={t}
-                                i18nKey='Pay {{amount}} <savings>• Save {{saved}}</savings>'
-                                values={{
+                          {!hasAlipay && (
+                            <div className='text-muted-foreground mt-1.5 w-full text-xs sm:mt-2'>
+                              {hasDiscount && savedAmount > 0 ? (
+                                <Trans
+                                  t={t}
+                                  i18nKey='Pay {{amount}} <savings>• Save {{saved}}</savings>'
+                                  values={{
+                                    amount: formatCurrency(actualPrice),
+                                    saved: formatCurrency(savedAmount),
+                                  }}
+                                  components={{
+                                    savings: (
+                                      <span className='text-green-600' />
+                                    ),
+                                  }}
+                                />
+                              ) : (
+                                t('Pay {{amount}}', {
                                   amount: formatCurrency(actualPrice),
-                                  saved: formatCurrency(savedAmount),
-                                }}
-                                components={{
-                                  savings: <span className='text-green-600' />,
-                                }}
-                              />
-                            ) : (
-                              t('Pay {{amount}}', {
-                                amount: formatCurrency(actualPrice),
-                              })
-                            )}
-                          </div>
+                                })
+                              )}
+                            </div>
+                          )}
                         </Button>
                       )
                     })}
@@ -291,37 +327,70 @@ export function RechargeFormCard({
                 </div>
               )}
 
-              <div className='space-y-2.5 sm:space-y-3'>
-                <Label
-                  htmlFor='topup-amount'
-                  className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
-                >
-                  {t('Custom Amount')}
-                </Label>
-                <div className='grid grid-cols-[minmax(0,1fr)_minmax(110px,0.55fr)] gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center'>
-                  <Input
-                    id='topup-amount'
-                    type='number'
-                    value={localAmount}
-                    onChange={(e) => handleAmountChange(e.target.value)}
-                    min={minTopup}
-                    placeholder={t('Minimum {{amount}}', { amount: minTopup })}
-                    className='h-9 text-base sm:h-10 sm:text-lg'
-                  />
-                  <div className='bg-muted/30 flex min-h-9 items-center justify-between gap-2 rounded-md border px-3 lg:min-w-52'>
-                    <span className='text-muted-foreground truncate text-xs'>
-                      {t('Amount to pay:')}
-                    </span>
-                    {calculating ? (
-                      <Skeleton className='h-5 w-16' />
-                    ) : (
-                      <span className='text-sm font-semibold'>
-                        {formatCurrency(paymentAmount)}
-                      </span>
+              {customEnabled && (
+                <div className='space-y-2.5 sm:space-y-3'>
+                  <Label
+                    htmlFor='topup-amount'
+                    className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
+                  >
+                    {t('Custom Amount')}
+                  </Label>
+                  <div
+                    className={cn(
+                      'grid gap-2 lg:items-center',
+                      !hasAlipay &&
+                        'grid-cols-[minmax(0,1fr)_minmax(110px,0.55fr)] lg:grid-cols-[minmax(0,1fr)_auto]'
+                    )}
+                  >
+                    <Input
+                      id='topup-amount'
+                      type='number'
+                      value={localAmount}
+                      onChange={(e) => handleAmountChange(e.target.value)}
+                      min={minTopup}
+                      max={custom?.max || undefined}
+                      step={1}
+                      aria-invalid={
+                        !!custom && topupAmount !== 0 && !amountAllowed
+                      }
+                      placeholder={t('Minimum {{amount}}', {
+                        amount: minTopup,
+                      })}
+                      className='h-9 text-base sm:h-10 sm:text-lg'
+                    />
+                    {!hasAlipay && (
+                      <div className='bg-muted/30 flex min-h-9 items-center justify-between gap-2 rounded-md border px-3 lg:min-w-52'>
+                        <span className='text-muted-foreground truncate text-xs'>
+                          {t('Amount to pay:')}
+                        </span>
+                        {calculating ? (
+                          <Skeleton className='h-5 w-16' />
+                        ) : (
+                          <span className='text-sm font-semibold'>
+                            {amountAllowed
+                              ? formatCurrency(paymentAmount)
+                              : '—'}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
+                  {custom && topupAmount > 0 && !amountAllowed && (
+                    <p role='alert' className='text-destructive text-sm'>
+                      {t(
+                        'Enter a whole amount within the custom top-up limits or choose a preset.'
+                      )}
+                    </p>
+                  )}
                 </div>
-              </div>
+              )}
+              {!customEnabled && topupAmount === 0 && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Custom top-up amounts are disabled. Choose a preset amount.'
+                  )}
+                </p>
+              )}
 
               <div className='space-y-2.5 sm:space-y-3'>
                 <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
@@ -329,27 +398,40 @@ export function RechargeFormCard({
                 </Label>
                 {hasStandardPaymentMethods ? (
                   <div className='grid grid-cols-2 gap-1.5 sm:gap-3 lg:grid-cols-3'>
-                    {topupInfo?.pay_methods?.map((method) => {
-                      const minTopup = Math.max(
-                        method.min_topup || 0,
-                        getMinTopupAmount(topupInfo)
-                      )
-                      const disabled = minTopup > topupAmount
+                    {methods.map((method) => {
+                      const gatewayMinimum = method.min_topup || 1
+                      const isEpay = method.type === 'epay'
+                      const isAlipay = method.type === 'alipay_direct'
+                      const disabled =
+                        !isEpay &&
+                        !(isAlipay && checkoutLocked) &&
+                        gatewayMinimum > topupAmount
                       const disabledReason = disabled
                         ? t('Minimum topup amount: {{amount}}', {
-                            amount: minTopup,
+                            amount: gatewayMinimum,
                           })
                         : undefined
                       const disabledLabel = disabled
-                        ? `${t('Minimum:')} ${minTopup}`
+                        ? `${t('Minimum:')} ${gatewayMinimum}`
                         : undefined
 
                       const button = (
                         <Button
                           key={method.type}
                           variant='outline'
-                          onClick={() => onPaymentMethodSelect(method)}
-                          disabled={disabled || !!paymentLoading}
+                          onClick={() => {
+                            if (isEpay) onEpaySelect?.()
+                            else if (isAlipay) onAlipaySelect?.()
+                            else onPaymentMethodSelect(method)
+                          }}
+                          disabled={
+                            disabled ||
+                            (!amountAllowed &&
+                              !(isAlipay && checkoutLocked) &&
+                              !(isEpay && customEnabled)) ||
+                            !!paymentLoading ||
+                            (checkoutLocked && !isAlipay)
+                          }
                           title={disabledReason}
                           aria-label={
                             disabledReason
@@ -362,7 +444,7 @@ export function RechargeFormCard({
                             <Loader2 className='h-4 w-4 animate-spin' />
                           ) : (
                             getPaymentIcon(
-                              method.type,
+                              isAlipay ? 'alipay' : method.type,
                               'h-4 w-4',
                               method.icon,
                               method.name
@@ -447,7 +529,12 @@ export function RechargeFormCard({
                             key={methodKey}
                             variant='outline'
                             onClick={() => onWaffoMethodSelect(method, index)}
-                            disabled={belowMin || !!paymentLoading}
+                            disabled={
+                              belowMin ||
+                              !amountAllowed ||
+                              !!paymentLoading ||
+                              checkoutLocked
+                            }
                             title={disabledReason}
                             aria-label={
                               disabledReason
@@ -501,7 +588,8 @@ export function RechargeFormCard({
       {enableCreemTopup &&
         Array.isArray(creemProducts) &&
         creemProducts.length > 0 &&
-        onCreemProductSelect && (
+        onCreemProductSelect &&
+        !checkoutLocked && (
           <div className='space-y-2.5 border-t pt-4 sm:space-y-3 sm:pt-6'>
             <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
               {t('Creem Payment')}

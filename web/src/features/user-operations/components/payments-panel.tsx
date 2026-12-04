@@ -39,12 +39,19 @@ export function PaymentsPanel(props: {
   const currencyId = useId()
   const redemptionTitleId = useId()
   const [selectedCurrency, setSelectedCurrency] = useState<string | null>(null)
+  const providerLabel = (provider: string) => {
+    if (provider === 'alipay_direct') return t('Alipay (Official)')
+    return provider || t('Unknown')
+  }
+  const evidenceLabel = (evidence: OperationsPayment['evidence']) => {
+    if (evidence === 'verified_query') return t('Verified provider query')
+    if (evidence === 'verified_callback') return t('Verified provider callback')
+    return t('Unknown')
+  }
   const currencies = [
     ...new Set(
       props.payments.flatMap((row) =>
-        row.evidence === 'verified_callback' && row.currency
-          ? [row.currency]
-          : []
+        row.evidence !== 'unknown' && row.currency ? [row.currency] : []
       )
     ),
   ].sort()
@@ -53,7 +60,7 @@ export function PaymentsPanel(props: {
       ? selectedCurrency
       : (currencies[0] ?? null)
   const verified = props.payments.filter(
-    (row) => row.evidence === 'verified_callback' && row.currency === currency
+    (row) => row.evidence !== 'unknown' && row.currency === currency
   )
   const recorded = props.payments.filter((row) => row.evidence === 'unknown')
   const number = (value: number | null) =>
@@ -64,7 +71,7 @@ export function PaymentsPanel(props: {
     verified.map((payment) => {
       const row = day.payments.find(
         (entry) =>
-          entry.evidence === 'verified_callback' &&
+          entry.evidence === payment.evidence &&
           entry.currency === currency &&
           entry.provider === payment.provider &&
           entry.payment_method === payment.payment_method
@@ -176,7 +183,12 @@ export function PaymentsPanel(props: {
           <StaticDataTable
             data={verified}
             getRowKey={(row) =>
-              JSON.stringify([row.provider, row.payment_method, row.currency])
+              JSON.stringify([
+                row.provider,
+                row.payment_method,
+                row.currency,
+                row.evidence,
+              ])
             }
             className='max-w-full min-w-0'
             tableClassName='min-w-[40rem] tabular-nums'
@@ -185,12 +197,17 @@ export function PaymentsPanel(props: {
               {
                 id: 'provider',
                 header: t('Provider'),
-                cell: (row) => row.provider || t('Unknown'),
+                cell: (row) => providerLabel(row.provider),
               },
               {
                 id: 'method',
                 header: t('Payment method'),
                 cell: (row) => row.payment_method || t('Unknown'),
+              },
+              {
+                id: 'evidence',
+                header: t('Payment evidence'),
+                cell: (row) => evidenceLabel(row.evidence),
               },
               {
                 id: 'currency',
@@ -227,7 +244,7 @@ export function PaymentsPanel(props: {
                     const label = t(
                       '{{provider}} / {{method}} receipts ({{currency}})',
                       {
-                        provider: payment.provider || t('Unknown'),
+                        provider: providerLabel(payment.provider),
                         method: payment.payment_method || t('Unknown'),
                         currency,
                       }
@@ -237,11 +254,12 @@ export function PaymentsPanel(props: {
                         key={JSON.stringify([
                           payment.provider,
                           payment.payment_method,
+                          payment.evidence,
                         ])}
                         className='min-w-0 space-y-3'
                       >
                         <h4 className='text-sm font-medium [overflow-wrap:anywhere]'>
-                          {label}
+                          {label} · {evidenceLabel(payment.evidence)}
                         </h4>
                         <OperationsMetricChart
                           label={label}
@@ -249,7 +267,8 @@ export function PaymentsPanel(props: {
                             .filter(
                               (row) =>
                                 row.provider === payment.provider &&
-                                row.payment_method === payment.payment_method
+                                row.payment_method === payment.payment_method &&
+                                row.evidence === payment.evidence
                             )
                             .map((row) => ({
                               date: row.date,
@@ -274,6 +293,7 @@ export function PaymentsPanel(props: {
                       row.provider,
                       row.payment_method,
                       row.currency,
+                      row.evidence,
                     ])
                   }
                   className='max-w-full min-w-0'
@@ -286,12 +306,17 @@ export function PaymentsPanel(props: {
                     {
                       id: 'provider',
                       header: t('Provider'),
-                      cell: (row) => row.provider || t('Unknown'),
+                      cell: (row) => providerLabel(row.provider),
                     },
                     {
                       id: 'method',
                       header: t('Payment method'),
                       cell: (row) => row.payment_method || t('Unknown'),
+                    },
+                    {
+                      id: 'evidence',
+                      header: t('Payment evidence'),
+                      cell: (row) => evidenceLabel(row.evidence),
                     },
                     {
                       id: 'currency',
@@ -342,7 +367,7 @@ export function PaymentsPanel(props: {
               {
                 id: 'provider',
                 header: t('Provider'),
-                cell: (row) => row.provider || t('Unknown'),
+                cell: (row) => providerLabel(row.provider),
               },
               {
                 id: 'method',

@@ -61,6 +61,7 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/user/auth/logout",
 
 	// Payment callbacks.
+	"POST /api/alipay-direct/notify",
 	"POST /api/stripe/webhook",
 	"POST /api/creem/webhook",
 	"POST /api/waffo/webhook",
@@ -160,6 +161,98 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	setupRule, ok := middleware.AccessTokenRouteRule("GET /api/upstream_monitor/browser_setup")
 	require.True(t, ok)
 	assert.Equal(t, "session", setupRule.Kind(), "browser readiness remains private to root browser sessions")
+}
+
+func TestAlipayDirectMerchantLifecycleRequiresRootSession(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	primaryLog := model.LOG_DB
+	t.Setenv("LOG_SQL_DSN", "local")
+	common.SQLitePath = filepath.Join(t.TempDir(), "audit.db")
+	require.NoError(t, model.InitLogDB())
+	logDB, err := model.LOG_DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, logDB.Close())
+		model.LOG_DB = primaryLog
+	})
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.AuditLog{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.UserAccessToken{}, &model.AlipayDirectSettings{},
+		&model.AlipayDirectMerchant{}, &model.AlipayDirectCredentials{}, &model.AlipayDirectOrder{}))
+	root := model.User{Username: "alipay-root", AffCode: "alipayroot", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	admin := model.User{Username: "alipay-admin", AffCode: "alipayadmin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, model.DB.Create(&root).Error)
+	require.NoError(t, model.DB.Create(&admin).Error)
+	rootSession, err := service.CreateLoginSession(root.Id, "test", "", "")
+	require.NoError(t, err)
+	adminSession, err := service.CreateLoginSession(admin.Id, "test", "", "")
+	require.NoError(t, err)
+	pat := model.AccessTokenPrefix + "alipay-lifecycle-test-token"
+	grant := model.UserAccessToken{Name: "Alipay fixture", TokenHash: model.AccessTokenFingerprint(pat)}
+	require.NoError(t, grant.SetScopes([]string{"option:write"}))
+	require.NoError(t, model.CreateUserAccessToken(root.Id, &grant, 10))
+
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	SetApiRouter(engine)
+	for _, route := range []struct{ method, suffix string }{
+		{http.MethodDelete, ""}, {http.MethodPost, "/restore"},
+	} {
+		for _, tc := range []struct {
+			name, credential, response string
+			status                     int
+		}{
+			{"anonymous", "", "", http.StatusUnauthorized},
+			{"admin", adminSession.AccessToken, "", http.StatusForbidden},
+			{"root access token", pat, "AUTH_SESSION_REQUIRED", http.StatusForbidden},
+			{"root session", rootSession.AccessToken, "Invalid parameters", http.StatusOK},
+		} {
+			t.Run(route.method+"/"+tc.name, func(t *testing.T) {
+				// The root session reaches the handler, which rejects this invalid ID.
+				req := httptest.NewRequest(route.method, "/api/option/alipay-direct/merchants/0"+route.suffix, nil)
+				if tc.credential != "" {
+					req.Header.Set("Authorization", "Bearer "+tc.credential)
+				}
+				res := httptest.NewRecorder()
+				engine.ServeHTTP(res, req)
+				assert.Equal(t, tc.status, res.Code)
+				if tc.response != "" {
+					assert.Contains(t, res.Body.String(), tc.response)
+				}
+			})
+		}
+	}
+
+	used := model.AlipayDirectMerchant{Alias: "historical", AppId: "111", SellerId: "222", Mode: model.AlipayDirectModePage, Enabled: true}
+	unused := model.AlipayDirectMerchant{Alias: "unused", AppId: "112", SellerId: "222", Mode: model.AlipayDirectModePage, Enabled: true}
+	require.NoError(t, model.DB.Create(&used).Error)
+	require.NoError(t, model.DB.Create(&unused).Error)
+	require.NoError(t, model.DB.Create(&model.AlipayDirectOrder{MerchantId: used.Id, TradeNo: "history", Status: model.AlipayDirectStatusClosed}).Error)
+	for _, tc := range []struct {
+		method, suffix, data, auditAction string
+		merchantID                        int
+	}{
+		{http.MethodDelete, "", `{"archived":true}`, "alipay_direct_merchant_archived", used.Id},
+		{http.MethodPost, "/restore", "null", "alipay_direct_merchant_restored", used.Id},
+		{http.MethodDelete, "", `{"archived":false}`, "alipay_direct_merchant_deleted", unused.Id},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/option/alipay-direct/merchants/"+strconv.Itoa(tc.merchantID)+tc.suffix, nil)
+		req.Header.Set("Authorization", "Bearer "+rootSession.AccessToken)
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		require.Equal(t, http.StatusOK, res.Code)
+		assert.JSONEq(t, `{"success":true,"message":"","data":`+tc.data+`}`, res.Body.String())
+		var events []model.AuditLog
+		require.NoError(t, model.LOG_DB.Where("request_id = ?", res.Header().Get(common.RequestIdKey)).Find(&events).Error)
+		require.Len(t, events, 1)
+		event := events[0]
+		assert.Equal(t, tc.auditAction, event.Action)
+		assert.Equal(t, root.Id, event.UserId)
+		assert.Equal(t, "session", event.AuthMethod)
+		require.NotNil(t, event.Other.Op)
+		params, err := common.Marshal(event.Other.Op.Params)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"merchant_id":`+strconv.Itoa(tc.merchantID)+`}`, string(params))
+	}
 }
 
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {

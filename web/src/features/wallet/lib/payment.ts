@@ -165,6 +165,16 @@ export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
   return DEFAULT_PAYMENT_TYPE
 }
 
+export function isRechargeAmountAllowed(
+  info: TopupInfo | null,
+  amount: number
+): boolean {
+  if (!Number.isSafeInteger(amount) || amount <= 0) return false
+  if (!info?.custom_amount || info.amount_options.includes(amount)) return true
+  const { enabled, min, max } = info.custom_amount
+  return enabled && amount >= min && (max === 0 || amount <= max)
+}
+
 /**
  * Get minimum topup amount from topup info
  */
@@ -173,21 +183,18 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
     return DEFAULT_MIN_TOPUP
   }
 
-  if (topupInfo.enable_online_topup) {
-    return topupInfo.min_topup
-  }
-
-  if (topupInfo.enable_stripe_topup) {
-    return topupInfo.stripe_min_topup
-  }
-
-  if (topupInfo.enable_waffo_topup) {
-    return topupInfo.waffo_min_topup || DEFAULT_MIN_TOPUP
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return topupInfo.waffo_pancake_min_topup || DEFAULT_MIN_TOPUP
-  }
+  const minima = [
+    topupInfo.enable_alipay_direct
+      ? topupInfo.alipay_direct_min_topup
+      : undefined,
+    topupInfo.enable_online_topup ? topupInfo.min_topup : undefined,
+    topupInfo.enable_stripe_topup ? topupInfo.stripe_min_topup : undefined,
+    topupInfo.enable_waffo_topup ? topupInfo.waffo_min_topup : undefined,
+    topupInfo.enable_waffo_pancake_topup
+      ? topupInfo.waffo_pancake_min_topup
+      : undefined,
+  ].filter((value): value is number => typeof value === 'number' && value > 0)
+  if (minima.length) return Math.min(...minima)
 
   return DEFAULT_MIN_TOPUP
 }

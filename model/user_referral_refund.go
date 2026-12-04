@@ -62,8 +62,10 @@ func ListUserReferralRefundablePurchases(offset, limit int) ([]UserReferralRefun
 		Joins("JOIN user_credit_purchases AS purchase ON purchase.source_kind = ? AND purchase.source_id = orders.id AND purchase.user_id = orders.user_id", "topup").
 		Joins("LEFT JOIN (?) AS refunded ON refunded.related_id = orders.id", refunded).
 		Where("orders.status = ? AND orders.complete_time > 0 AND orders.complete_time >= orders.create_time AND orders.payment_provider IN ?", common.TopUpStatusSuccess,
-			[]string{PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake}).
-		Where("receipt.order_kind = ? AND receipt.amount <> '0' AND receipt.source <> '' AND receipt.verified_at > 0 AND receipt.paid_at >= orders.create_time", "wallet").
+			[]string{PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake, PaymentProviderAlipayDirect}).
+		Where("receipt.order_kind = ? AND receipt.source <> '' AND receipt.verified_at > 0 AND receipt.paid_at >= orders.create_time", "wallet").
+		Where("(receipt.payment_provider = ? AND receipt.paid_order_amount NOT IN ('', '0') AND receipt.source IN ?) OR (receipt.payment_provider <> ? AND receipt.amount NOT IN ('', '0'))",
+			PaymentProviderAlipayDirect, []string{PaymentReceiptSourceVerifiedCallback, PaymentReceiptSourceVerifiedQuery}, PaymentProviderAlipayDirect).
 		Where("purchase.credited_quota <= ? AND purchase.credited_quota > COALESCE(refunded.quota, 0)", common.MaxWalletQuota)
 	rows := []UserReferralRefundablePurchase{}
 	var total int64

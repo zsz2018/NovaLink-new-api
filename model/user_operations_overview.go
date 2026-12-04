@@ -137,12 +137,12 @@ type operationsPurchase struct {
 // A credit ledger snapshot takes precedence over legacy source units. It is
 // principal already credited, not a gift or a monetary currency conversion.
 func userOperationsWalletPurchases() *gorm.DB {
-	expression := `COALESCE(p.credited_quota, CASE WHEN t.payment_provider = ? THEN t.amount WHEN t.payment_provider = ? THEN t.money * ? ELSE t.amount * ? END)`
+	expression := `COALESCE(p.credited_quota, CASE WHEN t.payment_provider = ? THEN 0 WHEN t.payment_provider = ? THEN t.amount WHEN t.payment_provider = ? THEN t.money * ? ELSE t.amount * ? END)`
 	return DB.Table("top_ups AS t").
 		Joins("LEFT JOIN user_credit_purchases p ON p.source_kind = ? AND p.source_id = t.id", "topup").
 		Where("t.status = ? AND t.user_id > 0 AND t.complete_time > 0", common.TopUpStatusSuccess).
 		Where("NOT EXISTS (?)", DB.Model(&SubscriptionOrder{}).Select("1").Where("trade_no = t.trade_no")).
-		Select("t.id, t.user_id, t.complete_time AS timestamp, "+expression+" AS quota", PaymentProviderCreem, PaymentProviderStripe, common.QuotaPerUnit, common.QuotaPerUnit)
+		Select("t.id, t.user_id, t.complete_time AS timestamp, "+expression+" AS quota", PaymentProviderAlipayDirect, PaymentProviderCreem, PaymentProviderStripe, common.QuotaPerUnit, common.QuotaPerUnit)
 }
 
 func successfulWalletRedemptions(db *gorm.DB) *gorm.DB {
@@ -408,12 +408,12 @@ func populateUserOperationsPayments(result *UserOperationsOverview, days map[str
 		Money                            float64
 	}
 	var orders []order
-	if err := DB.Model(&TopUp{}).Select("trade_no, payment_provider AS provider, payment_method, complete_time AS timestamp, money").Where("status = ? AND complete_time >= ? AND complete_time < ?", common.TopUpStatusSuccess, start, end).
+	if err := DB.Model(&TopUp{}).Select("trade_no, payment_provider AS provider, payment_method, complete_time AS timestamp, money").Where("status = ? AND complete_time >= ? AND complete_time < ? AND payment_provider <> ?", common.TopUpStatusSuccess, start, end, PaymentProviderAlipayDirect).
 		Where("NOT EXISTS (?)", DB.Model(&SubscriptionOrder{}).Select("1").Where("trade_no = top_ups.trade_no")).Scan(&orders).Error; err != nil {
 		return err
 	}
 	var subscriptions []order
-	if err := DB.Model(&SubscriptionOrder{}).Select("trade_no, payment_provider AS provider, payment_method, complete_time AS timestamp, money").Where("status = ? AND complete_time >= ? AND complete_time < ? AND payment_provider <> ? AND payment_method <> ?", common.TopUpStatusSuccess, start, end, PaymentProviderBalance, PaymentMethodBalance).Scan(&subscriptions).Error; err != nil {
+	if err := DB.Model(&SubscriptionOrder{}).Select("trade_no, payment_provider AS provider, payment_method, complete_time AS timestamp, money").Where("status = ? AND complete_time >= ? AND complete_time < ? AND payment_provider NOT IN ? AND payment_method <> ?", common.TopUpStatusSuccess, start, end, []string{PaymentProviderBalance, PaymentProviderAlipayDirect}, PaymentMethodBalance).Scan(&subscriptions).Error; err != nil {
 		return err
 	}
 	orders = append(orders, subscriptions...)
@@ -424,6 +424,11 @@ func populateUserOperationsPayments(result *UserOperationsOverview, days map[str
 	byTrade := make(map[string]PaymentReceipt, len(receipts))
 	for _, receipt := range receipts {
 		byTrade[receipt.TradeNo] = receipt
+		if receipt.PaymentProvider == PaymentProviderAlipayDirect && receipt.hasVerifiedPositivePayment() && receipt.VerifiedAt > 0 {
+			// A direct Alipay receipt is durable before credit and belongs to the
+			// payment day, regardless of whether delivery has succeeded.
+			orders = append(orders, order{TradeNo: receipt.TradeNo, Provider: receipt.PaymentProvider, PaymentMethod: receipt.PaymentMethod, Timestamp: receipt.PaidAt})
+		}
 	}
 	type paymentKey struct{ Provider, Method, Currency, Evidence string }
 	type paymentSum struct {
@@ -441,13 +446,21 @@ func populateUserOperationsPayments(result *UserOperationsOverview, days map[str
 			amount = decimal.NewFromFloat(order.Money)
 		}
 		if receipt, ok := byTrade[order.TradeNo]; ok && receipt.Currency != "" && receipt.VerifiedAt > 0 && receipt.Source != "" {
-			var err error
-			amount, err = decimal.NewFromString(receipt.Amount)
-			if err != nil {
-				return err
+			key.Provider, key.Method, key.Currency, key.Evidence = receipt.PaymentProvider, receipt.PaymentMethod, receipt.Currency, PaymentReceiptSourceVerifiedCallback
+			if receipt.Source == PaymentReceiptSourceVerifiedQuery {
+				key.Evidence = PaymentReceiptSourceVerifiedQuery
 			}
-			key.Provider, key.Method, key.Currency, key.Evidence = receipt.PaymentProvider, receipt.PaymentMethod, receipt.Currency, "verified_callback"
-			known = true
+			known = receipt.Amount != ""
+			if !known {
+				key.Currency = ""
+			}
+			if known {
+				var err error
+				amount, err = decimal.NewFromString(receipt.Amount)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		date := time.Unix(order.Timestamp, 0).In(location).Format("2006-01-02")
 		for _, date := range []string{"", date} {
@@ -469,7 +482,7 @@ func populateUserOperationsPayments(result *UserOperationsOverview, days map[str
 			row := UserOperationsPayments{Provider: key.Provider, PaymentMethod: key.Method, Count: sum.Count, Evidence: key.Evidence}
 			if sum.Known {
 				value, _ := sum.Amount.Float64()
-				if key.Evidence == "verified_callback" {
+				if key.Evidence == PaymentReceiptSourceVerifiedCallback || key.Evidence == PaymentReceiptSourceVerifiedQuery {
 					row.VerifiedAmount = &value
 					currency := key.Currency
 					row.Currency = &currency
@@ -519,7 +532,7 @@ func populateUserOperationsPayments(result *UserOperationsOverview, days map[str
 			verified := decimal.Zero
 			for key, sum := range groups[date] {
 				switch {
-				case !sum.Known || key.Evidence != "verified_callback":
+				case !sum.Known || key.Evidence != PaymentReceiptSourceVerifiedCallback && key.Evidence != PaymentReceiptSourceVerifiedQuery:
 					excludedPayments += sum.Count
 				case key.Currency == "CNY":
 					verified = verified.Add(sum.Amount)

@@ -175,6 +175,7 @@ func main() {
 
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
+	controller.StartAlipayDirectReconciliation()
 	if err := service.StartUserOperationsWorker(); err != nil {
 		common.SysError(common.LogText("failed to start user usage coverage: %s", err.Error()))
 		return

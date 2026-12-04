@@ -310,7 +310,7 @@ export interface OperationsPayment {
   recorded_amount: number | null
   verified_amount: number | null
   count: number
-  evidence: 'unknown' | 'verified_callback'
+  evidence: 'unknown' | 'verified_callback' | 'verified_query'
 }
 
 export interface OperationsDailyRevenue {

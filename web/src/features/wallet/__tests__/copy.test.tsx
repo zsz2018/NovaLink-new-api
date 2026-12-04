@@ -86,6 +86,7 @@ it.each([
             enable_online_topup: true,
             enable_stripe_topup: false,
             pay_methods: [],
+            epay_pay_methods: [{ type: 'alipay', name: 'Alipay' }],
             min_topup: 1,
             stripe_min_topup: 1,
             amount_options: [100, 20],
@@ -125,3 +126,51 @@ it.each([
     expect(screen.getByPlaceholderText('Minimum 1')).toBeVisible()
   }
 )
+
+it('shows Official Alipay first and groups Epay channels without advertising another gateway’s price', async () => {
+  await act(() => i18n.changeLanguage('en'))
+  render(
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard
+        topupInfo={{
+          enable_alipay_direct: true,
+          alipay_direct_min_topup: 1,
+          enable_online_topup: true,
+          enable_stripe_topup: true,
+          pay_methods: [{ type: 'stripe', name: 'Stripe', min_topup: 1 }],
+          epay_pay_methods: [{ type: 'wxpay', name: 'WeChat channel' }],
+          min_topup: 1,
+          stripe_min_topup: 1,
+          amount_options: [20],
+          discount: {},
+        }}
+        presetAmounts={[{ value: 20 }]}
+        selectedPreset={null}
+        topupAmount={1}
+        paymentAmount={7.3}
+        calculating={false}
+        paymentLoading={null}
+        redemptionCode=''
+        redeeming={false}
+        onSelectPreset={vi.fn()}
+        onTopupAmountChange={vi.fn()}
+        onPaymentMethodSelect={vi.fn()}
+        onRedemptionCodeChange={vi.fn()}
+        onRedeem={vi.fn()}
+      />
+    </I18nextProvider>
+  )
+  expect(
+    screen.getAllByRole('button', {
+      name: /^(Alipay \(Official\)|Epay|Stripe)$/,
+    })
+  ).toEqual([
+    screen.getByRole('button', { name: 'Alipay (Official)' }),
+    screen.getByRole('button', { name: 'Epay' }),
+    screen.getByRole('button', { name: 'Stripe' }),
+  ])
+  expect(
+    screen.queryByRole('button', { name: 'WeChat channel' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '20' })).toBeVisible()
+})

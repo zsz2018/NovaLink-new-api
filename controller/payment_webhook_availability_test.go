@@ -164,7 +164,7 @@ func TestWaffoPancakeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	require.False(t, isWaffoPancakeWebhookEnabled())
 }
 
-func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
+func TestEpayWebhookRemainsEnabledWhenMerchantStopsNewOrders(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	originalPayAddress := operation_setting.PayAddress
 	originalEpayID := operation_setting.EpayId
@@ -195,7 +195,11 @@ func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	require.True(t, isEpayWebhookEnabled())
 
 	operation_setting.PayMethods = nil
-	require.False(t, isEpayWebhookEnabled())
+	require.False(t, isEpayTopUpEnabled())
+	require.True(t, isEpayWebhookEnabled())
+	operation_setting.PayMethods = []map[string]string{{"type": "stripe"}, {"type": "alipay_direct"}}
+	require.False(t, isEpayTopUpEnabled())
+	require.True(t, isEpayWebhookEnabled())
 
 	// RSA needs both keys, and the MD5 key no longer counts.
 	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
@@ -207,6 +211,51 @@ func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	paymentSetting.EpayPlatformPublicKey = "platform_public_key"
 	operation_setting.EpayKey = ""
 	require.True(t, isEpayWebhookEnabled())
+}
+
+func TestEpayChannelListRequiresMerchantConfiguration(t *testing.T) {
+	setupEpayCallbackTest(t)
+	originalStripeAPI, originalStripeWebhook, originalStripePrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	t.Cleanup(func() {
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = originalStripeAPI, originalStripeWebhook, originalStripePrice
+	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "fixture", "fixture", "fixture"
+	operation_setting.GetPaymentSetting().EpaySignType = operation_setting.EpaySignTypeMD5
+	operation_setting.PayMethods = []map[string]string{
+		{"type": "alipay", "name": "Alipay"},
+		{"type": "stripe", "name": "Credit card"},
+	}
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
+			operation_setting.EpayKey = ""
+			if configured {
+				operation_setting.EpayKey = "fixture"
+			}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+			GetTopUpInfo(c)
+			var response struct {
+				Success bool `json:"success"`
+				Data    struct {
+					EpayEnabled   bool                `json:"enable_online_topup"`
+					EpayChannels  []map[string]string `json:"epay_pay_methods"`
+					OtherGateways []map[string]string `json:"pay_methods"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.True(t, response.Success)
+			require.Equal(t, configured, response.Data.EpayEnabled)
+			require.Len(t, response.Data.OtherGateways, 1)
+			assert.Equal(t, "Credit card", response.Data.OtherGateways[0]["name"])
+			if configured {
+				require.Len(t, response.Data.EpayChannels, 1)
+				assert.Equal(t, "alipay", response.Data.EpayChannels[0]["type"])
+			} else {
+				assert.Empty(t, response.Data.EpayChannels)
+			}
+		})
+	}
 }
 
 // epayCallbackCase is one callback sent to every Epay callback endpoint.

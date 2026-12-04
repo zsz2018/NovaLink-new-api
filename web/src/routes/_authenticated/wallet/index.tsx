@@ -23,6 +23,11 @@ import { Wallet } from '@/features/wallet'
 
 const walletSearchSchema = z.object({
   show_history: z.boolean().optional(),
+  alipay_order: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .catch('')
+    .optional(),
 })
 
 export const Route = createFileRoute('/_authenticated/wallet/')({
@@ -31,6 +36,11 @@ export const Route = createFileRoute('/_authenticated/wallet/')({
 })
 
 function RouteComponent() {
-  const { show_history } = Route.useSearch()
-  return <Wallet initialShowHistory={show_history} />
+  const { show_history, alipay_order } = Route.useSearch()
+  return (
+    <Wallet
+      initialShowHistory={show_history}
+      alipayOrder={alipay_order || undefined}
+    />
+  )
 }

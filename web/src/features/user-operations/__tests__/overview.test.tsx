@@ -1043,7 +1043,9 @@ it('keeps verified receipt precision and changes both chart and table to the sel
     within(daily).getByRole('cell', { name: '0.000123456789' })
   ).toBeVisible()
   expect(
-    within(daily).getByRole('row', { name: '2026-11-26 stripe card USD 0 0' })
+    within(daily).getByRole('row', {
+      name: '2026-11-26 stripe card Verified provider callback USD 0 0',
+    })
   ).toBeVisible()
   expect(
     within(daily).queryByRole('cell', { name: 'CNY' })
@@ -1095,10 +1097,14 @@ it('shows a verified zero amount and an unknown verified amount as different val
   )
   const table = screen.getByRole('table', { name: 'Verified payment receipts' })
   expect(
-    within(table).getByRole('row', { name: 'stripe card USD 0 1' })
+    within(table).getByRole('row', {
+      name: 'stripe card Verified provider callback USD 0 1',
+    })
   ).toBeVisible()
   expect(
-    within(table).getByRole('row', { name: 'creem card USD Unknown 1' })
+    within(table).getByRole('row', {
+      name: 'creem card Verified provider callback USD Unknown 1',
+    })
   ).toBeVisible()
 })
 
@@ -1453,4 +1459,45 @@ it('shows registered invitation and effective invitation rankings separately', a
       expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     )
   }
+})
+
+it('keeps verified Alipay callback and provider query receipts distinct in the daily report', async () => {
+  const user = userEvent.setup()
+  const callback = verifiedPayment({
+    provider: 'alipay_direct',
+    payment_method: 'alipay',
+    currency: 'CNY',
+    verified_amount: 7.3,
+  })
+  const query = {
+    ...callback,
+    evidence: 'verified_query' as const,
+    verified_amount: 14.6,
+  }
+  render(
+    <PaymentsPanel
+      payments={[callback, query]}
+      days={[operationsDay({ payments: [callback, query] })]}
+      redeemedQuota={0}
+      redemptionCount={0}
+    />
+  )
+  await user.click(
+    within(
+      screen.getByRole('tablist', { name: 'Receipt trend display' })
+    ).getByRole('tab', { name: 'Table' })
+  )
+  const daily = screen.getByRole('table', {
+    name: 'Daily verified payment receipts',
+  })
+  expect(
+    within(daily).getByRole('row', {
+      name: /Alipay \(Official\).*Verified provider callback CNY 7.3/,
+    })
+  ).toBeVisible()
+  expect(
+    within(daily).getByRole('row', {
+      name: /Alipay \(Official\).*Verified provider query CNY 14.6/,
+    })
+  ).toBeVisible()
 })

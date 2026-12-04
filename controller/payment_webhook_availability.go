@@ -1,7 +1,11 @@
 package controller
 
 import (
+	"maps"
+	"strconv"
 	"strings"
+
+	"github.com/QuantumNous/new-api/model"
 
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -96,7 +100,7 @@ func isEpayTopUpEnabled() bool {
 	if !isPaymentComplianceConfirmed() {
 		return false
 	}
-	return isEpayWebhookConfigured() && len(operation_setting.PayMethods) > 0
+	return isEpayWebhookConfigured() && len(epayPaymentMethods()) > 0
 }
 
 func isEpayWebhookConfigured() bool {
@@ -111,5 +115,46 @@ func isEpayWebhookConfigured() bool {
 }
 
 func isEpayWebhookEnabled() bool {
-	return isEpayTopUpEnabled()
+	return isPaymentComplianceConfirmed() && isEpayWebhookConfigured()
+}
+
+// A gateway identifier belongs to its own checkout, never to Epay's type parameter.
+func epayPaymentMethods() []map[string]string {
+	methods := make([]map[string]string, 0, len(operation_setting.PayMethods))
+	seen := make(map[string]bool)
+	for _, method := range operation_setting.PayMethods {
+		kind := method["type"]
+		switch kind {
+		case "", model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo,
+			model.PaymentMethodWaffoPancake, model.PaymentMethodBalance, "alipay_direct", "epay":
+			continue
+		}
+		if strings.TrimSpace(kind) != kind || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		methods = append(methods, method)
+	}
+	return methods
+}
+
+func epayPaymentMethod(kind string) (map[string]string, bool) {
+	for _, method := range epayPaymentMethods() {
+		if method["type"] == kind {
+			return method, true
+		}
+	}
+	return nil, false
+}
+
+func epayPaymentMethodsForWallet(methods []map[string]string) []map[string]string {
+	result := make([]map[string]string, 0, len(methods))
+	for _, method := range methods {
+		copy := maps.Clone(method)
+		if minimum, err := strconv.ParseInt(copy["min_topup"], 10, 64); err == nil && minimum > 0 {
+			copy["min_topup"] = strconv.FormatInt(epayTopupMinimum(minimum), 10)
+		}
+		result = append(result, copy)
+	}
+	return result
 }

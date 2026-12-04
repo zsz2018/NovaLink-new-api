@@ -52,6 +52,10 @@ func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 		paymentError(c, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": 10000}))
 		return
 	}
+	if err := operation_setting.ValidateWalletTopUpAmount(req.Amount); err != nil {
+		paymentError(c, err)
+		return
+	}
 	id := c.GetInt("id")
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
@@ -80,6 +84,10 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	}
 	if req.Amount > 10000 {
 		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": 10000}), gin.H{"data": 10})
+		return
+	}
+	if err := operation_setting.ValidateWalletTopUpAmount(req.Amount); err != nil {
+		paymentError(c, err)
 		return
 	}
 

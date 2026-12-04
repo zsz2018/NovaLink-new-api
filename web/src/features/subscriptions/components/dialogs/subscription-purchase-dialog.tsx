@@ -25,8 +25,9 @@ import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
+import { EpayChannelPicker } from '@/features/wallet/components/epay-channel-picker'
+import type { PaymentMethod } from '@/features/wallet/types'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -42,11 +43,6 @@ import {
 import { formatDuration, formatResetPeriod } from '../../lib'
 import type { PlanRecord } from '../../types'
 
-interface PaymentMethod {
-  type: string
-  name?: string
-}
-
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -56,6 +52,9 @@ interface Props {
   enableWaffoPancake?: boolean
   enableOnlineTopUp?: boolean
   epayMethods?: PaymentMethod[]
+  enableAlipay?: boolean
+  alipayLocked?: boolean
+  onAlipaySelect?: (planId: number) => void
   purchaseLimit?: number
   purchaseCount?: number
   userQuota?: number
@@ -66,15 +65,17 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const { t } = useTranslation()
   const { currency } = useSystemConfig()
   const [paying, setPaying] = useState(false)
-  const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
+  const [showEpay, setShowEpay] = useState(false)
+  const [manualEpayMethod, setManualEpayMethod] = useState('')
+  const epayMethods = props.epayMethods || []
+  const selectedEpayMethod =
+    epayMethods.find(({ type }) => type === manualEpayMethod)?.type ||
+    (epayMethods.length === 1 ? epayMethods[0].type : undefined)
 
   useEffect(() => {
-    if (props.open && props.epayMethods && props.epayMethods.length > 0) {
-      setSelectedEpayMethod(props.epayMethods[0].type)
-    } else if (!props.open) {
-      setSelectedEpayMethod('')
-    }
-  }, [props.open, props.epayMethods])
+    setShowEpay(false)
+    setManualEpayMethod('')
+  }, [props.open, props.plan?.plan.id])
 
   const plan = props.plan?.plan
   if (!plan) return null
@@ -85,7 +86,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
     props.enableWaffoPancake && !!plan.waffo_pancake_product_id
   const hasEpay =
     props.enableOnlineTopUp && (props.epayMethods || []).length > 0
-  const hasAnyPayment = hasStripe || hasCreem || hasWaffoPancake || hasEpay
+  const hasAlipay = props.enableAlipay && !!props.onAlipaySelect
+  const hasAnyPayment =
+    hasAlipay || hasStripe || hasCreem || hasWaffoPancake || hasEpay
   const totalAmount = Number(plan.total_amount || 0)
   const price = Number(plan.price_amount || 0).toFixed(2)
   const quotaPerUnit =
@@ -325,7 +328,11 @@ export function SubscriptionPurchaseDialog(props: Props) {
             variant='outline'
             onClick={handlePayBalance}
             disabled={
-              paying || limitReached || !allowBalancePay || insufficientBalance
+              paying ||
+              props.alipayLocked ||
+              limitReached ||
+              !allowBalancePay ||
+              insufficientBalance
             }
           >
             {t('Pay with Balance')}
@@ -337,14 +344,43 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <p className='text-muted-foreground text-xs'>
               {t('Select payment method')}
             </p>
-            {(hasStripe || hasCreem || hasWaffoPancake) && (
-              <div className='grid grid-cols-2 gap-2 sm:flex'>
+            {(hasAlipay ||
+              hasEpay ||
+              hasStripe ||
+              hasCreem ||
+              hasWaffoPancake) && (
+              <div className='grid grid-cols-2 gap-2'>
+                {hasAlipay && (
+                  <Button
+                    variant='outline'
+                    onClick={() => {
+                      props.onAlipaySelect?.(plan.id)
+                      props.onOpenChange(false)
+                    }}
+                    disabled={paying || (!props.alipayLocked && limitReached)}
+                  >
+                    {t('Alipay (Official)')}
+                  </Button>
+                )}
+                {hasEpay && (
+                  <Button
+                    variant='outline'
+                    aria-expanded={showEpay}
+                    onClick={() => {
+                      setShowEpay(!showEpay)
+                      setManualEpayMethod('')
+                    }}
+                    disabled={paying || props.alipayLocked || limitReached}
+                  >
+                    Epay
+                  </Button>
+                )}
                 {hasStripe && (
                   <Button
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayStripe}
-                    disabled={paying || limitReached}
+                    disabled={paying || props.alipayLocked || limitReached}
                   >
                     Stripe
                   </Button>
@@ -354,7 +390,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayCreem}
-                    disabled={paying || limitReached}
+                    disabled={paying || props.alipayLocked || limitReached}
                   >
                     Creem
                   </Button>
@@ -364,28 +400,29 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayWaffoPancake}
-                    disabled={paying || limitReached}
+                    disabled={paying || props.alipayLocked || limitReached}
                   >
                     Waffo Pancake
                   </Button>
                 )}
               </div>
             )}
-            {hasEpay && (
-              <div className='grid grid-cols-[minmax(0,1fr)_auto] gap-2'>
-                <Combobox
-                  options={(props.epayMethods || []).map((m) => ({
-                    value: m.type,
-                    label: m.name || m.type,
-                  }))}
-                  value={selectedEpayMethod}
-                  onValueChange={(v) => v !== null && setSelectedEpayMethod(v)}
-                  disabled={limitReached}
-                  className='flex-1'
+            {hasEpay && showEpay && (
+              <div className='space-y-2'>
+                <EpayChannelPicker
+                  methods={epayMethods}
+                  selected={selectedEpayMethod}
+                  onSelect={setManualEpayMethod}
+                  disabled={paying || limitReached || props.alipayLocked}
                 />
                 <Button
                   onClick={handlePayEpay}
-                  disabled={paying || !selectedEpayMethod || limitReached}
+                  disabled={
+                    paying ||
+                    !selectedEpayMethod ||
+                    limitReached ||
+                    props.alipayLocked
+                  }
                 >
                   {t('Pay')}
                 </Button>

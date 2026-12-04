@@ -133,6 +133,7 @@ const BILLING_SECTIONS = [
     titleKey: 'Payment Gateway',
     build: (settings: BillingSettings) => (
       <PaymentSettingsSection
+        customAmountSetting={settings['payment_setting.custom_amount']}
         defaultValues={{
           PayAddress: settings.PayAddress,
           EpayId: settings.EpayId,

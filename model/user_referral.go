@@ -149,7 +149,7 @@ func recordUserReferralPurchaseWithTx(tx *gorm.DB, topUp TopUp, spendableQuota i
 		return nil
 	}
 	switch topUp.PaymentProvider {
-	case PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake:
+	case PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake, PaymentProviderAlipayDirect:
 	default:
 		return nil
 	}

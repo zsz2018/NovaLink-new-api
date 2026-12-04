@@ -137,8 +137,12 @@ func (facts *MonitorOperatingFacts) readOperatingReceipts(tx *gorm.DB, start, en
 			Select(`COALESCE(o.trade_no, ''), COALESCE(o.payment_provider, ''), COALESCE(r.trade_no, ''),
 				COALESCE(r.payment_provider, ''), COALESCE(r.order_kind, ''), COALESCE(r.amount, ''), COALESCE(r.currency, ''), `+faceSelect).
 			Joins(`LEFT JOIN payment_receipts r ON r.trade_no = o.trade_no AND r.user_id = o.user_id AND r.order_kind = ?
-				AND r.payment_provider = o.payment_provider AND r.paid_at = o.complete_time AND r.source <> '' AND r.verified_at > 0`, kind).
-			Where("o.status = ? AND o.user_id > 0 AND o.complete_time > 0 AND o.complete_time >= ? AND o.complete_time < ?", common.TopUpStatusSuccess, start, end).
+				AND r.payment_provider = o.payment_provider AND r.source <> '' AND r.verified_at > 0
+				AND (r.paid_at = o.complete_time OR (r.payment_provider = ? AND r.source IN ? AND r.paid_at >= o.create_time))`,
+				kind, PaymentProviderAlipayDirect, []string{PaymentReceiptSourceVerifiedCallback, PaymentReceiptSourceVerifiedQuery}).
+			Where("o.status = ? AND o.user_id > 0 AND o.complete_time > 0", common.TopUpStatusSuccess).
+			Where(`CASE WHEN r.payment_provider = ? THEN r.paid_at ELSE o.complete_time END >= ?
+				AND CASE WHEN r.payment_provider = ? THEN r.paid_at ELSE o.complete_time END < ?`, PaymentProviderAlipayDirect, start, PaymentProviderAlipayDirect, end).
 			Where("COALESCE(o.payment_provider, '') <> ? AND COALESCE(o.payment_method, '') <> ?", PaymentProviderBalance, PaymentMethodBalance)
 		if kind == "wallet" {
 			query = query.Where("NOT EXISTS (?)", tx.Model(&SubscriptionOrder{}).Select("1").Where("trade_no = o.trade_no"))

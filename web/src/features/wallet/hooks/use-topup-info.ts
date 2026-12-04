@@ -25,6 +25,7 @@ import {
   generatePresetAmounts,
   mergePresetAmounts,
   getMinTopupAmount,
+  isRechargeAmountAllowed,
 } from '../lib'
 import type {
   TopupInfo,
@@ -187,6 +188,10 @@ export function useTopupInfo() {
           response.data.pay_methods,
           response.data.stripe_min_topup
         ),
+        epay_pay_methods: parsePaymentMethods(
+          response.data.epay_pay_methods,
+          0
+        ),
         amount_options: parseAmountOptions(response.data.amount_options),
         discount: parseDiscountMap(response.data.discount),
         creem_products: parseCreemProducts(response.data.creem_products),
@@ -203,9 +208,13 @@ export function useTopupInfo() {
           processedData.discount || {}
         )
         setPresetAmounts(customPresets)
+      } else if (processedData.custom_amount?.enabled === false) {
+        setPresetAmounts([])
       } else {
         const minTopup = getMinTopupAmount(processedData)
-        const defaultPresets = generatePresetAmounts(minTopup)
+        const defaultPresets = generatePresetAmounts(
+          Math.max(minTopup, processedData.custom_amount?.min ?? 1)
+        ).filter(({ value }) => isRechargeAmountAllowed(processedData, value))
         setPresetAmounts(defaultPresets)
       }
     } catch (err) {

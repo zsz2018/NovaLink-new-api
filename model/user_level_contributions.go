@@ -6,7 +6,6 @@ import (
 	"math"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -199,12 +198,11 @@ func newAnnualLevelContribution(purchase UserCreditPurchase, topUp TopUp, receip
 		return UserLevelContribution{}, false
 	}
 	switch topUp.PaymentProvider {
-	case PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake:
+	case PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake, PaymentProviderAlipayDirect:
 	default:
 		return UserLevelContribution{}, false
 	}
-	amount, err := decimal.NewFromString(receipt.Amount)
-	if err != nil || !amount.IsPositive() {
+	if !receipt.hasVerifiedPositivePayment() {
 		return UserLevelContribution{}, false
 	}
 	inviterID := max(0, purchase.ReferralInviterID)
@@ -302,7 +300,7 @@ func annualLevelEvidenceQuery(tx *gorm.DB, at, effectiveThrough, receiptThrough 
 	return tx.Table("user_credit_purchases AS p").
 		Select(`o.id AS top_up_id, o.trade_no, o.user_id AS buyer_id, o.payment_provider AS provider, o.status AS order_status, o.create_time AS order_created, o.complete_time AS credited_at,
 			p.source_kind, p.source_key, p.referral_inviter_id AS inviter_id, p.credited_quota AS quota, r.id AS receipt_id, r.trade_no AS receipt_trade, r.order_kind AS receipt_kind,
-			r.user_id AS receipt_buyer, r.payment_provider AS receipt_vendor, r.source AS receipt_source, r.paid_at, r.verified_at, r.amount`).
+			r.user_id AS receipt_buyer, r.payment_provider AS receipt_vendor, r.source AS receipt_source, r.paid_at, r.verified_at, r.amount, r.paid_order_amount, r.currency`).
 		Joins("JOIN top_ups AS o ON o.id = p.source_id AND o.user_id = p.user_id").
 		Joins("JOIN payment_receipts AS r ON r.trade_no = o.trade_no AND r.user_id = p.user_id AND r.payment_provider = o.payment_provider").
 		Where("p.source_kind = ? AND o.status = ? AND o.complete_time > ? AND o.complete_time <= ?", "topup", common.TopUpStatusSuccess, at-annualLevelLifetime, effectiveThrough).
@@ -311,26 +309,28 @@ func annualLevelEvidenceQuery(tx *gorm.DB, at, effectiveThrough, receiptThrough 
 
 func readAnnualLevelEvidence(query, refunds *gorm.DB) (*annualLevelSeed, error) {
 	var candidates []struct {
-		TopUpID       int
-		TradeNo       string
-		BuyerID       int
-		InviterID     int
-		Provider      string
-		OrderStatus   string
-		OrderCreated  int64
-		CreditedAt    int64
-		SourceKind    string
-		SourceKey     string
-		Quota         int
-		ReceiptID     int64
-		ReceiptTrade  string
-		ReceiptKind   string
-		ReceiptBuyer  int
-		ReceiptVendor string
-		ReceiptSource string
-		PaidAt        int64
-		VerifiedAt    int64
-		Amount        string
+		TopUpID         int
+		TradeNo         string
+		BuyerID         int
+		InviterID       int
+		Provider        string
+		OrderStatus     string
+		OrderCreated    int64
+		CreditedAt      int64
+		SourceKind      string
+		SourceKey       string
+		Quota           int
+		ReceiptID       int64
+		ReceiptTrade    string
+		ReceiptKind     string
+		ReceiptBuyer    int
+		ReceiptVendor   string
+		ReceiptSource   string
+		PaidAt          int64
+		VerifiedAt      int64
+		Amount          string
+		PaidOrderAmount string
+		Currency        string
 	}
 	if err := query.Order("o.id").Scan(&candidates).Error; err != nil {
 		return nil, err
@@ -341,7 +341,7 @@ func readAnnualLevelEvidence(query, refunds *gorm.DB) (*annualLevelSeed, error) 
 	for _, c := range candidates {
 		order := TopUp{Id: c.TopUpID, UserId: c.BuyerID, TradeNo: c.TradeNo, PaymentProvider: c.Provider, Status: c.OrderStatus, CreateTime: c.OrderCreated, CompleteTime: c.CreditedAt}
 		purchase := UserCreditPurchase{SourceKind: c.SourceKind, SourceID: c.TopUpID, SourceKey: c.SourceKey, UserID: c.BuyerID, ReferralInviterID: c.InviterID, CreditedQuota: c.Quota}
-		receipt := PaymentReceipt{ID: c.ReceiptID, TradeNo: c.ReceiptTrade, UserID: c.ReceiptBuyer, OrderKind: c.ReceiptKind, PaymentProvider: c.ReceiptVendor, Source: c.ReceiptSource, PaidAt: c.PaidAt, VerifiedAt: c.VerifiedAt, Amount: c.Amount}
+		receipt := PaymentReceipt{ID: c.ReceiptID, TradeNo: c.ReceiptTrade, UserID: c.ReceiptBuyer, OrderKind: c.ReceiptKind, PaymentProvider: c.ReceiptVendor, Source: c.ReceiptSource, PaidAt: c.PaidAt, VerifiedAt: c.VerifiedAt, Amount: c.Amount, PaidOrderAmount: c.PaidOrderAmount, Currency: c.Currency}
 		fact, valid := newAnnualLevelContribution(purchase, order, receipt)
 		if _, seen := buyers[c.TopUpID]; !valid || seen {
 			continue

@@ -58,11 +58,13 @@ import {
 interface BillingHistoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onTrackAlipay?: (tradeNo: string) => void
 }
 
 export function BillingHistoryDialog({
   open,
   onOpenChange,
+  onTrackAlipay,
 }: BillingHistoryDialogProps) {
   const { t } = useTranslation()
   const {
@@ -240,7 +242,12 @@ export function BillingHistoryDialog({
                             {t('Payment Method')}
                           </Label>
                           <div className='text-sm font-medium'>
-                            {getPaymentMethodName(record.payment_method, t)}
+                            {getPaymentMethodName(
+                              record.payment_provider === 'alipay_direct'
+                                ? record.payment_provider
+                                : record.payment_method,
+                              t
+                            )}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -266,18 +273,36 @@ export function BillingHistoryDialog({
                       </div>
 
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
-                        <div className='mt-4 flex justify-end'>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setConfirmTradeNo(record.trade_no)}
-                            disabled={completing}
-                          >
-                            {t('Complete Order')}
-                          </Button>
-                        </div>
-                      )}
+                      {record.payment_provider === 'alipay_direct' &&
+                        !isAdmin &&
+                        onTrackAlipay && (
+                          <div className='mt-4 flex justify-end'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => {
+                                onOpenChange(false)
+                                onTrackAlipay(record.trade_no)
+                              }}
+                            >
+                              {t('Track your Alipay order')}
+                            </Button>
+                          </div>
+                        )}
+                      {isAdmin &&
+                        record.status === 'pending' &&
+                        record.payment_provider !== 'alipay_direct' && (
+                          <div className='mt-4 flex justify-end'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setConfirmTradeNo(record.trade_no)}
+                              disabled={completing}
+                            >
+                              {t('Complete Order')}
+                            </Button>
+                          </div>
+                        )}
                     </div>
                   )
                 })}

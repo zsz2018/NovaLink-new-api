@@ -140,7 +140,8 @@ func historicalQualifyingPurchase(tx *gorm.DB, userID int, kind string, sourceID
 		minimumAmount = minimumAmount.Add(decimal.NewFromInt(1))
 	}
 	qualifying := tx.Where("payment_provider = ? AND money >= ?", PaymentProviderStripe, minimumUnits).
-		Or("payment_provider = ? AND amount >= ?", PaymentProviderCreem, minimum)
+		Or("payment_provider = ? AND amount >= ?", PaymentProviderCreem, minimum).
+		Or("payment_provider = ? AND EXISTS (SELECT 1 FROM user_credit_purchases AS p WHERE p.source_kind = ? AND p.source_id = top_ups.id AND p.user_id = top_ups.user_id AND p.credited_quota >= ?)", PaymentProviderAlipayDirect, "topup", minimum)
 	// A valid quota/unit ratio can require more whole units than BIGINT stores.
 	// That branch has no qualifying history; other providers still participate.
 	if minimumAmount.LessThanOrEqual(decimal.NewFromInt(math.MaxInt64)) {

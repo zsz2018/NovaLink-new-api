@@ -29,10 +29,13 @@ import {
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
+import { AlipayDirectDialog } from './components/dialogs/alipay-direct-dialog'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
+import { EpayRechargeDialog } from './components/dialogs/epay-recharge-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
@@ -48,10 +51,12 @@ import {
   useWaffoPayment,
   useWaffoPancakePayment,
 } from './hooks'
+import { useAlipayDirect } from './hooks/use-alipay-direct'
 import {
   getDefaultPaymentType,
   getMinTopupAmount,
   dispatchSelectedPayment,
+  isRechargeAmountAllowed,
 } from './lib'
 import type {
   UserWalletData,
@@ -63,11 +68,15 @@ import type {
 
 interface WalletProps {
   initialShowHistory?: boolean
+  alipayOrder?: string
 }
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
+  const accountId = useAuthStore((state) => state.auth.user?.id)
+  const [subscriptionVersion, setSubscriptionVersion] = useState(0)
   const referral = useQuery(referralAccountQuery)
+  const refetchReferral = referral.refetch
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
   const [topupAmount, setTopupAmount] = useState(0)
@@ -78,6 +87,7 @@ export function Wallet(props: WalletProps) {
     number | null
   >(null)
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
+  const [epayOpen, setEpayOpen] = useState(false)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
@@ -132,6 +142,17 @@ export function Wallet(props: WalletProps) {
     }
   }, [])
 
+  const refreshAfterAlipay = useCallback(() => {
+    void fetchUser()
+    void refetchReferral()
+    setSubscriptionVersion((value) => value + 1)
+  }, [fetchUser, refetchReferral])
+  const alipay = useAlipayDirect(
+    props.alipayOrder,
+    refreshAfterAlipay,
+    accountId
+  )
+
   useEffect(() => {
     fetchUser()
   }, [fetchUser])
@@ -148,12 +169,18 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
-      const minTopup = getMinTopupAmount(topupInfo)
-      setTopupAmount(minTopup)
+      const minimum = getMinTopupAmount(topupInfo)
+      const custom = topupInfo.custom_amount
+      if (custom?.enabled === false) return
+      const amount = Math.max(minimum, custom?.min ?? 1)
+      if (!isRechargeAmountAllowed(topupInfo, amount)) return
+      setTopupAmount(amount)
 
       // Calculate initial payment amount with default payment type
       const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      calculatePaymentAmount(minTopup, defaultPaymentType)
+      if (!topupInfo.enable_alipay_direct) {
+        void calculatePaymentAmount(amount, defaultPaymentType)
+      }
     }
   }, [topupInfo, calculatePaymentAmount])
 
@@ -166,14 +193,21 @@ export function Wallet(props: WalletProps) {
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
     setSelectedPreset(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType())
+    if (!topupInfo?.enable_alipay_direct) {
+      void calculatePaymentAmount(preset.value, getCurrentPaymentType())
+    }
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
     setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType())
+    if (
+      !topupInfo?.enable_alipay_direct &&
+      isRechargeAmountAllowed(topupInfo, amount)
+    ) {
+      void calculatePaymentAmount(amount, getCurrentPaymentType())
+    }
   }
 
   // Handle payment method selection
@@ -316,6 +350,14 @@ export function Wallet(props: WalletProps) {
                   calculating={calculating}
                   onPaymentMethodSelect={handlePaymentMethodSelect}
                   paymentLoading={paymentLoading}
+                  checkoutLocked={alipay.locked}
+                  onResumeAlipay={
+                    alipay.trade || alipay.attempt
+                      ? () => alipay.show()
+                      : undefined
+                  }
+                  onEpaySelect={() => setEpayOpen(true)}
+                  onAlipaySelect={() => alipay.show({ amount: topupAmount })}
                   redemptionCode={redemptionCode}
                   onRedemptionCodeChange={setRedemptionCode}
                   onRedeem={handleRedeem}
@@ -339,9 +381,12 @@ export function Wallet(props: WalletProps) {
               </div>
 
               <SubscriptionPlansCard
+                key={subscriptionVersion}
                 topupInfo={topupInfo}
                 onAvailabilityChange={handleSubscriptionAvailabilityChange}
                 userQuota={user?.quota}
+                alipayLocked={alipay.locked}
+                onAlipaySelect={(planId) => alipay.show({ plan_id: planId })}
                 onPurchaseSuccess={fetchUser}
               />
             </div>
@@ -373,6 +418,18 @@ export function Wallet(props: WalletProps) {
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
+      <AlipayDirectDialog payment={alipay} />
+      {epayOpen && topupInfo && (
+        <EpayRechargeDialog
+          info={topupInfo}
+          initialAmount={topupAmount}
+          onOpenChange={setEpayOpen}
+          onSuccess={() => {
+            setEpayOpen(false)
+            void fetchUser()
+          }}
+        />
+      )}
       <PaymentConfirmDialog
         open={confirmDialogOpen}
         onOpenChange={setConfirmDialogOpen}
@@ -397,6 +454,7 @@ export function Wallet(props: WalletProps) {
       <BillingHistoryDialog
         open={billingDialogOpen}
         onOpenChange={setBillingDialogOpen}
+        onTrackAlipay={alipay.track}
       />
 
       <CreemConfirmDialog

@@ -418,13 +418,25 @@ func historicalUserPurchaseQuota(tx *gorm.DB, userID int, excludeKind string, ex
 	if excludeKind == "topup" {
 		query = query.Where("id <> ?", excludeID)
 	}
+	var directQuota decimal.Decimal
+	direct := tx.Table("user_credit_purchases AS purchase").
+		Joins("JOIN top_ups AS orders ON orders.id = purchase.source_id AND orders.user_id = purchase.user_id").
+		Where("purchase.user_id = ? AND purchase.source_kind = ? AND orders.payment_provider = ? AND orders.status = ? AND purchase.credited_quota > 0 AND purchase.credited_quota <= ?",
+			userID, "topup", PaymentProviderAlipayDirect, common.TopUpStatusSuccess, common.MaxWalletQuota)
+	if excludeKind == "topup" {
+		direct = direct.Where("orders.id <> ?", excludeID)
+	}
+	if err := direct.Select("COALESCE(SUM(purchase.credited_quota), 0)").Scan(&directQuota).Error; err != nil {
+		return 0, err
+	}
+	query = query.Where("COALESCE(payment_provider, '') <> ?", PaymentProviderAlipayDirect)
 	if err := query.Select("payment_provider, COALESCE(SUM(amount), 0) AS amount, COALESCE(SUM(money), 0) AS money").Group("payment_provider").Find(&groups).Error; err != nil {
 		return 0, err
 	}
 	if !finiteCreditNumber(common.QuotaPerUnit, 0.000001, float64(common.MaxWalletQuota)) {
 		return 0, ErrInvalidTopUpQuota
 	}
-	total := decimal.Zero
+	total := directQuota
 	for _, group := range groups {
 		amount := group.Amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 		if group.PaymentProvider == PaymentProviderStripe {
