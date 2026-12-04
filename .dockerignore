@@ -3,6 +3,9 @@
 *.md
 .vscode
 .gitignore
+# Keep runtime secrets out of the Docker build context, including with COPY . .
+**/.env
+**/.env.*
 Makefile
 docs
 .eslintcache
