@@ -102,6 +102,11 @@ func readPaymentGatewayDraft(db *gorm.DB, provider string) (map[string]string, e
 	for _, key := range keys {
 		values[key] = ""
 	}
+	if provider == PaymentProviderEpay {
+		// Use the same default as the settings page when no channel option exists.
+		// A stored empty list still overrides it.
+		values["PayMethods"] = operation_setting.DefaultEpayPayMethodsJSON()
+	}
 	for _, row := range rows {
 		values[row.Key] = row.Value
 	}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,66 @@ func TestEpayChannelListRequiresMerchantConfiguration(t *testing.T) {
 	}
 }
 
+func TestEpayDefaultChannelsAllowExplicitActivation(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("p", 32))))
+			db := modelManagementDB(t, dialect.kind, dsn)
+			require.NoError(t, db.AutoMigrate(model.PaymentGatewayPersistenceModels()...))
+			setupEpaySettings(t)
+			confirmPaymentComplianceForTest(t)
+			require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+				"PayAddress": "https://pay.example.com", "EpayId": "merchant", "EpayKey": "test-key",
+			}))
+
+			router := gin.New()
+			router.GET("/gateways", GetPaymentGateways)
+			router.PUT("/gateways/:gateway", UpdatePaymentGateway)
+			router.GET("/topup", GetTopUpInfo)
+			type channel struct{ Type string }
+			type paymentData struct {
+				Epay         struct{ Configured, Enabled bool }
+				EpayChannels []channel `json:"epay_pay_methods"`
+			}
+			request := func(method, path, body string) paymentData {
+				t.Helper()
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
+				var response struct {
+					Success bool
+					Data    paymentData
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+				require.True(t, response.Success, recorder.Body.String())
+				return response.Data
+			}
+
+			status := request(http.MethodGet, "/gateways", "").Epay
+			require.True(t, status.Configured, "default channels must be usable without editing them")
+			assert.False(t, status.Enabled)
+			request(http.MethodPut, "/gateways/epay", `{"enabled":true}`)
+			assert.Equal(t, []channel{{"alipay"}, {"wxpay"}, {"custom1"}}, request(http.MethodGet, "/topup", "").EpayChannels)
+
+			require.NoError(t, model.UpdateOption("PayMethods", `[{"type":"wxpay","name":"WeChat"}]`))
+			status = request(http.MethodGet, "/gateways", "").Epay
+			assert.True(t, status.Configured)
+			assert.False(t, status.Enabled)
+			request(http.MethodPut, "/gateways/epay", `{"enabled":true}`)
+			assert.Equal(t, []channel{{"wxpay"}}, request(http.MethodGet, "/topup", "").EpayChannels)
+
+			require.NoError(t, model.UpdateOption("PayMethods", `[]`))
+			status = request(http.MethodGet, "/gateways", "").Epay
+			assert.False(t, status.Configured)
+			assert.False(t, status.Enabled)
+			assert.Empty(t, request(http.MethodGet, "/topup", "").EpayChannels)
+		})
+	}
+}
+
 // epayCallbackCase is one callback sent to every Epay callback endpoint.
 type epayCallbackCase struct {
 	name         string
@@ -150,6 +211,12 @@ type epayCallbackCase struct {
 }
 
 func setupEpayCallbackTest(t *testing.T) *gorm.DB {
+	t.Helper()
+	setupEpaySettings(t)
+	return setupPaymentWebhookDB(t)
+}
+
+func setupEpaySettings(t *testing.T) {
 	t.Helper()
 	oldPayAddress, oldEpayID, oldEpayKey := operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey
 	oldCallbackAddress, oldPayMethods := operation_setting.CustomCallbackAddress, operation_setting.PayMethods
@@ -165,7 +232,6 @@ func setupEpayCallbackTest(t *testing.T) *gorm.DB {
 	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
 	paymentSetting.EpayMerchantPrivateKey, paymentSetting.EpayPlatformPublicKey = "", ""
 	system_setting.ServerAddress = "https://dashboard.example.com"
-	return setupPaymentWebhookDB(t)
 }
 
 func insertEpayCallbackOrders(t *testing.T, revision int, tradeNumbers ...string) {

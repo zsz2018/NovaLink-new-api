@@ -6,6 +6,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { getPaymentIcon } from '../lib/ui'
 import type { PaymentMethod } from '../types'
 
 export function EpayChannelPicker(props: {
@@ -42,6 +43,17 @@ export function EpayChannelPicker(props: {
               className='min-w-0 rounded-md border p-2'
             >
               <RadioGroupItem id={id} value={method.type} disabled={disabled} />
+              <span
+                aria-hidden='true'
+                className='inline-flex shrink-0 empty:hidden'
+              >
+                {getPaymentIcon(
+                  method.type,
+                  'size-4',
+                  method.icon,
+                  method.name
+                )}
+              </span>
               <span className='flex min-w-0 flex-col gap-1'>
                 <span className='break-all'>{method.name}</span>
                 {disabled && (

@@ -24,6 +24,36 @@ const info: TopupInfo = {
 
 afterEach(() => vi.restoreAllMocks())
 
+it('shows configured channel icons alongside their accessible names', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { message: 'success', data: '7.30' },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <EpayRechargeDialog
+        info={{
+          ...info,
+          epay_pay_methods: [
+            { type: 'alipay', name: 'Alipay channel', icon: 'SiAlipay' },
+            { type: 'wxpay', name: 'WeChat channel', icon: 'SiWechat' },
+          ],
+        }}
+        initialAmount={1}
+        onOpenChange={() => undefined}
+        onSuccess={() => undefined}
+      />
+    </QueryClientProvider>
+  )
+
+  for (const name of ['Alipay channel', 'WeChat channel']) {
+    const icon = (await screen.findByTitle(name)).closest('svg')
+    expect(icon).toBeVisible()
+    expect(icon?.closest('label')).toContainElement(
+      screen.getByRole('radio', { name })
+    )
+  }
+})
+
 it('selects the only eligible channel and discards the old quote after changing the amount', async () => {
   const request = vi
     .spyOn(api, 'post')

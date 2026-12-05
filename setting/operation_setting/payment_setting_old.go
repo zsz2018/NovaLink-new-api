@@ -36,17 +36,22 @@ var PayMethods = []map[string]string{
 	},
 }
 
-func UpdatePayMethodsByJsonString(jsonString string) error {
-	PayMethods = make([]map[string]string, 0)
-	return common.Unmarshal([]byte(jsonString), &PayMethods)
-}
-
-func PayMethods2JsonString() string {
-	jsonBytes, err := common.Marshal(PayMethods)
+// Keep the built-in channels even after a saved option replaces PayMethods.
+var defaultEpayPayMethodsJSON = func() string {
+	encoded, err := common.Marshal(PayMethods)
 	if err != nil {
 		return "[]"
 	}
-	return string(jsonBytes)
+	return string(encoded)
+}()
+
+func DefaultEpayPayMethodsJSON() string {
+	return defaultEpayPayMethodsJSON
+}
+
+func UpdatePayMethodsByJsonString(jsonString string) error {
+	PayMethods = make([]map[string]string, 0)
+	return common.Unmarshal([]byte(jsonString), &PayMethods)
 }
 
 func ContainsPayMethod(method string) bool {
