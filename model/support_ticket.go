@@ -14,7 +14,7 @@ type SupportTicketCategory string
 
 func (category SupportTicketCategory) Valid() bool {
 	switch category {
-	case "api_error", "account", "payment", "feature_request", "other":
+	case "api_error", "account", "payment", "feature_request", "report", "other":
 		return true
 	default:
 		return false

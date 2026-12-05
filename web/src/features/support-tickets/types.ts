@@ -3,6 +3,7 @@ export const ticketCategories = [
   'account',
   'payment',
   'feature_request',
+  'report',
   'other',
 ] as const
 

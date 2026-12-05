@@ -24,6 +24,7 @@ export function ticketCategoryOptions(t: TFunction) {
     { value: 'account', label: t('Account') },
     { value: 'payment', label: t('Payment') },
     { value: 'feature_request', label: t('Feature request') },
+    { value: 'report', label: t('Content report') },
     { value: 'other', label: t('Other') },
   ] as const
 }

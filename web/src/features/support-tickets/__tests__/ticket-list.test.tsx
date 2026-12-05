@@ -196,6 +196,68 @@ it('submits an account ticket with a description as its only text field', async 
   })
 })
 
+it('submits a content report using the dedicated category', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue(listResponse([], 0))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { ...ticket, category: 'report' } },
+  })
+  const user = userEvent.setup()
+  await renderList('/support-tickets')
+
+  const dialog = await openTicketForm(user)
+  await user.click(dialog.getByRole('combobox', { name: 'Category' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Content report' })
+  )
+  await user.type(
+    dialog.getByRole('textbox', { name: 'Issue description' }),
+    'Generated content impersonates me without consent'
+  )
+  await user.click(dialog.getByRole('button', { name: 'Create ticket' }))
+
+  expect(
+    await screen.findByRole('heading', { name: 'Opened ticket' })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledWith('/api/support-tickets', {
+    category: 'report',
+    body: 'Generated content impersonates me without consent',
+    request_id: '',
+  })
+})
+
+it('filters administrator tickets by the content report category', async () => {
+  const report = {
+    ...ticket,
+    category: 'report',
+    subject: 'Content complaint',
+  } as const
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce(listResponse([ticket, report], 2))
+    .mockResolvedValue(listResponse([report], 1))
+  const user = userEvent.setup()
+  await renderList('/admin/support-tickets', 'admin')
+  expect(
+    await screen.findByRole('link', { name: ticket.subject })
+  ).toBeVisible()
+
+  await user.click(screen.getByRole('combobox', { name: 'Filter by category' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Content report' })
+  )
+
+  await waitFor(() =>
+    expect(screen.queryByRole('link', { name: ticket.subject })).toBeNull()
+  )
+  expect(screen.getByRole('link', { name: report.subject })).toBeVisible()
+  expect(get).toHaveBeenLastCalledWith(
+    '/api/admin/support-tickets',
+    expect.objectContaining({
+      params: expect.objectContaining({ category: 'report' }),
+    })
+  )
+})
+
 it('opens the log picker from the keyboard and submits the exact request from an older page', async () => {
   const olderRequest: TicketRequest = {
     request_id: 'req:17.1',

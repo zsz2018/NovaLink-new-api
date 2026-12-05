@@ -249,8 +249,18 @@ func verifySupportTicketRoutes(t *testing.T, dsn string, upgrade bool) {
 
 	longDescription := strings.Repeat("🧪", 125)
 	longReport := readSupportTicketResponse[model.SupportTicket](t, request(http.MethodPost, userPath, ownerSession.AccessToken,
-		`{"category":"account","body":"`+longDescription+`"}`))
+		`{"category":"report","body":"`+longDescription+`"}`))
+	assert.Equal(t, model.SupportTicketCategory("report"), longReport.Category)
 	assert.Equal(t, strings.Repeat("🧪", 119)+"…", longReport.Subject)
+	for _, view := range []struct{ path, token string }{
+		{userPath, ownerSession.AccessToken}, {adminPath, staffSession.AccessToken},
+	} {
+		reports := readSupportTicketResponse[struct {
+			Items []model.SupportTicket `json:"items"`
+		}](t, request(http.MethodGet, view.path+"?category=report", view.token, ""))
+		require.Len(t, reports.Items, 1)
+		assert.Equal(t, longReport.Id, reports.Items[0].Id)
+	}
 	longDetail := readSupportTicketResponse[model.SupportTicketDetail](t, request(http.MethodGet,
 		fmt.Sprintf("%s/%d", userPath, longReport.Id), ownerSession.AccessToken, ""))
 	require.Len(t, longDetail.Messages, 1)
