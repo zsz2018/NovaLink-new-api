@@ -13,7 +13,7 @@ NovaLink 基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) �
 
 [本仓库](https://github.com/zsz2018/NovaLink-new-api) · [NovaLink 版本发布](https://github.com/zsz2018/NovaLink-new-api/releases) · [问题反馈](https://github.com/zsz2018/NovaLink-new-api/issues) · [English](./README.en.md)
 
-[上游监控与利润比较](#novalink-monitor) · [用户运营](#novalink-operations) · [返佣与提现](#novalink-referrals) · [站内文档](#novalink-docs) · [其他改进](#novalink-extras) · [使用入口](#novalink-entries) · [部署](#novalink-deployment) · [上游资料](#upstream-reference)
+[上游监控与利润比较](#novalink-monitor) · [用户运营](#novalink-operations) · [返佣与提现](#novalink-referrals) · [站内文档](#novalink-docs) · [客服工单](#novalink-support) · [其他改进](#novalink-extras) · [使用入口](#novalink-entries) · [部署](#novalink-deployment) · [上游资料](#upstream-reference)
 
 </div>
 
@@ -28,6 +28,7 @@ NovaLink 基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) �
 - **集中管理上游站点和账号**，维护币种、汇率及充值折算参数。服务端加密保存登录凭据，控制台可查看浏览器在线状态并撤销设备授权。
 - **录制并执行浏览器采集流程**。配对独立的 NovaLink Browser Bridge 扩展后，在侧栏录制页面操作、配置字段映射并预览结果。控制台支持手动采集、按账号定时采集、人工验证后继续、取消、重试，以及查看任务诊断和历史快照。
 - **从已授权登录的上游页面采集数据**，包括账号身份、余额、分组和倍率，以及可选的模型价格与充值记录。提供 New API、Sub2API 专用适配器及普通站点字段映射，支持分页、跨响应取值和嵌套分组模型列表。扩展向本站回传结构化结果，原始响应仅在当次任务的扩展内存中使用。
+- **采集主备切换**。站点可配置一个备用地址。主站不可用时，正在执行的任务可切换一次，在备用站点重新认证并采集。重做已发出的非登录操作或非只读请求前，需管理员确认。采集快照会记录实际使用的站点。
 - **按需使用 AI 辅助配置**普通站点的字段映射。管理员预览验证并确认保存后，后续采集直接执行已保存的规则。
 - **从本地分组快捷绑定采购渠道**，可选择上游账号及分组、查看已采集的分组倍率、批量绑定本地模型或指定单个模型的对应关系。
 - **在同一用量场景中比较售价和采购成本**，可调整输入、输出、缓存读写 Token 和请求次数。支持按 Token、按次、阶梯价格及受支持的原生计费表达式，纳入汇率、分组倍率、充值折算及双方费率设置。可筛选亏损线路，查看毛利、毛利率、成本数据覆盖率，以及按阶梯和计费项拆分的明细。
@@ -66,15 +67,24 @@ NovaLink 基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) �
 
 ### 站内文档中心
 
-- **公开阅读**。访客可从站点导航进入 `/docs`，按分组浏览已发布的 Markdown 文章。阅读页支持移动端目录、正文标题导航、复制章节链接及代码片段。
+- **公开阅读与搜索**。访客可从站点导航进入 `/docs`，按分组浏览已发布的 Markdown 文章，也可按标题或分组搜索并直接打开结果。可在同一阅读页切换文章。阅读页支持移动端目录、正文标题导航、复制章节链接及代码片段。
 - **目录与文章管理**。在站点与品牌设置中维护文档分组、文章归属和展示顺序。编辑工作区提供实时预览、全页预览、保存草稿、发布和下架。
 - **草稿与发布快照分别保存**。保存草稿后，读者仍可访问上次发布的版本。首次发布后文章地址固定，目录调整可以单独保存。
+
+<a id="novalink-support"></a>
+
+### 客服工单与举报
+
+- **我的工单**支持提交 API 错误、账号、支付、功能建议和举报等问题。提交 API 错误时可关联请求记录。用户可在工单内查看进度并继续回复。
+- **工单管理**支持按分类和状态筛选、回复、标记完成、关闭和重新打开。侧栏提醒显示待回复工单，用户也会收到工单完成提醒。
 
 <a id="novalink-extras"></a>
 
 ### 客户端接入与维护改进
 
 - **API 密钥导入快捷按钮**支持从聊天预设中设置图标并勾选最多 3 项，按预设顺序直接显示在密钥列表。其余预设仍可从菜单打开。设置支持可视化编辑和 JSON 编辑。
+- **一键导入 CC Switch**。从 API 密钥列表选择 Claude Code、Codex、Gemini CLI 等应用，填写配置名称并按需选择模型，再打开 CC Switch 确认导入。需要 CC Switch v4.0.47 或更新版本。
+- **火山引擎模型获取**。新建或编辑火山引擎渠道时，可从上游获取模型列表并选择要启用的模型。
 - **API 密钥分组描述**在候选列表和选中后均可完整显示，保留多行说明并自动换行。
 - **NovaLink 版本检查**让管理员从控制台顶部查看当前版本、检查本分支发布并打开发布说明。普通登录用户在此位置可打开本分支仓库，错误页面也提供本分支的问题反馈入口。
 - **NovaLink 图标**应用于 Web 标志、浏览器标签和 Electron 桌面应用与托盘。
@@ -90,10 +100,12 @@ NovaLink 基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) �
 | 上游采集、配置与利润对比 | 上游监控 · `/upstream-monitor` | 超级管理员 |
 | 用户运营、奖励记录与提现处理 | 用户管理 → 运营概览 · `/users` | 管理员查看获授权的数据，超级管理员可配置和处理提现 |
 | 等级进度、推广佣金和提现申请 | 钱包 → 推荐计划 · `/wallet` | 登录用户 |
-| 阅读已发布的文档 | 站点文档 · `/docs` | 访客与登录用户 |
+| 搜索和阅读已发布的文档 | 站点文档 · `/docs` | 访客与登录用户 |
 | 编辑和发布文档 | 站点与品牌 → 站点文档 · `/system-settings/site/docs` | 超级管理员 |
+| 提交工单或举报、查看回复 | 我的工单 · `/support-tickets` | 登录用户 |
+| 筛选和处理工单 | 工单管理 · `/admin/support-tickets` | 管理员 |
 | 配置密钥导入快捷按钮 | 系统设置 → 内容 → 聊天预设 · `/system-settings/content/chat` | 超级管理员 |
-| 使用密钥导入快捷按钮 | API 密钥 · `/keys` | 登录用户 |
+| 导入 CC Switch 或使用聊天预设 | API 密钥 · `/keys` | 登录用户 |
 
 <a id="novalink-deployment"></a>
 
