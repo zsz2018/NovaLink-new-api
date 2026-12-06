@@ -893,6 +893,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
 			return false
 		}
+		if status == common.ChannelStatusEnabled && reason == "" && channelCache.GetOtherInfo()["status_reason"] == ChannelStatusReasonMonitorModelSync {
+			return false
+		}
 		if channelCache.ChannelInfo.IsMultiKey {
 			beforeStatus := channelCache.Status
 			// 如果是多Key模式，更新缓存中的状态
@@ -926,6 +929,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		shouldUpdateAbilities = false
 		// Check the stored row too, since this node's cache may be stale.
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
+			return nil, nil
+		}
+		if status == common.ChannelStatusEnabled && reason == "" && channel.GetOtherInfo()["status_reason"] == ChannelStatusReasonMonitorModelSync {
 			return nil, nil
 		}
 		// The master runs a plugin's scheduled hook when a key is disabled

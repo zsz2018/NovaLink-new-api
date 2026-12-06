@@ -6,6 +6,30 @@ export const confirmMonitorBackupMessage =
 // Exact executor/server messages only. Stored messages are translated when read;
 // unknown upstream errors and operator text must never become i18next input.
 const fixedMonitorMessages = new Set([
+  'A channel can only be bound to one upstream account and group',
+  'Monitor configuration changed since collection',
+  'Model synchronization requires a verified primary NewAPI collection',
+  'Model synchronization requires a verified primary collection',
+  'Model synchronization requires a verified collection',
+  'Backup collection is detection-only',
+  'The upstream model inventory is incomplete',
+  'Invalid monitor token list rules',
+  'The upstream token list is incomplete',
+  'The bound upstream token was not found',
+  'The upstream token is disabled or uses a dynamic group',
+  'Reconfirm the channel and upstream token binding',
+  'The channel uses the existing automatic model updater',
+  'The channel is disabled outside model synchronization',
+  'Upstream token group changed',
+  'Could not verify the channel model list',
+  'The channel model list disagrees with the captured group',
+  'Model synchronization is in detection mode',
+  'Upstream monitor confirmed an empty model list',
+  'The upstream model list has recovered',
+  'The destination group already has a matching cost binding',
+  'Channel models synchronized',
+  'Channel models are current',
+  'Channel binding and models synchronized',
   'Monitor snapshots must contain captured prices only',
   'Upstream group cost comparison is unsupported',
   'Map account identity, balances and groups before collecting',
@@ -348,6 +372,15 @@ function formatMonitorStepFailure(
     )
   }
   return result
+}
+
+export function formatMonitorModelSyncReason(
+  reason: string,
+  t: TFunction
+): string {
+  return reason === 'Backup collection is detection-only'
+    ? ''
+    : formatMonitorMessage(reason, t)
 }
 
 export function formatMonitorMessage(message: string, t: TFunction): string {

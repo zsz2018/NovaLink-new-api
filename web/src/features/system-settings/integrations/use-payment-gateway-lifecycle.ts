@@ -29,7 +29,11 @@ const GATEWAYS_PATH = '/api/option/payment-gateways'
 export const paymentGatewayStatusKey = ['payment-gateways'] as const
 
 export type Gateway = 'epay' | 'stripe' | 'creem' | 'waffo' | 'waffo_pancake'
-type GatewayState = { enabled: boolean; configured: boolean }
+type GatewayState = {
+  enabled: boolean
+  configured: boolean
+  credential_unavailable?: boolean
+}
 type GatewayAction = { gateway: Gateway } & (
   | { kind: 'set-enabled'; enabled: boolean }
   | { kind: 'clear' }

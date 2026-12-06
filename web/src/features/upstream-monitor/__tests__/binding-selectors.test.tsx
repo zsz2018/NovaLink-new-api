@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -8,8 +8,38 @@ import en from '@/i18n/locales/en.json'
 import fr from '@/i18n/locales/fr.json'
 import zh from '@/i18n/locales/zh.json'
 
-import { BindingDialog, BindingsPanel } from '../components/bindings-panel'
-import type { MonitorAccount, MonitorSnapshot, MonitorState } from '../types'
+import { BindingDialog } from '../components/binding-dialog'
+import { BindingsPanel } from '../components/bindings-panel'
+import type {
+  MonitorAccount,
+  MonitorBinding,
+  MonitorSnapshot,
+  MonitorState,
+} from '../types'
+
+const sync = {
+  id: 'verified-sync',
+  token_id: '42',
+  enabled: true,
+  auto_rebind: true,
+}
+const representative: MonitorBinding = {
+  id: 'representative',
+  channel_id: 1,
+  account_id: 'bee',
+  upstream_group: 'shop-a',
+  local_model: 'local-gpt',
+  upstream_model: '',
+  model_sync: sync,
+}
+const sibling: MonitorBinding = {
+  id: 'sibling',
+  channel_id: 1,
+  account_id: 'bee',
+  upstream_group: 'shop-a',
+  local_model: 'local-other',
+  upstream_model: '',
+}
 
 const account: MonitorAccount = {
   id: 'bee',
@@ -97,6 +127,7 @@ function state(): MonitorState {
         name: 'OpenAI',
         group: 'default',
         models: ' local-gpt, local-other, local-gpt ',
+        model_sync_single_key: true,
       },
       { id: 2, name: 'Other channel', group: 'default', models: 'elsewhere' },
     ],
@@ -417,7 +448,7 @@ describe('cost binding selectors', () => {
     expect(screen.getByRole('option', { name: 'other-model' })).toBeVisible()
   })
 
-  test('saves a selection of local models together without adding the whole channel', async () => {
+  test('saves multiple local models with the verified token attached to exactly one cost row', async () => {
     const user = userEvent.setup()
     const input = state()
     input.channels = input.channels.map((channel) => ({
@@ -443,9 +474,28 @@ describe('cost binding selectors', () => {
     expect(
       screen.getByRole('combobox', { name: 'Upstream model' })
     ).toBeDisabled()
+    await user.type(
+      screen.getByRole('textbox', { name: 'Upstream token ID' }),
+      '42'
+    )
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Confirm connection' })
+    )
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     const saved = onSave.mock.calls[0]?.[0] as MonitorState['config']
+    expect(
+      saved.bindings
+        .filter((item) => item.model_sync)
+        .map((item) => item.model_sync)
+    ).toEqual([
+      {
+        id: expect.any(String),
+        token_id: '42',
+        enabled: false,
+        auto_rebind: false,
+      },
+    ])
     expect(saved.bindings).toMatchObject([
       {
         channel_id: 1,
@@ -512,6 +562,126 @@ describe('cost binding selectors', () => {
       ])
     )
   })
+
+  test('moving one mapping to a different group cannot split a shared channel scope', async () => {
+    const user = userEvent.setup()
+    const input = state()
+    input.config.bindings = [representative, sibling]
+    const onSave = vi.fn()
+    render(<BindingsPanel state={input} onSave={onSave} />)
+    const row = within(screen.getByRole('row', { name: /local-gpt/ }))
+    await user.click(row.getByRole('button', { name: 'Edit' }))
+    await user.click(screen.getByRole('combobox', { name: 'Upstream group' }))
+    await user.click(screen.getByRole('option', { name: /shop-b/ }))
+    const save = screen.getByRole('button', { name: 'Save' })
+    expect(save).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'A channel can only be bound to one upstream account and group'
+    )
+    expect(
+      screen.queryByRole('textbox', { name: 'Upstream token ID' })
+    ).not.toBeInTheDocument()
+    await user.click(save)
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  test('a new mapping must use the channel’s existing account even when another account has the same group code', async () => {
+    const user = userEvent.setup()
+    const input = state()
+    input.config.bindings = [representative]
+    input.snapshots.push(
+      snapshot('other', 'other-shared-group', 5, [['shop-a', 'other-model']])
+    )
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<BindingsPanel state={input} onSave={onSave} />)
+    await user.click(screen.getByRole('button', { name: 'Add binding' }))
+    const account = screen.getByRole('combobox', { name: 'Upstream account' })
+    const group = screen.getByRole('combobox', { name: 'Upstream group' })
+    const save = screen.getByRole('button', { name: 'Save' })
+    await user.click(account)
+    await user.click(screen.getByRole('option', { name: 'Other upstream' }))
+    await user.click(group)
+    await user.click(screen.getByRole('option', { name: /shop-a/ }))
+    expect(save).toBeDisabled()
+    expect(screen.getByRole('alert')).toBeVisible()
+    expect(onSave).not.toHaveBeenCalled()
+
+    await user.click(account)
+    await user.click(screen.getByRole('option', { name: 'BeeAPI' }))
+    await user.click(group)
+    await user.click(screen.getByRole('option', { name: /shop-a/ }))
+    await user.click(save)
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bindings: [
+            representative,
+            expect.objectContaining({
+              channel_id: 1,
+              account_id: 'bee',
+              upstream_group: 'shop-a',
+              local_model: '',
+            }),
+          ],
+        })
+      )
+    )
+  })
+
+  test('a second channel can bind to an upstream account and group already in use', async () => {
+    const user = userEvent.setup()
+    const input = state()
+    input.config.bindings = [representative]
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<BindingsPanel state={input} onSave={onSave} />)
+    await user.click(screen.getByRole('button', { name: 'Add binding' }))
+    await user.click(screen.getByRole('combobox', { name: 'Channel' }))
+    await user.click(screen.getByRole('option', { name: 'Other channel' }))
+    await user.click(screen.getByRole('combobox', { name: 'Upstream group' }))
+    await user.click(screen.getByRole('option', { name: /shop-a/ }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bindings: [
+            representative,
+            expect.objectContaining({
+              channel_id: 2,
+              account_id: 'bee',
+              upstream_group: 'shop-a',
+            }),
+          ],
+        })
+      )
+    )
+  })
+
+  test.each([true, false])(
+    'deleting the representative preserves sync only when an equivalent row remains (sibling: %s)',
+    async (hasSibling) => {
+      const user = userEvent.setup()
+      const input = state()
+      input.config.bindings = hasSibling
+        ? [representative, sibling]
+        : [representative]
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      render(<BindingsPanel state={input} onSave={onSave} />)
+      const row = within(screen.getByRole('row', { name: /local-gpt/ }))
+      await user.click(row.getByRole('button', { name: 'Delete' }))
+      const dialog = within(screen.getByRole('alertdialog'))
+      if (!hasSibling) {
+        expect(dialog.getByText(/also stops model sync/)).toBeVisible()
+      }
+      await user.click(dialog.getByRole('button', { name: 'Continue' }))
+      await waitFor(() =>
+        expect(onSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            bindings: hasSibling ? [{ ...sibling, model_sync: sync }] : [],
+          })
+        )
+      )
+    }
+  )
 
   test('an empty model selection cannot silently save a whole-channel binding', async () => {
     const user = userEvent.setup()

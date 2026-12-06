@@ -21,14 +21,17 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 
 import { getMonitorState, monitorQueryKey, saveMonitorConfig } from './api'
-import { BindingDialog, BindingsPanel } from './components/bindings-panel'
+import { BindingDialog } from './components/binding-dialog'
+import { BindingsPanel } from './components/bindings-panel'
 import { DevicesPanel } from './components/devices-panel'
 import { EncryptionKeyNotice } from './components/encryption-key-notice'
 import { FlowsPanel } from './components/flows-panel'
 import { JobDetail } from './components/job-detail'
 import { JobsPanel } from './components/jobs-panel'
+import { ModelSyncHistory } from './components/model-sync-history'
 import { ProfitPanel } from './components/profit-panel'
 import { RunDialog } from './components/run-dialog'
 import { SettingsPanel } from './components/settings-panel'
@@ -56,7 +59,14 @@ export function UpstreamMonitor() {
   })
   const state = query.data
   const save = async (config: MonitorConfig) => {
-    await saveMonitorConfig(config)
+    try {
+      await saveMonitorConfig(config)
+    } catch (error) {
+      if (getServerErrorStatus(error) === 409) {
+        await client.invalidateQueries({ queryKey: monitorQueryKey })
+      }
+      throw error
+    }
     await client.invalidateQueries({ queryKey: monitorQueryKey })
     toast.success(t('Upstream monitor configuration saved'))
   }
@@ -76,14 +86,14 @@ export function UpstreamMonitor() {
             <RefreshCw className={query.isFetching ? 'animate-spin' : ''} />
             {t('Refresh')}
           </Button>
-          {state && tab === 'profit' && (
+          {state && (tab === 'profit' || tab === 'model-sync') && (
             <Sheet>
               <SheetTrigger render={<Button variant='outline' />}>
                 {t('Channel cost bindings')}
               </SheetTrigger>
               <SheetContent
                 className={sideDrawerContentClassName(
-                  'sm:w-[90vw] sm:max-w-7xl'
+                  'sm:w-[95vw] sm:max-w-[96rem]'
                 )}
               >
                 <SheetHeader
@@ -132,6 +142,9 @@ export function UpstreamMonitor() {
                     <TabsTrigger value='jobs'>
                       {t('Tasks and records')}
                     </TabsTrigger>
+                    <TabsTrigger value='model-sync'>
+                      {t('Channel model sync')}
+                    </TabsTrigger>
                     <TabsTrigger value='settings'>
                       {t('Cost settings')}
                     </TabsTrigger>
@@ -174,6 +187,16 @@ export function UpstreamMonitor() {
                   className='min-h-0 flex-1 overflow-y-auto pt-3'
                 >
                   <JobsPanel
+                    state={state}
+                    onJob={setJobID}
+                    onSnapshot={setSnapshotID}
+                  />
+                </TabsContent>
+                <TabsContent
+                  value='model-sync'
+                  className='min-h-0 flex-1 overflow-y-auto pt-3'
+                >
+                  <ModelSyncHistory
                     state={state}
                     onJob={setJobID}
                     onSnapshot={setSnapshotID}

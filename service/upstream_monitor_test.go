@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
@@ -136,7 +138,7 @@ func monitorTestDB(t *testing.T) *gorm.DB {
 		common.IsMasterNode = previousMaster
 		_ = sqlDB.Close()
 	})
-	tables := []any{&model.MonitorConfiguration{}, &model.MonitorDevice{}, &model.MonitorJob{}, &model.MonitorSnapshot{}, &model.User{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.SystemTask{}, &model.SystemTaskLock{}}
+	tables := []any{&model.MonitorConfiguration{}, &model.MonitorDevice{}, &model.MonitorJob{}, &model.MonitorSnapshot{}, &model.MonitorModelSyncEvent{}, &model.User{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.SystemTask{}, &model.SystemTaskLock{}}
 	require.NoError(t, db.AutoMigrate(tables...))
 	require.NoError(t, db.AutoMigrate(tables...))
 	for _, table := range tables {
@@ -198,6 +200,93 @@ func monitorTestBatch(execution MonitorExecution) MonitorBatchResult {
 		result.Sources = append(result.Sources, MonitorResultSource{RequestID: request.ID, URL: request.URL, Method: request.Method, PageURL: page, CapturedAt: common.GetTimestamp()})
 	}
 	return result
+}
+
+func TestMonitorRecordOnBackup(t *testing.T) {
+	db := monitorTestDB(t)
+	device := monitorTestDevice(t)
+	config := monitorTestConfig()
+	config.Accounts[0].DeviceID = device.ID
+	request := MonitorJobRequest{AccountID: "account", FlowID: "flow", Mode: "record", RecordTarget: "backup"}
+	config, err := SaveMonitorConfig(config)
+	require.NoError(t, err)
+	_, err = CreateMonitorJob(request)
+	require.EqualError(t, err, "Invalid monitor recording target")
+	config.Sites[0].BackupOrigin = "https://backup.example"
+	config.Sites[0].AllowedOrigins = []string{config.Sites[0].Origin}
+	config.Flows[0].Login = &MonitorLogin{URL: config.Sites[0].Origin + "/login", Steps: []MonitorStep{{Action: "input", Selector: "#password", Variable: "password", URL: config.Sites[0].Origin + "/login"}}}
+	config, err = SaveMonitorConfig(config)
+	require.NoError(t, err)
+	invalid := request
+	invalid.Mode = "collect"
+	_, err = CreateMonitorJob(invalid)
+	require.EqualError(t, err, "Invalid monitor recording target")
+	invalid = request
+	invalid.RecordTarget = "https://another.example"
+	_, err = CreateMonitorJob(invalid)
+	require.EqualError(t, err, "Invalid monitor recording target")
+
+	job, err := CreateMonitorJob(request)
+	require.NoError(t, err)
+	polled, err := PollMonitorDevice(device, "", "")
+	require.NoError(t, err)
+	execution := polled["job"].(MonitorExecution)
+	assert.Equal(t, "backup", execution.RecordTarget)
+	assert.Equal(t, config.Sites[0].BackupOrigin, execution.Site.Origin)
+	assert.Empty(t, execution.Site.AllowedOrigins, "primary origin cannot be reused even if repeated as allowed")
+	assert.Nil(t, execution.BackupFlow)
+	assert.Equal(t, "https://backup.example/dashboard", execution.Flow.Steps[0].URL)
+	assert.Equal(t, "https://backup.example/self", execution.Flow.Extraction.Requests[0].URL)
+	require.NotNil(t, execution.Flow.Login)
+	assert.Equal(t, "https://backup.example/login", execution.Flow.Login.URL)
+	assert.Equal(t, "https://backup.example/login", execution.Flow.Login.Steps[0].URL)
+	save := MonitorFlowSaveRequest{LeaseToken: execution.LeaseToken, Flow: execution.Flow}
+	_, err = SaveMonitorBrowserFlow(device, job.ID, save)
+	require.ErrorContains(t, err, "Preview the complete structured result")
+	preview := monitorTestBatch(execution)
+	save.Preview = &preview
+	preview.ExecutionOrigin = config.Sites[0].Origin
+	_, err = SaveMonitorBrowserFlow(device, job.ID, save)
+	require.EqualError(t, err, "Invalid monitor execution origin")
+	preview.ExecutionOrigin = execution.Site.Origin
+	preview.Data.AccountID = "other-user"
+	_, err = SaveMonitorBrowserFlow(device, job.ID, save)
+	require.EqualError(t, err, "Captured account identity does not match the configured account")
+	preview.Data.AccountID = execution.Account.ExternalID
+	save.Flow.Steps = []MonitorStep{{Action: "navigate", URL: execution.Site.Origin + "/updated?view=groups"}}
+	bad := save
+	bad.Flow.Steps = []MonitorStep{{Action: "navigate", URL: config.Sites[0].Origin}}
+	_, err = SaveMonitorBrowserFlow(device, job.ID, bad)
+	require.Error(t, err)
+
+	saved, err := SaveMonitorBrowserFlow(device, job.ID, save)
+	require.NoError(t, err)
+	assert.Equal(t, "https://backup.example/updated?view=groups", saved.Steps[0].URL)
+	loaded, err := GetMonitorConfig()
+	require.NoError(t, err)
+	assert.Equal(t, config.Sites, loaded.Sites)
+	assert.Equal(t, "https://upstream.example/updated?view=groups", loaded.Flows[0].Steps[0].URL)
+	assert.Equal(t, config.Flows[0].Login, loaded.Flows[0].Login)
+	assert.Equal(t, config.Flows[0].Extraction, loaded.Flows[0].Extraction)
+	assert.Equal(t, saved.Revision, loaded.Flows[0].Revision)
+	var stored model.MonitorJob
+	require.NoError(t, db.First(&stored, "id = ?", job.ID).Error)
+	updated, err := monitorExecution(&stored)
+	require.NoError(t, err)
+	assert.Equal(t, saved, updated.Flow)
+	assert.Equal(t, execution.Site.Origin, updated.Site.Origin)
+	_, err = ControlMonitorJob(job.ID, "cancel")
+	require.NoError(t, err)
+	retry, err := ControlMonitorJob(job.ID, "retry")
+	require.NoError(t, err)
+	retried, err := monitorExecution(retry)
+	require.NoError(t, err)
+	assert.Equal(t, execution.Site.Origin, retried.Site.Origin)
+	loaded.Sites[0].BackupOrigin = "https://changed.example"
+	_, err = SaveMonitorConfig(loaded)
+	require.NoError(t, err)
+	_, err = ControlMonitorJob(job.ID, "retry")
+	require.EqualError(t, err, "Invalid monitor recording target")
 }
 
 func TestMonitorBackupOriginConfiguration(t *testing.T) {
@@ -1936,6 +2025,759 @@ func TestMonitorBrowserResultCompletesOnceWithoutParserOrRawBodies(t *testing.T)
 	var count int64
 	require.NoError(t, db.Model(&model.MonitorSnapshot{}).Where("job_id = ?", job.ID).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
+}
+
+func TestMonitorChannelModelSync(t *testing.T) {
+	db := monitorTestDB(t)
+	device := monitorTestDevice(t)
+	config := monitorTestConfig()
+	config.Accounts[0].DeviceID = device.ID
+	const origin = "https://upstream.example"
+	config.Sites[0].BackupOrigin = "https://backup.example"
+	config.Flows[0].Extraction = &MonitorExtraction{Version: 1, Adapter: "newapi", Mappings: []MonitorMapping{}, Requests: []MonitorRequestRule{
+		{ID: "account", Method: "GET", URL: origin + "/api/user/self", PageURLs: []string{origin + "/dashboard"}},
+		{ID: "pricing", Method: "GET", URL: origin + "/api/pricing", PageURLs: []string{origin + "/dashboard"}},
+		{ID: "tokens", Method: "GET", URL: origin + "/api/token/", PageURLs: []string{origin + "/tokens"}},
+	}}
+	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "Managed", Key: "local-channel-private-key", BaseURL: common.GetPointer(origin), Models: "old", Group: "local", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, channel.UpdateAbilities(nil))
+	config.Accounts = append(config.Accounts, MonitorAccount{ID: "other-account", SiteID: "site", PurchaseFactor: 1, FeeBearer: "other"})
+	config.Bindings = []MonitorBinding{
+		{ID: "managed-cost", ChannelID: channel.Id, AccountID: "account", UpstreamGroup: "standard", ModelSync: &MonitorModelSyncPolicy{ID: "policy", TokenID: "11", Enabled: true, AutoRebind: true}},
+		{ID: "managed-model", ChannelID: channel.Id, AccountID: "account", UpstreamGroup: "standard", LocalModel: "alias", UpstreamModel: "other"},
+		{ID: "unrelated-cost", ChannelID: channel.Id + 1, AccountID: "account", UpstreamGroup: "standard"},
+	}
+	config, err := SaveMonitorConfig(config)
+	require.NoError(t, err)
+	encoded, err := common.Marshal(config)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), channel.Key)
+
+	state, err := MonitorState()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"policy": true}, state["model_sync_confirmations"])
+	encodedState, err := common.Marshal(state)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encodedState), channel.Key)
+	secrets, err := monitorSecrets()
+	require.NoError(t, err)
+	require.NotEmpty(t, secrets[monitorSyncSecretPrefix+"policy"])
+	assert.NotContains(t, string(encodedState), secrets[monitorSyncSecretPrefix+"policy"])
+	require.NoError(t, db.Model(&model.Channel{Id: channel.Id}).Update("key", "replacement-private-key").Error)
+	state, err = MonitorState()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"policy": false}, state["model_sync_confirmations"])
+	require.NoError(t, db.Model(&channel).Update("key", channel.Key).Error)
+
+	queueFrom := func(t *testing.T, backup bool, group string, names ...string) *model.MonitorJob {
+		t.Helper()
+		job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", Mode: "collect"})
+		require.NoError(t, err)
+		polled, err := PollMonitorDevice(device, "", "")
+		require.NoError(t, err)
+		execution := polled["job"].(MonitorExecution)
+		require.Equal(t, []string{"11"}, execution.ModelSyncTokenIDs)
+		if backup {
+			require.NotNil(t, execution.BackupFlow)
+			execution.Flow = *execution.BackupFlow
+			execution.Site, err = monitorBackupSite(execution.Site)
+			require.NoError(t, err)
+		}
+		batch := monitorTestBatch(execution)
+		batch.Data.Groups = append(batch.Data.Groups, MonitorGroup{Name: "new-group", Ratio: batch.Data.Groups[0].Ratio})
+		batch.Data.Models = []MonitorModelPrice{}
+		for _, name := range names {
+			batch.Data.Models = append(batch.Data.Models, MonitorModelPrice{Name: name, Group: group, Currency: "CNY"})
+		}
+		batch.Data.ModelInventoryComplete, batch.Data.TokenGroupsComplete = true, true
+		batch.Data.TokenGroups = []MonitorTokenGroup{{ID: "99", Group: group, Enabled: true}}
+		request := MonitorResultRequest{LeaseToken: execution.LeaseToken, Result: batch}
+		_, err = SubmitMonitorBrowserResult(device, job.ID, request)
+		require.ErrorContains(t, err, "Invalid channel model synchronization evidence")
+		request.Result.Data.TokenGroups[0].ID = "11"
+		_, err = SubmitMonitorBrowserResult(device, job.ID, request)
+		require.NoError(t, err)
+		return job
+	}
+	queue := func(t *testing.T, group string, names ...string) *model.MonitorJob {
+		t.Helper()
+		return queueFrom(t, false, group, names...)
+	}
+	process := func(t *testing.T, job *model.MonitorJob, fetch MonitorChannelModelProbe, action string, status int, models string) monitorModelSyncHistoryRow {
+		t.Helper()
+		diff := func(ch *model.Channel, upstream []string) ([]string, []string) {
+			t.Helper()
+			assert.Equal(t, channel.Id, ch.Id)
+			if ch.Models == strings.Join(upstream, ",") {
+				return nil, nil
+			}
+			return upstream, ch.GetModels()
+		}
+		require.NoError(t, RunMonitorModelSync(t.Context(), fetch, diff))
+		require.NoError(t, RunMonitorModelSync(t.Context(), fetch, diff))
+		var current model.Channel
+		require.NoError(t, db.First(&current, channel.Id).Error)
+		assert.Equal(t, status, current.Status)
+		assert.Equal(t, models, current.Models)
+		var ability model.Ability
+		require.NoError(t, db.First(&ability, "channel_id = ?", channel.Id).Error)
+		assert.Equal(t, status == common.ChannelStatusEnabled, ability.Enabled)
+		assert.Equal(t, models, ability.Model)
+		rows, err := monitorModelSyncHistory()
+		require.NoError(t, err)
+		matches := 0
+		for _, row := range rows {
+			if row.JobID == job.ID {
+				matches++
+			}
+		}
+		require.Equal(t, 1, matches)
+		require.NotEmpty(t, rows)
+		assert.Equal(t, job.ID, rows[0].JobID)
+		assert.Equal(t, action, rows[0].Action)
+		return rows[0]
+	}
+	probe := func(names ...string) MonitorChannelModelProbe {
+		return func(context.Context, *model.Channel) ([]string, error) { return names, nil }
+	}
+	job := queueFrom(t, true, "standard", "new")
+	event := process(t, job, probe("different"), "attention", common.ChannelStatusEnabled, "old")
+	assert.Equal(t, "The channel model list disagrees with the captured group", event.Reason)
+	job = queueFrom(t, true, "standard", "new")
+	event = process(t, job, probe("new"), "synced", common.ChannelStatusEnabled, "new")
+	assert.Equal(t, []string{"old"}, event.Removed)
+	assert.Equal(t, []string{"new"}, event.Added)
+	job = queue(t, "standard")
+	process(t, job, func(context.Context, *model.Channel) ([]string, error) { return nil, context.DeadlineExceeded }, "failed", common.ChannelStatusEnabled, "new")
+	job = queueFrom(t, true, "standard")
+	process(t, job, probe(), "paused", common.ChannelStatusAutoDisabled, "new")
+	assert.False(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusEnabled, ""))
+	job = queueFrom(t, true, "new-group", "back")
+	event = process(t, job, probe("back"), "resumed", common.ChannelStatusEnabled, "back")
+	assert.Equal(t, "standard", event.PreviousGroup)
+	assert.Equal(t, "new-group", event.ObservedGroup)
+	current, err := GetMonitorConfig()
+	require.NoError(t, err)
+	assert.Equal(t, "new-group", current.Bindings[0].UpstreamGroup)
+	require.NotNil(t, current.Bindings[0].ModelSync)
+	assert.Equal(t, "11", current.Bindings[0].ModelSync.TokenID)
+	assert.Equal(t, "new-group", current.Bindings[1].UpstreamGroup)
+	assert.Equal(t, "standard", current.Bindings[2].UpstreamGroup)
+	duplicate := current
+	duplicate.Bindings = slices.Clone(current.Bindings)
+	duplicate.Bindings[1].ModelSync = &MonitorModelSyncPolicy{ID: "duplicate", TokenID: "11"}
+	_, err = SaveMonitorConfig(duplicate)
+	require.ErrorContains(t, err, "Invalid channel model synchronization policy")
+	changed := current
+	changed.Bindings = slices.Clone(current.Bindings)
+	changed.Bindings[0].UpstreamGroup = "independent"
+	changed.Bindings[1].UpstreamGroup = "independent"
+	_, err = SaveMonitorConfig(changed)
+	require.ErrorContains(t, err, "Reconfirm the channel and upstream token binding")
+
+	conflicted := current
+	conflicted.Bindings = append(slices.Clone(current.Bindings), MonitorBinding{ID: "obsolete-binding", ChannelID: channel.Id, AccountID: "other-account", UpstreamGroup: "new-group"})
+	_, err = SaveMonitorConfig(conflicted)
+	require.EqualError(t, err, "A channel can only be bound to one upstream account and group")
+	conflicted.Bindings[3].AccountID = "account"
+	conflicted.Bindings[3].UpstreamGroup = "standard"
+	_, err = SaveMonitorConfig(conflicted)
+	require.EqualError(t, err, "A channel can only be bound to one upstream account and group")
+
+	// Emulate a previously saved conflict while leaving the job and token evidence valid.
+	job = queue(t, "standard", "other")
+	storedConflict, err := common.Marshal(conflicted)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&model.MonitorConfiguration{}).Where("id = ?", 1).Update("content", string(storedConflict)).Error)
+	event = process(t, job, func(context.Context, *model.Channel) ([]string, error) {
+		t.Error("channel with conflicting bindings was fetched")
+		return nil, nil
+	}, "attention", common.ChannelStatusEnabled, "back")
+	assert.Equal(t, "A channel can only be bound to one upstream account and group", event.Reason)
+	rows, err := monitorProfitRows(conflicted, nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		assert.Equal(t, "pending", row.Status)
+		assert.Equal(t, "A channel can only be bound to one upstream account and group", row.Reason)
+	}
+	_, err = GetMonitorProfitDetail(MonitorProfitSelection{BindingID: "managed-cost", LocalGroup: "local", LocalModel: "back"})
+	require.EqualError(t, err, "A channel can only be bound to one upstream account and group")
+	conflicted, err = SaveMonitorConfig(conflicted)
+	require.NoError(t, err, "an existing conflict may be left unchanged during unrelated saves")
+	current = conflicted
+	current.Bindings = current.Bindings[:3]
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err, "explicit deletion resolves the conflict")
+	require.True(t, model.UpdateChannelStatus(channel.Id, "", common.ChannelStatusManuallyDisabled, "manual operation"))
+	job = queue(t, "new-group", "other")
+	process(t, job, func(context.Context, *model.Channel) ([]string, error) {
+		t.Error("manually disabled channel was fetched")
+		return nil, nil
+	}, "skipped", common.ChannelStatusManuallyDisabled, "back")
+	require.True(t, model.UpdateChannelStatus(channel.Id, "", common.ChannelStatusEnabled, "manual operation"))
+	job = queue(t, "new-group", "other")
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("key", "rotated-key").Error)
+	process(t, job, func(context.Context, *model.Channel) ([]string, error) {
+		t.Error("unconfirmed replacement key was fetched")
+		return nil, nil
+	}, "attention", common.ChannelStatusEnabled, "back")
+	current.Bindings[0].ModelSync.ID = "reconfirmed"
+	current.Bindings[0].ModelSync.AutoRebind = false
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	job = queue(t, "standard", "other")
+	process(t, job, probe("other"), "attention", common.ChannelStatusEnabled, "back")
+
+	job = queue(t, "new-group", "other")
+	process(t, job, func(context.Context, *model.Channel) ([]string, error) {
+		current.Bindings[0].ModelSync.Enabled = false
+		_, err := SaveMonitorConfig(current)
+		require.NoError(t, err)
+		return []string{"other"}, nil
+	}, "skipped", common.ChannelStatusEnabled, "back")
+	job = queue(t, "new-group", "other")
+	event = process(t, job, probe("other"), "detected", common.ChannelStatusEnabled, "back")
+	assert.Equal(t, []string{"other"}, event.Added)
+
+	current, err = GetMonitorConfig()
+	require.NoError(t, err)
+	// A different row can carry the confirmation for the same relationship.
+	current.Bindings[1].ModelSync = current.Bindings[0].ModelSync
+	current.Bindings = current.Bindings[1:]
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	job = queue(t, "new-group", "other")
+	process(t, job, probe("other"), "detected", common.ChannelStatusEnabled, "back")
+
+	current.Bindings[0].ModelSync = nil
+	_, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	secrets, err = monitorSecrets()
+	require.NoError(t, err)
+	assert.NotContains(t, secrets, monitorSyncSecretPrefix+"reconfirmed")
+}
+
+func monitorTestTokenListConfig(adapter string) MonitorConfig {
+	config := monitorTestConfig()
+	site := config.Sites[0]
+	extraction := config.Flows[0].Extraction
+	listPath := "/credential-list"
+	switch adapter {
+	case "newapi":
+		listPath = "/api/token/"
+	case "sub2api":
+		listPath = "/api/v1/keys"
+	}
+	list := MonitorRequestRule{ID: "tokens", Method: "GET", URL: site.Origin + listPath, PageURLs: []string{
+		site.Origin + "/credentials?filter=&offset=0", site.Origin + "/credentials?page=2",
+	}}
+	if adapter == "" {
+		extraction.TokenList = &MonitorTokenListRule{RequestID: list.ID, Items: "", ID: "/id", Group: "/group", Enabled: "/enabled"}
+	} else {
+		accountPath := "/api/user/self"
+		if adapter == "sub2api" {
+			accountPath = "/api/v1/auth/me"
+		}
+		extraction.Adapter = adapter
+		extraction.Mappings = []MonitorMapping{}
+		extraction.Requests[0].URL = site.Origin + accountPath
+	}
+	extraction.Requests = append(extraction.Requests, list)
+	return config
+}
+
+func TestMonitorTokenListSchema(t *testing.T) {
+	config := monitorTestTokenListConfig("")
+	flow, site := config.Flows[0], config.Sites[0]
+	flow.Steps = append(flow.Steps, MonitorStep{Action: "wait_response", RequestID: "tokens"})
+	require.NoError(t, validateMonitorFlowSteps(flow, site))
+	require.NoError(t, validateMonitorExtraction(flow.Extraction, site))
+	encoded, err := common.Marshal(flow.Extraction)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"root list omitted", `"items":"",`, ""},
+		{"null list", `"token_list":{`, `"token_list":null,"extra":{`},
+		{"null active statuses", `"items":"",`, `"items":"","active_values":null,`},
+		{"numeric status mapping", `"items":"",`, `"items":"","active_values":[1],`},
+		{"null pagination", `"items":"",`, `"items":"","pagination":null,`},
+		{"undeclared row option", `"items":"",`, `"items":"","filter":{},`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Contains(t, string(encoded), tc.from)
+			var decoded MonitorExtraction
+			require.Error(t, common.UnmarshalJsonStr(strings.Replace(string(encoded), tc.from, tc.to, 1), &decoded))
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*MonitorExtraction)
+	}{
+		{"dedicated adapter", func(e *MonitorExtraction) { e.Adapter = "newapi"; e.Mappings = []MonitorMapping{} }},
+		{"no source pages", func(e *MonitorExtraction) { e.Requests[4].PageURLs = nil }},
+		{"different request origin", func(e *MonitorExtraction) { e.Requests[4].URL = "https://extra.example/tokens" }},
+		{"different page origin", func(e *MonitorExtraction) { e.Requests[4].PageURLs[0] = "https://extra.example/tokens" }},
+		{"filtered source page", func(e *MonitorExtraction) { e.Requests[4].PageURLs[0] += "&status=1" }},
+		{"fixed request query", func(e *MonitorExtraction) { e.Requests[4].Query = map[string]string{"status": "active"} }},
+		{"POST", func(e *MonitorExtraction) { e.Requests[4].Method = "POST" }},
+		{"duplicate request", func(e *MonitorExtraction) { e.Requests[3].URL = e.Requests[4].URL }},
+		{"mapping uses list", func(e *MonitorExtraction) { e.Mappings[3].RequestID = "tokens" }},
+		{"operand uses list", func(e *MonitorExtraction) { e.Mappings[1].Fields["amount"].Divide.Source = "tokens" }},
+		{"invalid pointer", func(e *MonitorExtraction) { e.TokenList.Group = "/group~3" }},
+		{"sensitive pointer", func(e *MonitorExtraction) { e.TokenList.ID = "/private_key" }},
+		{"overlapping statuses", func(e *MonitorExtraction) {
+			e.TokenList.ActiveValues, e.TokenList.InactiveValues = []string{"same"}, []string{"same"}
+		}},
+		{"partial pagination", func(e *MonitorExtraction) { e.TokenList.Pagination = &MonitorTokenListPagination{Page: "/page"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var decoded MonitorExtraction
+			require.NoError(t, common.Unmarshal(encoded, &decoded))
+			tc.edit(&decoded)
+			allowed := site
+			allowed.AllowedOrigins = []string{"https://extra.example"}
+			require.Error(t, validateMonitorExtraction(&decoded, allowed))
+		})
+	}
+	var configured MonitorExtraction
+	require.NoError(t, common.Unmarshal(encoded, &configured))
+	assert.Equal(t, flow.Extraction.TokenList, configured.TokenList)
+	configured.TokenList.ActiveValues, configured.TokenList.InactiveValues = []string{"1", "active"}, []string{"0", "disabled"}
+	configured.TokenList.Pagination = &MonitorTokenListPagination{Page: "/meta/page", PageSize: "/meta/page~1size", Total: "/meta/total"}
+	configured.TokenList.Items, configured.TokenList.ID = "/data/api_keys", "/api_key_id"
+	require.NoError(t, validateMonitorExtraction(&configured, site))
+	for _, raw := range []string{`{"id":"11","group":"standard"}`, `{"id":"11","group":"standard","enabled":null}`, `{"id":"11","enabled":true}`, `{"id":"11","group":"standard","enabled":true,"key":"redacted"}`} {
+		var row MonitorTokenGroup
+		require.Error(t, common.UnmarshalJsonStr(raw, &row))
+	}
+}
+
+func TestMonitorTokenListEvidence(t *testing.T) {
+	for _, adapter := range []string{"newapi", "sub2api", ""} {
+		name := adapter
+		if name == "" {
+			name = "ordinary"
+		}
+		t.Run(name, func(t *testing.T) {
+			const uuid = "B0133E9a-8F74-4E1B-A896-98E672f72263"
+			type evidenceCase struct {
+				name      string
+				edit      func(*MonitorExecution, *MonitorBatchResult)
+				wantError string
+			}
+			cases := []evidenceCase{
+				{name: "verified"},
+				{name: "absent bound token is valid list evidence", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.TokenGroups = nil }},
+				{name: "optional token request failed", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+					b.Data.TokenGroups, b.Data.TokenGroupsComplete, b.Sources = nil, false, b.Sources[:len(b.Sources)-2]
+				}},
+				{name: "record publishes core only", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+					e.Mode, e.ModelSyncTokenIDs, b.Data.TokenGroups, b.Data.TokenGroupsComplete = "record", nil, nil, false
+				}},
+				{name: "record rejects token facts", edit: func(e *MonitorExecution, _ *MonitorBatchResult) { e.Mode = "record" }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "wrong account", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.AccountID = "43" }, wantError: "Captured account identity does not match the configured account"},
+				{name: "unrequested UUID case", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.TokenGroups[0].ID = strings.ToLower(uuid) }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "unsafe token ID", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+					e.ModelSyncTokenIDs[0], b.Data.TokenGroups[0].ID = "9007199254740992", "9007199254740992"
+				}, wantError: "Invalid channel model synchronization evidence"},
+				{name: "duplicate token ID", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+					b.Data.TokenGroups = append(b.Data.TokenGroups, b.Data.TokenGroups[0])
+				}, wantError: "Invalid channel model synchronization evidence"},
+				{name: "whitespace group", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.TokenGroups[0].Group = " new" }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "partial list facts", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.TokenGroupsComplete = false }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "missing selected list page", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources = b.Sources[:len(b.Sources)-1] }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "wrong source page", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[len(b.Sources)-1].PageURL += "1" }, wantError: "Monitor result source does not match the configured requests"},
+				{name: "undeclared identity page", edit: func(e *MonitorExecution, _ *MonitorBatchResult) { e.Flow.Extraction.Requests[0].PageURLs = nil }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "stale proof", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[len(b.Sources)-1].CapturedAt -= 60 }, wantError: "Invalid channel model synchronization evidence"},
+				{name: "required workflow missing", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+					b.Data.TokenGroups, b.Data.TokenGroupsComplete, b.Sources = nil, false, b.Sources[:len(b.Sources)-2]
+					b.Missing = []string{"steps.wait_response"}
+				}, wantError: "Monitor result is missing required fields or responses"},
+			}
+			if adapter == "" {
+				cases = append(cases, evidenceCase{name: "unrelated same-origin response is not identity proof", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+					e.Flow.Extraction.Requests[0].Method, b.Sources[0].Method = "POST", "POST"
+				}, wantError: "Invalid channel model synchronization evidence"}, evidenceCase{name: "cross-response identity mapping is not proof", edit: func(e *MonitorExecution, _ *MonitorBatchResult) {
+					field := e.Flow.Extraction.Mappings[0].Fields["value"]
+					field.Source = "wallet"
+					e.Flow.Extraction.Mappings[0].Fields["value"] = field
+				}, wantError: "Invalid channel model synchronization evidence"})
+			}
+			if adapter != "newapi" {
+				cases = append(cases, evidenceCase{name: "prices do not prove full inventory", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+					b.Data.ModelInventoryComplete = true
+				}, wantError: "Invalid channel model synchronization evidence"})
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					config := monitorTestTokenListConfig(adapter)
+					execution := MonitorExecution{Mode: "collect", Site: config.Sites[0], Flow: config.Flows[0], Account: config.Accounts[0], ModelSyncTokenIDs: []string{uuid, "11"}}
+					since := common.GetTimestamp()
+					batch := monitorTestBatch(execution)
+					batch.Data.TokenGroupsComplete = true
+					batch.Data.TokenGroups = []MonitorTokenGroup{{ID: uuid, Group: "new", Enabled: true}}
+					page := batch.Sources[len(batch.Sources)-1]
+					page.PageURL = execution.Flow.Extraction.Requests[4].PageURLs[1]
+					batch.Sources = append(batch.Sources, page)
+					if tc.edit != nil {
+						tc.edit(&execution, &batch)
+					}
+					data, err := validateMonitorBatch(batch, execution, since)
+					if tc.wantError != "" {
+						require.EqualError(t, err, tc.wantError)
+						return
+					}
+					require.NoError(t, err)
+					assert.Equal(t, batch.Data.TokenGroups, data.TokenGroups)
+					assert.Equal(t, batch.Data.TokenGroupsComplete, data.TokenGroupsComplete)
+					assert.False(t, data.ModelInventoryComplete)
+				})
+			}
+		})
+	}
+}
+
+func TestMonitorSaveTokenListPreview(t *testing.T) {
+	for _, tc := range []struct{ name, adapter, target string }{
+		{name: "ordinary"},
+		{name: "newapi", adapter: "newapi"},
+		{name: "sub2api on backup", adapter: "sub2api", target: "backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := monitorTestDB(t)
+			device := monitorTestDevice(t)
+			config := monitorTestTokenListConfig(tc.adapter)
+			config.Accounts[0].DeviceID = device.ID
+			if tc.target == "backup" {
+				config.Sites[0].BackupOrigin = "https://backup.example"
+			}
+			extraction := config.Flows[0].Extraction
+			list, listRule := extraction.Requests[4], extraction.TokenList
+			extraction.Requests, extraction.TokenList = extraction.Requests[:4], nil
+			extraction.Requests[0].PageURLs = append(extraction.Requests[0].PageURLs, config.Sites[0].Origin+"/account")
+			config, err := SaveMonitorConfig(config)
+			require.NoError(t, err)
+			job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", FlowID: "flow", Mode: "record", RecordTarget: tc.target})
+			require.NoError(t, err)
+			polled, err := PollMonitorDevice(device, "", "")
+			require.NoError(t, err)
+			execution := polled["job"].(MonitorExecution)
+			origin := execution.Site.Origin
+			list.URL = origin + strings.TrimPrefix(list.URL, config.Sites[0].Origin)
+			for i, page := range list.PageURLs {
+				list.PageURLs[i] = origin + strings.TrimPrefix(page, config.Sites[0].Origin)
+			}
+			draft := execution.Flow
+			proposed := *draft.Extraction
+			proposed.Requests = append(slices.Clone(proposed.Requests), list)
+			proposed.TokenList = listRule
+			draft.Extraction = &proposed
+			draft.Steps = []MonitorStep{{Action: "navigate", URL: origin + "/updated"}, {Action: "wait_response", RequestID: list.ID}}
+			draft.Login = &MonitorLogin{URL: origin + "/login", Steps: []MonitorStep{{Action: "input", Selector: "#password", Variable: "password"}}}
+			proof := MonitorTokenPreview{ExecutionOrigin: origin, AccountID: "42"}
+			for _, rule := range []MonitorRequestRule{proposed.Requests[0], list} {
+				for _, page := range rule.PageURLs {
+					proof.Sources = append(proof.Sources, MonitorResultSource{RequestID: rule.ID, URL: rule.URL, Method: rule.Method, PageURL: page, CapturedAt: job.CreatedAt})
+				}
+			}
+			request := MonitorFlowSaveRequest{LeaseToken: execution.LeaseToken, Flow: draft}
+			_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+			require.ErrorContains(t, err, "Preview the complete token list")
+			full := monitorTestBatch(execution)
+			request.Preview = &full
+			_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+			require.ErrorContains(t, err, "Preview the complete token list")
+			request.TokenPreview = &proof
+			_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+			require.ErrorContains(t, err, "Provide only one monitor flow preview")
+			request.Preview = nil
+
+			if tc.adapter == "" {
+				for _, invalid := range []struct {
+					name string
+					edit func(*MonitorTokenPreview)
+					want string
+				}{
+					{"mismatched identity", func(p *MonitorTokenPreview) { p.AccountID = "43" }, "identity does not match"},
+					{"missing identity page", func(p *MonitorTokenPreview) { p.Sources = p.Sources[1:] }, "preview evidence"},
+					{"missing token page", func(p *MonitorTokenPreview) { p.Sources = p.Sources[:3] }, "preview evidence"},
+					{"stale identity", func(p *MonitorTokenPreview) { p.Sources[1].CapturedAt-- }, "preview evidence"},
+					{"stale token page", func(p *MonitorTokenPreview) { p.Sources[3].CapturedAt-- }, "preview evidence"},
+					{"future token page", func(p *MonitorTokenPreview) { p.Sources[3].CapturedAt = common.GetTimestamp() + 3600 }, "preview evidence"},
+					{"wrong token request", func(p *MonitorTokenPreview) { p.Sources[3].URL += "/other" }, "preview evidence"},
+					{"wrong token method", func(p *MonitorTokenPreview) { p.Sources[3].Method = "POST" }, "preview evidence"},
+					{"unsafe token page", func(p *MonitorTokenPreview) { p.Sources[3].PageURL += "&status=1" }, "preview evidence"},
+					{"credential in metadata", func(p *MonitorTokenPreview) { p.Sources[3].Group = "upstream-secret" }, "preview evidence"},
+				} {
+					t.Run(invalid.name, func(t *testing.T) {
+						bad := proof
+						bad.Sources = slices.Clone(proof.Sources)
+						invalid.edit(&bad)
+						attempt := request
+						attempt.TokenPreview = &bad
+						_, err := SaveMonitorBrowserFlow(device, job.ID, attempt)
+						require.ErrorContains(t, err, invalid.want)
+					})
+				}
+
+				bad := request
+				changed := proposed
+				changed.Mappings = slices.Clone(proposed.Mappings)
+				changed.Mappings[2].Root = "/other-groups"
+				bad.Flow.Extraction = &changed
+				_, err := SaveMonitorBrowserFlow(device, job.ID, bad)
+				require.ErrorContains(t, err, "Preview the complete structured result")
+
+				// An administrative config write can leave the flow revision alone.
+				// The original frozen mapping must still agree with the stored core.
+				config.Flows[0].Extraction.Mappings[2].Root = "/changed-in-config"
+				config, err = SaveMonitorConfig(config)
+				require.NoError(t, err)
+				_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+				require.ErrorContains(t, err, "Preview the complete structured result")
+				changed.Mappings[2].Root = "/changed-in-config"
+				_, err = SaveMonitorBrowserFlow(device, job.ID, bad)
+				require.ErrorContains(t, err, "Preview the complete structured result")
+				config.Flows[0].Extraction.Mappings[2].Root = proposed.Mappings[2].Root
+				config, err = SaveMonitorConfig(config)
+				require.NoError(t, err)
+			}
+			if tc.target == "backup" {
+				proof.ExecutionOrigin = config.Sites[0].Origin
+				_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+				require.ErrorContains(t, err, "Invalid monitor execution origin")
+				proof.ExecutionOrigin = origin
+				page := proof.Sources[0].PageURL
+				proof.Sources[0].PageURL = config.Sites[0].Origin + "/dashboard"
+				_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+				require.ErrorContains(t, err, "preview evidence")
+				proof.Sources[0].PageURL = page
+			}
+
+			encoded, err := common.Marshal(request)
+			require.NoError(t, err)
+			var apiRequest MonitorFlowSaveRequest
+			require.Error(t, common.DecodeJsonBodyStrict(strings.NewReader(strings.Replace(string(encoded), `"token_preview":{`, `"token_preview":{"rows":[],`, 1)), &apiRequest))
+			require.NoError(t, common.DecodeJsonBodyStrict(strings.NewReader(string(encoded)), &apiRequest))
+			saved, err := SaveMonitorBrowserFlow(device, job.ID, apiRequest)
+			require.NoError(t, err)
+			assert.Equal(t, draft.Revision+1, saved.Revision)
+			assert.Equal(t, draft.Login, saved.Login)
+			assert.Equal(t, draft.Steps, saved.Steps)
+			loaded, err := GetMonitorConfig()
+			require.NoError(t, err)
+			assert.Equal(t, "42", loaded.Accounts[0].ExternalID)
+			assert.Equal(t, config.Sites[0].Origin+strings.TrimPrefix(list.URL, origin), loaded.Flows[0].Extraction.Requests[4].URL)
+			var snapshots int64
+			require.NoError(t, db.Model(&model.MonitorSnapshot{}).Count(&snapshots).Error)
+			assert.Zero(t, snapshots)
+			_, err = SaveMonitorBrowserFlow(device, job.ID, apiRequest)
+			require.ErrorIs(t, err, ErrMonitorConflict)
+
+			request.Flow = saved
+			request.Flow.Extraction.Requests[4].PageURLs[1] = origin + "/new-credentials?page=2"
+			if tc.adapter == "" {
+				request.Flow.Extraction.TokenList.Group = "/effective_group"
+			}
+			_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+			require.ErrorContains(t, err, "preview evidence")
+			proof.Sources[3].PageURL = request.Flow.Extraction.Requests[4].PageURLs[1]
+			saved, err = SaveMonitorBrowserFlow(device, job.ID, request)
+			require.NoError(t, err)
+			assert.Equal(t, proof.Sources[3].PageURL, saved.Extraction.Requests[4].PageURLs[1])
+
+			request.Flow, request.TokenPreview = saved, nil
+			request.Flow.Extraction.Requests = request.Flow.Extraction.Requests[:4]
+			request.Flow.Extraction.TokenList = nil
+			request.Flow.Steps = request.Flow.Steps[:1]
+			if tc.target == "backup" {
+				_, err = SaveMonitorBrowserFlow(device, job.ID, request)
+				require.ErrorContains(t, err, "Preview the complete structured result")
+				execution.Flow = request.Flow
+				full = monitorTestBatch(execution)
+				full.Sources = append(full.Sources, proof.Sources[1])
+				request.Preview = &full
+			}
+			saved, err = SaveMonitorBrowserFlow(device, job.ID, request)
+			require.NoError(t, err)
+			assert.Nil(t, saved.Extraction.TokenList)
+			assert.Len(t, saved.Extraction.Requests, 4)
+
+			if tc.target == "backup" {
+				_, err = ControlMonitorJob(job.ID, "cancel")
+				require.NoError(t, err)
+				first, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", Mode: "record", RecordTarget: "backup"})
+				require.NoError(t, err)
+				polled, err := PollMonitorDevice(device, "", "")
+				require.NoError(t, err)
+				execution = polled["job"].(MonitorExecution)
+				execution.Flow.Extraction, execution.Flow.Steps = draft.Extraction, draft.Steps
+				for i := range proof.Sources {
+					proof.Sources[i].CapturedAt = first.CreatedAt
+				}
+				proof.Sources[3].PageURL = draft.Extraction.Requests[4].PageURLs[1]
+				request = MonitorFlowSaveRequest{LeaseToken: execution.LeaseToken, Flow: execution.Flow, TokenPreview: &proof}
+				_, err = SaveMonitorBrowserFlow(device, first.ID, request)
+				require.ErrorContains(t, err, "Preview the complete structured result")
+				full = monitorTestBatch(execution)
+				full.Sources = append(full.Sources, proof.Sources[1], proof.Sources[3])
+				request.Preview, request.TokenPreview = &full, nil
+				_, err = SaveMonitorBrowserFlow(device, first.ID, request)
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestMonitorTokenListGroupDetection(t *testing.T) {
+	for _, adapter := range []string{"newapi", "sub2api", ""} {
+		name := adapter
+		if name == "" {
+			name = "ordinary"
+		}
+		t.Run(name, func(t *testing.T) {
+			db := monitorTestDB(t)
+			device := monitorTestDevice(t)
+			config := monitorTestTokenListConfig(adapter)
+			config.Accounts[0].DeviceID = device.ID
+			config.Sites[0].BackupOrigin = "https://backup.example"
+			if adapter == "newapi" {
+				config.Flows[0].Extraction.Requests[3].URL = config.Sites[0].Origin + "/api/pricing"
+			}
+			channel := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "Managed", Key: "fixture-channel-key", BaseURL: &config.Sites[0].Origin, Models: "original", Group: "local", Status: common.ChannelStatusEnabled}
+			require.NoError(t, db.Create(&channel).Error)
+			require.NoError(t, channel.UpdateAbilities(nil))
+			id := "11"
+			if adapter == "" {
+				id = "B0133E9a-8F74-4E1B-A896-98E672f72263"
+			}
+			config.Bindings = []MonitorBinding{{ID: "binding", ChannelID: channel.Id, AccountID: "account", UpstreamGroup: "standard", ModelSync: &MonitorModelSyncPolicy{ID: "policy", TokenID: id, Enabled: true, AutoRebind: true}}}
+			config, err := SaveMonitorConfig(config)
+			require.NoError(t, err)
+
+			if adapter == "" {
+				record, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", FlowID: "flow", Mode: "record"})
+				require.NoError(t, err)
+				polled, err := PollMonitorDevice(device, "", "")
+				require.NoError(t, err)
+				execution := polled["job"].(MonitorExecution)
+				assert.Empty(t, execution.ModelSyncTokenIDs)
+				preview := monitorTestBatch(execution)
+				preview.Sources = preview.Sources[:len(preview.Sources)-1]
+				saved, err := SaveMonitorBrowserFlow(device, record.ID, MonitorFlowSaveRequest{LeaseToken: execution.LeaseToken, Flow: execution.Flow, Preview: &preview})
+				require.NoError(t, err)
+				assert.Equal(t, execution.Flow.Extraction.TokenList, saved.Extraction.TokenList)
+				err = MonitorRecordEvent(device, record.ID, MonitorJobEvent{LeaseToken: execution.LeaseToken, Type: "complete", Complete: true})
+				require.NoError(t, err)
+				config, err = GetMonitorConfig()
+				require.NoError(t, err)
+			}
+
+			for _, tc := range []struct {
+				name, group, observed, action, reason string
+				enabled, absent, backup               bool
+				missingEvidence, wrongFrozen, stale   bool
+			}{
+				{name: "verified change without inventory", group: "new", enabled: true, observed: "new", action: "attention", reason: "Upstream token group changed"},
+				{name: "same group without inventory", group: "standard", enabled: true, observed: "standard", action: "attention", reason: "The upstream model inventory is incomplete"},
+				{name: "absent token", absent: true, action: "attention", reason: "The bound upstream token was not found"},
+				{name: "disabled token", group: "new", action: "attention", reason: "The upstream token is disabled or uses a dynamic group"},
+				{name: "dynamic group", group: "auto", enabled: true, action: "attention", reason: "The upstream token is disabled or uses a dynamic group"},
+				{name: "backup change without inventory", group: "new", enabled: true, backup: true, observed: "new", action: "attention", reason: "Upstream token group changed"},
+				{name: "backup same group without inventory", group: "standard", enabled: true, backup: true, observed: "standard", action: "attention", reason: "The upstream model inventory is incomplete"},
+				{name: "backup missing token evidence", group: "new", enabled: true, backup: true, missingEvidence: true, action: "attention", reason: "The upstream token list is incomplete"},
+				{name: "backup origin outside frozen execution", group: "new", enabled: true, backup: true, wrongFrozen: true, action: "attention", reason: "Model synchronization requires a verified collection"},
+				{name: "stale backup capture", group: "new", enabled: true, backup: true, stale: true, action: "skipped", reason: "Monitor configuration changed since collection"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", Mode: "collect"})
+					require.NoError(t, err)
+					polled, err := PollMonitorDevice(device, "", "")
+					require.NoError(t, err)
+					execution := polled["job"].(MonitorExecution)
+					require.Equal(t, []string{id}, execution.ModelSyncTokenIDs)
+					frozen := execution
+					if tc.backup {
+						require.NotNil(t, execution.BackupFlow)
+						execution.Flow = *execution.BackupFlow
+						execution.Site, err = monitorBackupSite(execution.Site)
+						require.NoError(t, err)
+					}
+					batch := monitorTestBatch(execution)
+					batch.Data.TokenGroupsComplete = true
+					if !tc.absent {
+						batch.Data.TokenGroups = []MonitorTokenGroup{{ID: id, Group: tc.group, Enabled: tc.enabled}}
+					}
+					if tc.missingEvidence {
+						_, err = SubmitMonitorBrowserResult(device, job.ID, MonitorResultRequest{LeaseToken: execution.LeaseToken, Result: batch})
+						require.EqualError(t, err, "Invalid channel model synchronization evidence")
+						batch.Data.TokenGroupsComplete = false
+						batch.Data.TokenGroups = nil
+					} else {
+						page := batch.Sources[len(batch.Sources)-1]
+						page.PageURL = execution.Flow.Extraction.Requests[4].PageURLs[1]
+						batch.Sources = append(batch.Sources, page)
+					}
+					_, err = SubmitMonitorBrowserResult(device, job.ID, MonitorResultRequest{LeaseToken: execution.LeaseToken, Result: batch})
+					require.NoError(t, err)
+					if tc.wrongFrozen {
+						// Simulate inconsistent stored data without tripping the configuration version guard.
+						frozen.Site.BackupOrigin = "https://other-backup.example"
+						frozen.BackupFlow = nil
+						frozen.LeaseToken = ""
+						encoded, err := common.Marshal(frozen)
+						require.NoError(t, err)
+						sealed, err := monitorEncrypt(string(encoded))
+						require.NoError(t, err)
+						require.NoError(t, db.Model(job).Update("frozen", sealed).Error)
+					}
+					if tc.stale {
+						config.Sites[0].BackupOrigin = "https://changed-backup.example"
+						config, err = SaveMonitorConfig(config)
+						require.NoError(t, err)
+					}
+					probe := func(context.Context, *model.Channel) ([]string, error) {
+						t.Error("group detection must not probe the channel")
+						return []string{"monitor-priced"}, nil
+					}
+					diff := func(*model.Channel, []string) ([]string, []string) {
+						t.Error("group detection must not diff channel models")
+						return []string{"monitor-priced"}, []string{"original"}
+					}
+					require.NoError(t, RunMonitorModelSync(t.Context(), probe, diff))
+					rows, err := monitorModelSyncHistory()
+					require.NoError(t, err)
+					require.NotEmpty(t, rows)
+					assert.Equal(t, job.ID, rows[0].JobID)
+					assert.Equal(t, tc.action, rows[0].Action)
+					assert.Equal(t, tc.reason, rows[0].Reason)
+					assert.Equal(t, id, rows[0].TokenID)
+					assert.Equal(t, "standard", rows[0].PreviousGroup)
+					assert.Equal(t, tc.observed, rows[0].ObservedGroup)
+					assert.Equal(t, rows[0].StatusBefore, rows[0].StatusAfter)
+					assert.Empty(t, rows[0].Added)
+					assert.Empty(t, rows[0].Removed)
+					current, err := GetMonitorConfig()
+					require.NoError(t, err)
+					assert.Equal(t, config.Version, current.Version)
+					assert.Equal(t, config.Bindings, current.Bindings)
+					var storedChannel model.Channel
+					require.NoError(t, db.First(&storedChannel, channel.Id).Error)
+					assert.Equal(t, channel.Status, storedChannel.Status)
+					assert.Equal(t, channel.Models, storedChannel.Models)
+					assert.Equal(t, channel.OtherInfo, storedChannel.OtherInfo)
+					var abilities []model.Ability
+					require.NoError(t, db.Where("channel_id = ?", channel.Id).Find(&abilities).Error)
+					require.Len(t, abilities, 1)
+					assert.True(t, abilities[0].Enabled)
+					assert.Equal(t, channel.Models, abilities[0].Model)
+				})
+			}
+		})
+	}
 }
 
 func TestMonitorBrowserSignedBalancesPersistWithoutRounding(t *testing.T) {

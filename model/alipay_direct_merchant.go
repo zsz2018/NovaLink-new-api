@@ -81,24 +81,25 @@ func SaveAlipayDirectSettings(in AlipayDirectSettings) error {
 }
 
 type AlipayDirectMerchant struct {
-	Id               int    `json:"id"`
-	Alias            string `json:"alias" gorm:"size:128;not null"`
-	AppId            string `json:"app_id" gorm:"size:32;not null;uniqueIndex:uq_alipay_direct_app,priority:2"`
-	SellerId         string `json:"seller_id" gorm:"size:32;not null;index"`
-	Sandbox          bool   `json:"sandbox" gorm:"not null;uniqueIndex:uq_alipay_direct_app,priority:1"`
-	Enabled          bool   `json:"enabled" gorm:"not null;index"`
-	Archived         bool   `json:"archived" gorm:"not null;default:false"`
-	Priority         int    `json:"priority"`
-	Mode             string `json:"mode" gorm:"size:16;not null"`
-	EmbeddedVerified bool   `json:"embedded_verified"`
-	MaxOrderFen      int64  `json:"max_order_fen"`
-	DailyLimitFen    int64  `json:"daily_limit_fen" gorm:"-"`
-	UsedTodayFen     int64  `json:"used_today_fen" gorm:"-"`
-	PendingFen       int64  `json:"pending_fen" gorm:"-"`
-	PaidTodayFen     int64  `json:"paid_today_fen" gorm:"-"`
-	RevisionId       int    `json:"revision_id"`
-	KeyConfigured    bool   `json:"key_configured" gorm:"-"`
-	SellerBudgetId   int    `json:"-" gorm:"not null;index"`
+	Id                    int    `json:"id"`
+	Alias                 string `json:"alias" gorm:"size:128;not null"`
+	AppId                 string `json:"app_id" gorm:"size:32;not null;uniqueIndex:uq_alipay_direct_app,priority:2"`
+	SellerId              string `json:"seller_id" gorm:"size:32;not null;index"`
+	Sandbox               bool   `json:"sandbox" gorm:"not null;uniqueIndex:uq_alipay_direct_app,priority:1"`
+	Enabled               bool   `json:"enabled" gorm:"not null;index"`
+	Archived              bool   `json:"archived" gorm:"not null;default:false"`
+	Priority              int    `json:"priority"`
+	Mode                  string `json:"mode" gorm:"size:16;not null"`
+	EmbeddedVerified      bool   `json:"embedded_verified"`
+	MaxOrderFen           int64  `json:"max_order_fen"`
+	DailyLimitFen         int64  `json:"daily_limit_fen" gorm:"-"`
+	UsedTodayFen          int64  `json:"used_today_fen" gorm:"-"`
+	PendingFen            int64  `json:"pending_fen" gorm:"-"`
+	PaidTodayFen          int64  `json:"paid_today_fen" gorm:"-"`
+	RevisionId            int    `json:"revision_id"`
+	KeyConfigured         bool   `json:"key_configured" gorm:"-"`
+	CredentialUnavailable bool   `json:"credential_unavailable,omitempty" gorm:"-"`
+	SellerBudgetId        int    `json:"-" gorm:"not null;index"`
 }
 
 type AlipayDirectMerchantInput struct {
@@ -169,11 +170,15 @@ func (r *AlipayDirectCredentials) decrypt() error {
 }
 
 func GetAlipayDirectCredentials(revisionId int) (*AlipayDirectCredentials, error) {
+	return readAlipayDirectCredentials(DB, revisionId)
+}
+
+func readAlipayDirectCredentials(db *gorm.DB, revisionId int) (*AlipayDirectCredentials, error) {
 	if revisionId <= 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var rev AlipayDirectCredentials
-	if err := paymentCredentialDB(DB).Take(&rev, revisionId).Error; err != nil {
+	if err := paymentCredentialDB(db).Take(&rev, revisionId).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
@@ -198,13 +203,33 @@ func lockAlipayDirectConfiguration(tx *gorm.DB) (AlipayDirectSettings, error) {
 }
 
 func HasAvailableAlipayDirectMerchant() (bool, error) {
-	var merchant AlipayDirectMerchant
-	err := DB.Select("id").Take(&merchant, "enabled = ? AND archived = ? AND sandbox = ? AND revision_id > 0 AND (mode IN ? OR (mode = ? AND embedded_verified = ?))",
-		true, false, false, []string{AlipayDirectModeQR, AlipayDirectModePage}, AlipayDirectModeEmbedded, true).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
+	var merchants []AlipayDirectMerchant
+	if err := DB.Where("enabled = ? AND archived = ? AND sandbox = ? AND revision_id > 0 AND (mode IN ? OR (mode = ? AND embedded_verified = ?))",
+		true, false, false, []string{AlipayDirectModeQR, AlipayDirectModePage}, AlipayDirectModeEmbedded, true).Find(&merchants).Error; err != nil {
+		return false, err
 	}
-	return err == nil, err
+	for _, merchant := range merchants {
+		if err := merchant.checkCredentials(DB); err == nil {
+			return true, nil
+		} else if !IsPaymentCredentialUnavailable(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (merchant AlipayDirectMerchant) checkCredentials(db *gorm.DB) error {
+	revision, err := readAlipayDirectCredentials(db, merchant.RevisionId)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errPaymentCredentialData
+	}
+	if err != nil {
+		return err
+	}
+	if revision.MerchantId != merchant.Id || revision.AppId != merchant.AppId || revision.SellerId != merchant.SellerId || revision.Sandbox != merchant.Sandbox {
+		return errPaymentCredentialData
+	}
+	return nil
 }
 
 func GetAlipayDirectMerchant(id int) (*AlipayDirectMerchant, error) {
@@ -235,7 +260,15 @@ func ListAlipayDirectMerchants() ([]AlipayDirectMerchant, error) {
 	merchants := make([]AlipayDirectMerchant, 0, len(rows))
 	for _, row := range rows {
 		merchant := row.AlipayDirectMerchant
-		merchant.KeyConfigured = merchant.RevisionId > 0
+		if merchant.RevisionId > 0 {
+			credentialErr := merchant.checkCredentials(DB)
+			if credentialErr != nil && !IsPaymentCredentialUnavailable(credentialErr) {
+				return nil, credentialErr
+			}
+			merchant.KeyConfigured = credentialErr == nil
+			merchant.CredentialUnavailable = credentialErr != nil
+			merchant.Enabled = merchant.Enabled && merchant.KeyConfigured
+		}
 		merchant.DailyLimitFen, merchant.PendingFen, merchant.PaidTodayFen = row.LimitFen, row.Pending, row.Paid
 		merchant.UsedTodayFen = row.Pending + row.Paid
 		merchants = append(merchants, merchant)
@@ -299,6 +332,14 @@ func SaveAlipayDirectMerchant(id int, in AlipayDirectMerchantInput) (*AlipayDire
 				return ErrAlipayDirectEnvironment
 			}
 			merchant.RevisionId = current.RevisionId
+			if current.RevisionId > 0 && keys.PrivateKey != "" && keys.AlipayPublicKey != "" {
+				credentialErr := current.checkCredentials(tx)
+				if IsPaymentCredentialUnavailable(credentialErr) {
+					merchant.Enabled = false // Replacing lost credentials requires a separate enable action.
+				} else if credentialErr != nil {
+					return credentialErr
+				}
+			}
 			if current.AppId != merchant.AppId || current.SellerId != merchant.SellerId {
 				merchant.RevisionId = 0 // Never reuse credentials across identities.
 			}
@@ -348,7 +389,12 @@ func SaveAlipayDirectMerchant(id int, in AlipayDirectMerchantInput) (*AlipayDire
 			}
 			merchant.RevisionId = rev.Id
 		}
-		merchant.KeyConfigured = true
+		credentialErr := merchant.checkCredentials(tx)
+		if credentialErr != nil && (merchant.Enabled || !IsPaymentCredentialUnavailable(credentialErr)) {
+			return credentialErr
+		}
+		merchant.KeyConfigured = credentialErr == nil
+		merchant.CredentialUnavailable = credentialErr != nil
 		return tx.Save(&merchant).Error
 	}, annualLevelWriteOptions())
 	if err != nil {

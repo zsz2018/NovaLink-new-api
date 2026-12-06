@@ -75,12 +75,14 @@ func GetPaymentGateways(c *gin.Context) {
 	data := make(map[string]gin.H, len(paymentGatewayProviders))
 	for _, provider := range paymentGatewayProviders {
 		draft, err := model.PaymentGatewayDraft(provider)
-		if err != nil {
+		unavailable := model.IsPaymentCredentialUnavailable(err)
+		if err != nil && !unavailable {
 			common.ApiError(c, err)
 			return
 		}
-		config, _ := model.PaymentGatewayActiveConfiguration(provider)
-		data[provider] = gin.H{"configured": paymentGatewayConfigured(provider, draft, true), "enabled": config.RevisionID > 0}
+		config, activeErr := model.PaymentGatewayActiveConfiguration(provider)
+		data[provider] = gin.H{"configured": paymentGatewayConfigured(provider, draft, true), "enabled": config.RevisionID > 0,
+			"credential_unavailable": unavailable || model.IsPaymentCredentialUnavailable(activeErr)}
 	}
 	common.ApiSuccess(c, data)
 }

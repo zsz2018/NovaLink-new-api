@@ -77,6 +77,7 @@ export async function createMonitorJob(input: {
   device_id: string
   flow_id: string
   mode: 'record' | 'collect'
+  record_target?: 'backup'
 }): Promise<MonitorJob> {
   const response = await api.post(`${base}/jobs`, input)
   return requireServerSuccess(response.data).data

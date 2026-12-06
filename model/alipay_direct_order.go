@@ -332,16 +332,14 @@ func routeAlipayDirectOrder(tx *gorm.DB, order *AlipayDirectOrder) error {
 				continue
 			}
 		}
-		var revision AlipayDirectCredentials
-		if err := tx.Take(&revision, merchant.RevisionId).Error; err != nil {
+		if err := merchant.checkCredentials(tx); err != nil {
+			if IsPaymentCredentialUnavailable(err) {
+				continue
+			}
 			return err
 		}
-		if revision.MerchantId != merchant.Id || revision.AppId != merchant.AppId || revision.SellerId != merchant.SellerId ||
-			revision.Sandbox != merchant.Sandbox || revision.decrypt() != nil {
-			continue
-		}
-		order.MerchantId, order.RevisionId, order.SellerBudgetId = merchant.Id, revision.Id, budget.Id
-		order.AppId, order.SellerId, order.Mode = revision.AppId, revision.SellerId, merchant.Mode
+		order.MerchantId, order.RevisionId, order.SellerBudgetId = merchant.Id, merchant.RevisionId, budget.Id
+		order.AppId, order.SellerId, order.Mode = merchant.AppId, merchant.SellerId, merchant.Mode
 		return nil
 	}
 	return ErrAlipayDirectUnavailable

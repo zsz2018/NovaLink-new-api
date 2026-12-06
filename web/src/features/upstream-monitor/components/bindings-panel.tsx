@@ -1,306 +1,67 @@
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { z } from 'zod'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table'
-import { Dialog } from '@/components/dialog'
-import { MultiSelect } from '@/components/multi-select'
+import { StatusBadge } from '@/components/status-badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form'
-import {
-  parseGroupsList,
-  parseModelsList,
-} from '@/features/channels/lib/channel-utils'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import { bindingSchema, newMonitorID } from '../lib/config'
+import {
+  monitorBindingConflicts,
+  monitorBindingKey,
+  monitorBindingRelationships,
+  monitorDetectionStatus,
+  retainBindingModelSync,
+} from '../lib/bindings'
 import { monitorGroupLabel } from '../lib/groups'
 import { latestMonitorSnapshots } from '../lib/jobs'
-import type { MonitorBinding, MonitorState, SaveMonitorConfig } from '../types'
-import { MonitorField, type MonitorOption } from './form-fields'
+import { formatMonitorModelSyncReason } from '../lib/task-messages'
+import type {
+  MonitorBinding,
+  MonitorModelSyncEvent,
+  MonitorState,
+  SaveMonitorConfig,
+} from '../types'
+import { BindingDialog } from './binding-dialog'
+import { ModelSyncDialog } from './model-sync-dialog'
+import { ModelSyncAction, MonitorChannelStatus } from './model-sync-history'
 
-function includeSavedOption(
-  options: MonitorOption[],
-  saved?: string
-): MonitorOption[] {
-  return saved && !options.some((option) => option.value === saved)
-    ? [...options, { value: saved, label: saved }]
-    : options
-}
-
-export function BindingDialog(props: {
-  binding?: MonitorBinding
-  localGroup?: string
-  state: MonitorState
-  onSave: SaveMonitorConfig
-  onClose: () => void
+function ModelSyncHint(props: {
+  label: string
+  description: string
+  muted?: boolean
 }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const binding = props.binding
-  const localGroup = props.localGroup
-  const channels =
-    localGroup === undefined
-      ? props.state.channels
-      : props.state.channels.filter((channel) =>
-          parseGroupsList(channel.group).includes(localGroup)
-        )
-  const form = useForm<z.infer<typeof bindingSchema>>({
-    resolver: zodResolver(bindingSchema),
-    defaultValues: {
-      channel_id: binding?.channel_id ?? channels[0]?.id ?? 0,
-      account_id:
-        binding?.account_id ?? props.state.config.accounts[0]?.id ?? '',
-      upstream_group: binding?.upstream_group ?? '',
-      local_models: [binding?.local_model ?? ''],
-      upstream_model: binding?.upstream_model ?? '',
-    },
-  })
-  const accountID = form.watch('account_id')
-  const channelID = form.watch('channel_id')
-  const group = form.watch('upstream_group')
-  const localModels = form.watch('local_models')
-  const localModel = localModels.length === 1 ? localModels[0] : undefined
-  const snapshot = latestMonitorSnapshots(props.state.snapshots).get(accountID)
-  const channel = channels.find((item) => item.id === channelID)
-  const groupOptions = includeSavedOption(
-    (snapshot?.data.groups ?? []).map((item) => ({
-      value: item.name,
-      label: `${monitorGroupLabel(item.name, item.display_name)} · ${t(
-        'Upstream ratio {{ratio}}',
-        {
-          ratio:
-            item.ratio === null
-              ? t('Unknown')
-              : formatNumber(item.ratio, locale, { fullPrecision: true }),
-        }
-      )}`,
-    })),
-    binding?.account_id === accountID ? binding.upstream_group : undefined
-  )
-  const localOptions = includeSavedOption(
-    [...new Set(parseModelsList(channel?.models ?? ''))].map((name) => ({
-      value: name,
-      label: name,
-    })),
-    binding?.channel_id === channelID ? binding.local_model : undefined
-  )
-  const upstreamOptions = includeSavedOption(
-    [
-      ...new Set(
-        (snapshot?.data.models ?? [])
-          .filter((item) => item.group === group)
-          .map((item) => item.name)
-      ),
-    ].map((name) => ({ value: name, label: name })),
-    binding?.account_id === accountID &&
-      binding.channel_id === channelID &&
-      binding.upstream_group === group &&
-      binding.local_model === localModel
-      ? binding.upstream_model
-      : undefined
-  )
-  const clearUpstreamModel = () =>
-    form.setValue('upstream_model', '', { shouldDirty: true })
-  const submit = async (values: z.infer<typeof bindingSchema>) => {
-    if (
-      props.localGroup !== undefined &&
-      !channels.some((channel) => channel.id === values.channel_id)
-    ) {
-      form.setError('channel_id', { message: t('Select an option') })
-      return
-    }
-    const { local_models, ...scope } = values
-    const existing = props.state.config.bindings.filter(
-      (item) => item.id !== binding?.id
-    )
-    const sameGroup = (item: MonitorBinding) =>
-      item.channel_id === scope.channel_id &&
-      item.account_id === scope.account_id &&
-      item.upstream_group === scope.upstream_group
-    const selectedModels = local_models.includes('')
-      ? ['']
-      : [...new Set(local_models)]
-    const modelMappings = new Set(
-      existing
-        .filter(sameGroup)
-        .map((item) => JSON.stringify([item.local_model, item.upstream_model]))
-    )
-    const next: MonitorBinding[] = []
-    for (const model of selectedModels) {
-      const retained = binding?.local_model === model ? binding : undefined
-      const upstreamModel =
-        selectedModels.length > 1 && retained && sameGroup(retained)
-          ? retained.upstream_model
-          : scope.upstream_model
-      if (modelMappings.has(JSON.stringify([model, upstreamModel]))) continue
-      const previous = selectedModels.length === 1 ? binding : retained
-      next.push({
-        ...scope,
-        local_model: model,
-        upstream_model: upstreamModel,
-        id: previous?.id ?? newMonitorID(),
-      })
-    }
-    if (!binding && !next.length) {
-      props.onClose()
-      return
-    }
-    try {
-      await props.onSave({
-        ...props.state.config,
-        bindings: [...existing, ...next],
-      })
-      props.onClose()
-    } catch (error) {
-      handleServerError(error)
-    }
-  }
+  const id = useId()
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onClose()
-      }}
-      title={t('Channel cost binding')}
-      description={
-        props.localGroup === undefined
-          ? undefined
-          : t('Channels in local group {{group}}', { group: props.localGroup })
-      }
-      footer={
-        <>
-          <Button variant='outline' onClick={props.onClose}>
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='submit'
-            form='monitor-binding-form'
-            disabled={
-              form.formState.isSubmitting ||
-              !group ||
-              !localModels.length ||
-              (props.localGroup !== undefined && !channel)
-            }
-          >
-            {t('Save')}
-          </Button>
-        </>
-      }
-    >
-      <Form {...form}>
-        <form
-          id='monitor-binding-form'
-          className='space-y-4'
-          onSubmit={form.handleSubmit(submit)}
-        >
-          <MonitorField
-            control={form.control}
-            name='channel_id'
-            label={t('Channel')}
-            searchable
-            onValueChange={() => {
-              form.setValue('local_models', [''], { shouldDirty: true })
-              clearUpstreamModel()
-            }}
-            options={channels.map((channel) => ({
-              value: String(channel.id),
-              label: channel.name,
-            }))}
-          />
-          <MonitorField
-            control={form.control}
-            name='account_id'
-            label={t('Upstream account')}
-            onValueChange={() => {
-              form.setValue('upstream_group', '', { shouldDirty: true })
-              clearUpstreamModel()
-            }}
-            options={props.state.config.accounts.map((account) => ({
-              value: account.id,
-              label: account.name,
-            }))}
-          />
-          <MonitorField
-            control={form.control}
-            name='upstream_group'
-            label={t('Upstream group')}
-            options={groupOptions}
-            searchable
-            disabled={!groupOptions.length}
-            onValueChange={clearUpstreamModel}
-            description={
-              groupOptions.length === 0
-                ? t(
-                    'Run a complete collection for this account to choose an upstream group.'
-                  )
-                : undefined
-            }
-          />
-          <FormField
-            control={form.control}
-            name='local_models'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Local models')}</FormLabel>
-                <FormControl>
-                  <MultiSelect
-                    options={[
-                      { value: '', label: t('All channel models') },
-                      ...localOptions,
-                    ]}
-                    selected={field.value}
-                    onChange={(selected) => {
-                      let next = selected
-                      if (selected.includes('')) {
-                        next = field.value.includes('')
-                          ? selected.filter(Boolean)
-                          : ['']
-                      }
-                      field.onChange(next)
-                      clearUpstreamModel()
-                    }}
-                    placeholder={t('Search models...')}
-                    aria-label={t('Local model')}
-                    allowCreate={false}
-                    maxVisibleChips={5}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-          <MonitorField
-            control={form.control}
-            name='upstream_model'
-            label={t('Upstream model')}
-            options={[
-              { value: '', label: t('Channel mapping') },
-              ...upstreamOptions,
-            ]}
-            searchable
-            disabled={!group || !localModel}
-            description={
-              localModel
-                ? undefined
-                : t('Select one local model to customize its upstream mapping.')
-            }
-          />
-        </form>
-      </Form>
-    </Dialog>
+    <Tooltip>
+      <TooltipTrigger
+        aria-describedby={id}
+        render={
+          props.muted ? (
+            <span
+              tabIndex={0}
+              className='text-muted-foreground cursor-help text-xs'
+            />
+          ) : (
+            <Badge variant='outline' tabIndex={0} className='cursor-help' />
+          )
+        }
+      >
+        {props.label}
+      </TooltipTrigger>
+      <TooltipContent id={id} role='tooltip'>
+        {props.description}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -311,16 +72,69 @@ export function BindingsPanel(props: {
   const { t } = useTranslation()
   const latestByAccount = latestMonitorSnapshots(props.state.snapshots)
   const [edit, setEdit] = useState<MonitorBinding | 'new' | null>(null)
-  const [remove, setRemove] = useState<MonitorBinding | null>(null)
+  const [editPolicy, setEditPolicy] = useState<MonitorBinding | null>(null)
+  const [remove, setRemove] = useState<{
+    binding: MonitorBinding
+    version: number
+  } | null>(null)
   const [pending, setPending] = useState(false)
+  const config = props.state.config
+  const relationships = monitorBindingRelationships(config.bindings)
+  const conflicts = monitorBindingConflicts(config.bindings)
+  const latestChecks = new Map<string, MonitorModelSyncEvent>()
+  for (const event of props.state.model_sync_events ?? []) {
+    const last = latestChecks.get(event.policy_id)
+    if (
+      !last ||
+      event.created_at > last.created_at ||
+      (event.created_at === last.created_at && event.id > last.id)
+    ) {
+      latestChecks.set(event.policy_id, event)
+    }
+  }
+  const channel = (item: MonitorBinding) =>
+    props.state.channels.find((channel) => channel.id === item.channel_id)
+  const account = (item: MonitorBinding) =>
+    config.accounts.find((account) => account.id === item.account_id)
+  const groupLabel = (item: MonitorBinding) =>
+    monitorGroupLabel(
+      item.upstream_group,
+      latestByAccount
+        .get(item.account_id)
+        ?.data.groups.find((group) => group.name === item.upstream_group)
+        ?.display_name
+    )
+  const policyFor = (item: MonitorBinding) =>
+    relationships.get(monitorBindingKey(item))?.model_sync
+  const staleRemoval = remove !== null && remove.version !== config.version
+  let deleteDescription = t(
+    'This removes the cost association. The channel remains available.'
+  )
+  if (staleRemoval) {
+    deleteDescription = t(
+      'The monitor configuration changed. Reopen this dialog to continue.'
+    )
+  } else if (
+    remove?.binding.model_sync &&
+    !config.bindings.some(
+      (item) =>
+        item.id !== remove.binding.id &&
+        monitorBindingKey(item) === monitorBindingKey(remove.binding)
+    )
+  ) {
+    deleteDescription = t(
+      'Deleting this binding also stops model sync. History is retained.'
+    )
+  }
   const deleteBinding = async () => {
-    if (!remove) return
+    if (!remove || staleRemoval) return
     setPending(true)
     try {
       await props.onSave({
-        ...props.state.config,
-        bindings: props.state.config.bindings.filter(
-          (item) => item.id !== remove.id
+        ...config,
+        bindings: retainBindingModelSync(
+          config.bindings.filter((item) => item.id !== remove.binding.id),
+          remove.binding
         ),
       })
       setRemove(null)
@@ -342,6 +156,18 @@ export function BindingsPanel(props: {
           {t('Add binding')}
         </Button>
       </div>
+      {conflicts.size > 0 && (
+        <Alert variant='destructive'>
+          <AlertTitle>
+            {t('A channel can only be bound to one upstream account and group')}
+          </AlertTitle>
+          <AlertDescription>
+            {t(
+              'Delete or reassign conflicting bindings to restore model sync.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
       <StaticDataTable
         data={props.state.config.bindings}
         getRowKey={(item) => item.id}
@@ -352,31 +178,28 @@ export function BindingsPanel(props: {
           {
             id: 'channel',
             header: t('Channel'),
-            cell: (item) =>
-              props.state.channels.find(
-                (channel) => channel.id === item.channel_id
-              )?.name ?? String(item.channel_id),
+            cell: (item) => {
+              const local = channel(item)
+              return (
+                <div className='space-y-1'>
+                  <p>{local?.name ?? String(item.channel_id)}</p>
+                  <MonitorChannelStatus
+                    status={local?.status}
+                    syncPaused={local?.model_sync_paused}
+                  />
+                </div>
+              )
+            },
           },
           {
             id: 'account',
             header: t('Upstream account'),
-            cell: (item) =>
-              props.state.config.accounts.find(
-                (account) => account.id === item.account_id
-              )?.name ?? item.account_id,
+            cell: (item) => account(item)?.name ?? item.account_id,
           },
           {
             id: 'group',
             header: t('Upstream group'),
-            cell: (item) =>
-              monitorGroupLabel(
-                item.upstream_group,
-                latestByAccount
-                  .get(item.account_id)
-                  ?.data.groups.find(
-                    (group) => group.name === item.upstream_group
-                  )?.display_name
-              ),
+            cell: groupLabel,
           },
           {
             id: 'models',
@@ -385,10 +208,100 @@ export function BindingsPanel(props: {
               `${item.local_model || t('All channel models')} → ${item.upstream_model || t('Channel mapping')}`,
           },
           {
+            id: 'token',
+            header: t('Upstream token ID'),
+            cell: (item) => policyFor(item)?.token_id ?? '—',
+          },
+          {
+            id: 'sync',
+            header: t('Model sync'),
+            cell: (item) => {
+              if (conflicts.has(item.channel_id)) {
+                return (
+                  <StatusBadge
+                    label={t('Binding conflict')}
+                    variant='warning'
+                    copyable={false}
+                  />
+                )
+              }
+              const policy = policyFor(item)
+              const detection = monitorDetectionStatus(
+                props.state,
+                item,
+                policy,
+                t
+              )
+              const latest = policy && latestChecks.get(policy.id)
+              const reason = latest
+                ? formatMonitorModelSyncReason(latest.reason, t)
+                : ''
+              const showPolicy = detection.ready && policy
+              const rebind = showPolicy && policy.enabled && policy.auto_rebind
+              return (
+                <div className='space-y-1'>
+                  <div className='flex flex-wrap gap-1'>
+                    <ModelSyncHint
+                      label={
+                        detection.ready
+                          ? t('Ready to detect')
+                          : t('Detection unavailable')
+                      }
+                      description={detection.message}
+                    />
+                    {rebind && (
+                      <ModelSyncHint
+                        label={t('Apply channel changes')}
+                        description={t(
+                          'Automatic upstream group rebinding is enabled. A verified group change can update this cost binding.'
+                        )}
+                      />
+                    )}
+                    {showPolicy && !rebind && (
+                      <Badge variant='outline'>
+                        {policy.enabled
+                          ? t('Apply channel changes')
+                          : t('Detection mode')}
+                      </Badge>
+                    )}
+                  </div>
+                  {latest && (
+                    <div className='space-y-1'>
+                      {latest.action !== 'unchanged' && (
+                        <>
+                          <ModelSyncAction action={latest.action} />
+                          {reason && (
+                            <p className='text-muted-foreground max-w-56 text-xs whitespace-normal'>
+                              {reason}
+                            </p>
+                          )}
+                        </>
+                      )}
+                      <p className='text-muted-foreground text-xs'>
+                        {t('Check time: {{time}}', {
+                          time: formatTimestamp(latest.created_at),
+                        })}
+                      </p>
+                    </div>
+                  )}
+                  {!latest && policy && (
+                    <ModelSyncHint
+                      muted
+                      label={t('No check result yet')}
+                      description={t(
+                        'A result appears when the server records a model sync check for this binding after a run of the account’s default collection flow.'
+                      )}
+                    />
+                  )}
+                </div>
+              )
+            },
+          },
+          {
             id: 'actions',
             header: t('Actions'),
             cell: (item) => (
-              <div className='flex gap-2'>
+              <div className='flex max-w-64 flex-wrap gap-2'>
                 <Button
                   variant='outline'
                   size='sm'
@@ -396,10 +309,21 @@ export function BindingsPanel(props: {
                 >
                   {t('Edit')}
                 </Button>
+                {item.model_sync && !conflicts.has(item.channel_id) && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => setEditPolicy(item)}
+                  >
+                    {t('Model sync policy')}
+                  </Button>
+                )}
                 <Button
                   variant='ghost'
                   size='sm'
-                  onClick={() => setRemove(item)}
+                  onClick={() =>
+                    setRemove({ binding: item, version: config.version })
+                  }
                 >
                   {t('Delete')}
                 </Button>
@@ -416,17 +340,26 @@ export function BindingsPanel(props: {
           onClose={() => setEdit(null)}
         />
       )}
+      {editPolicy?.model_sync && (
+        <ModelSyncDialog
+          config={config}
+          binding={editPolicy}
+          policy={editPolicy.model_sync}
+          description={`${channel(editPolicy)?.name ?? editPolicy.channel_id} · ${account(editPolicy)?.name ?? editPolicy.account_id} · ${groupLabel(editPolicy)}`}
+          onSave={props.onSave}
+          onClose={() => setEditPolicy(null)}
+        />
+      )}
       <ConfirmDialog
         open={Boolean(remove)}
         onOpenChange={(open) => {
           if (!open && !pending) setRemove(null)
         }}
         title={t('Delete channel cost binding?')}
-        desc={t(
-          'This removes the cost association. The channel remains available.'
-        )}
+        desc={deleteDescription}
         destructive
         isLoading={pending}
+        disabled={staleRemoval}
         handleConfirm={() => void deleteBinding()}
       />
     </section>

@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -53,12 +53,14 @@ const settingsSchema = z.object({
 type Gateway = z.infer<typeof settingsSchema>
 type Configuration = Gateway & {
   key_configured: boolean
+  credential_unavailable?: boolean
   merchants: Merchant[]
 }
 const settingsKey = ['alipay-direct-admin-settings'] as const
 
 function GatewayForm(props: { config: Configuration }) {
   const { t } = useTranslation()
+  const recoveryTitleId = useId()
   const client = useQueryClient()
   const form = useForm<Gateway>({
     resolver: zodResolver(settingsSchema),
@@ -69,13 +71,21 @@ function GatewayForm(props: { config: Configuration }) {
       query_delay_minutes: props.config.query_delay_minutes,
     },
   })
+  const { resetField } = form
+  useEffect(() => {
+    resetField('enabled', { defaultValue: props.config.enabled })
+  }, [props.config.enabled, resetField])
+
   const save = useMutation({
     mutationFn: async (values: Gateway) => {
-      const response = await api.put<ApiResponse>(ALIPAY_ADMIN_PATH, values)
-      requireServerSuccess(response.data)
+      const response = await api.put<ApiResponse<Configuration>>(
+        ALIPAY_ADMIN_PATH,
+        values
+      )
+      return requireServerSuccess(response.data).data
     },
-    onSuccess: async (_, values) => {
-      form.reset(values)
+    onSuccess: async (saved, values) => {
+      form.reset({ ...values, enabled: saved?.enabled ?? values.enabled })
       await client.invalidateQueries({ queryKey: settingsKey })
       toast.success(t('Settings saved successfully'))
     },
@@ -92,6 +102,18 @@ function GatewayForm(props: { config: Configuration }) {
             <AlertDescription>
               {t(
                 'Configure PAYMENT_CREDENTIAL_KEY on the server before enabling Alipay.'
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+        {props.config.credential_unavailable && (
+          <Alert variant='destructive' aria-labelledby={recoveryTitleId}>
+            <AlertTitle id={recoveryTitleId}>
+              {t('Payment credentials unavailable')}
+            </AlertTitle>
+            <AlertDescription>
+              {t(
+                'Restore the original server key if available. If it is lost, set a new PAYMENT_CREDENTIAL_KEY on the server. If credentials are still unreadable, re-enter both keys for each affected merchant and save. Then reopen each merchant you want to use and enable it. Enable the Alipay gateway if it is still off.'
               )}
             </AlertDescription>
           </Alert>
@@ -409,6 +431,11 @@ export function AlipayDirectSettings() {
                       >
                         {merchant.enabled ? t('Enabled') : t('Disabled')}
                       </Badge>
+                      {merchant.credential_unavailable && (
+                        <Badge variant='destructive'>
+                          {t('Payment credentials unavailable')}
+                        </Badge>
+                      )}
                       {remaining === 0 && (
                         <Badge variant='outline'>
                           {t('Daily limit reached')}
@@ -521,6 +548,11 @@ export function AlipayDirectSettings() {
                   <Badge variant='outline'>
                     {merchant.sandbox ? t('Sandbox') : t('Production')}
                   </Badge>
+                  {merchant.credential_unavailable && (
+                    <Badge variant='destructive'>
+                      {t('Payment credentials unavailable')}
+                    </Badge>
+                  )}
                 </div>
                 <div className='ml-auto flex flex-wrap items-center gap-2'>
                   <MerchantOrdersButton

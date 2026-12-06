@@ -3,11 +3,20 @@ import type { MonitorBrowserSetup, MonitorSite } from '../types'
 export function monitorSiteAuthorized(
   site: MonitorSite | undefined,
   setup: MonitorBrowserSetup | undefined,
-  mode: 'record' | 'collect'
+  mode: 'record' | 'collect',
+  recordTarget?: 'backup'
 ): boolean {
   if (!site || !setup) return false
-  const origins = [site.origin, ...site.allowed_origins]
-  if (mode === 'collect' && site.backup_origin) origins.push(site.backup_origin)
+  let origins = [site.origin, ...site.allowed_origins]
+  if (mode === 'record' && recordTarget === 'backup') {
+    if (!site.backup_origin) return false
+    origins = [
+      site.backup_origin,
+      ...site.allowed_origins.filter((origin) => origin !== site.origin),
+    ]
+  } else if (mode === 'collect' && site.backup_origin) {
+    origins.push(site.backup_origin)
+  }
   return origins.every((origin) => {
     let url: URL
     try {

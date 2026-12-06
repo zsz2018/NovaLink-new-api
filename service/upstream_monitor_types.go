@@ -63,7 +63,7 @@ func (account *MonitorAccount) UnmarshalJSON(data []byte) error {
 		if err := common.Unmarshal(decoded.OfficialEstimate, &value); err != nil {
 			return err
 		}
-		if monitorBillingContainsNull(value) {
+		if monitorJSONContainsNull(value) {
 			return errors.New("Invalid monitor official estimate policy")
 		}
 		if err := common.DecodeJsonBodyStrict(bytes.NewReader(decoded.OfficialEstimate), &decoded.accountJSON.OfficialEstimate); err != nil {
@@ -123,10 +123,30 @@ type MonitorFlow struct {
 // Extraction is a server-owned, declarative recipe executed by the browser.
 // Paths are RFC 6901 JSON pointers, never JavaScript or query expressions.
 type MonitorExtraction struct {
-	Version  int                  `json:"version"`
-	Adapter  string               `json:"adapter,omitempty"`
-	Requests []MonitorRequestRule `json:"requests"`
-	Mappings []MonitorMapping     `json:"mappings"`
+	Version   int                   `json:"version"`
+	Adapter   string                `json:"adapter,omitempty"`
+	Requests  []MonitorRequestRule  `json:"requests"`
+	Mappings  []MonitorMapping      `json:"mappings"`
+	TokenList *MonitorTokenListRule `json:"token_list,omitempty"`
+}
+
+// Token list paths address either the response or the current row. A nil
+// Pagination explicitly declares that the response contains the entire list.
+type MonitorTokenListRule struct {
+	RequestID      string                      `json:"request_id"`
+	Items          string                      `json:"items"`
+	ID             string                      `json:"id"`
+	Group          string                      `json:"group"`
+	Enabled        string                      `json:"enabled"`
+	ActiveValues   []string                    `json:"active_values,omitempty"`
+	InactiveValues []string                    `json:"inactive_values,omitempty"`
+	Pagination     *MonitorTokenListPagination `json:"pagination,omitempty"`
+}
+
+type MonitorTokenListPagination struct {
+	Page     string `json:"page"`
+	PageSize string `json:"page_size"`
+	Total    string `json:"total"`
 }
 
 // The operator selects a bounded estimate scope, not upstream model support.
@@ -172,10 +192,11 @@ type MonitorPriceSource struct {
 // explicitly selected. Adapter parsing remains in the independent extension.
 func (extraction *MonitorExtraction) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Version  int                  `json:"version"`
-		Adapter  common.RawMessage    `json:"adapter"`
-		Requests []MonitorRequestRule `json:"requests"`
-		Mappings []MonitorMapping     `json:"mappings"`
+		Version   int                  `json:"version"`
+		Adapter   common.RawMessage    `json:"adapter"`
+		Requests  []MonitorRequestRule `json:"requests"`
+		Mappings  []MonitorMapping     `json:"mappings"`
+		TokenList common.RawMessage    `json:"token_list"`
 	}
 	if err := common.DecodeJsonBodyStrict(bytes.NewReader(data), &decoded); err != nil {
 		return err
@@ -186,7 +207,22 @@ func (extraction *MonitorExtraction) UnmarshalJSON(data []byte) error {
 			return errors.New("Invalid monitor extraction rules")
 		}
 	}
-	*extraction = MonitorExtraction{Version: decoded.Version, Adapter: adapter, Requests: decoded.Requests, Mappings: decoded.Mappings}
+	var tokenList *MonitorTokenListRule
+	if len(decoded.TokenList) != 0 {
+		type tokenListJSON MonitorTokenListRule
+		rule := struct {
+			*tokenListJSON
+			Items *string `json:"items"`
+		}{tokenListJSON: &tokenListJSON{}}
+		var shape any
+		if adapter != "" || common.Unmarshal(decoded.TokenList, &shape) != nil || monitorJSONContainsNull(shape) ||
+			common.DecodeJsonBodyStrict(bytes.NewReader(decoded.TokenList), &rule) != nil || rule.Items == nil {
+			return errors.New("Invalid monitor token list rules")
+		}
+		rule.tokenListJSON.Items = *rule.Items
+		tokenList = (*MonitorTokenListRule)(rule.tokenListJSON)
+	}
+	*extraction = MonitorExtraction{Version: decoded.Version, Adapter: adapter, Requests: decoded.Requests, Mappings: decoded.Mappings, TokenList: tokenList}
 	return nil
 }
 
@@ -253,7 +289,7 @@ func (mapping *MonitorMapping) UnmarshalJSON(data []byte) error {
 		if err := common.Unmarshal(decoded.Billing, &value); err != nil {
 			return err
 		}
-		if monitorBillingContainsNull(value) {
+		if monitorJSONContainsNull(value) {
 			return errors.New("Invalid monitor billing rules")
 		}
 		if err := common.DecodeJsonBodyStrict(bytes.NewReader(decoded.Billing), &decoded.mappingJSON.Billing); err != nil {
@@ -264,19 +300,19 @@ func (mapping *MonitorMapping) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func monitorBillingContainsNull(value any) bool {
+func monitorJSONContainsNull(value any) bool {
 	switch value := value.(type) {
 	case nil:
 		return true
 	case map[string]any:
 		for _, child := range value {
-			if monitorBillingContainsNull(child) {
+			if monitorJSONContainsNull(child) {
 				return true
 			}
 		}
 	case []any:
 		for _, child := range value {
-			if monitorBillingContainsNull(child) {
+			if monitorJSONContainsNull(child) {
 				return true
 			}
 		}
@@ -328,12 +364,39 @@ type MonitorResultRequest struct {
 }
 
 type MonitorBinding struct {
-	ID            string `json:"id"`
-	ChannelID     int    `json:"channel_id"`
-	AccountID     string `json:"account_id"`
-	UpstreamGroup string `json:"upstream_group"`
-	LocalModel    string `json:"local_model"` // empty uses the channel's mapping
-	UpstreamModel string `json:"upstream_model"`
+	ID            string                  `json:"id"`
+	ChannelID     int                     `json:"channel_id"`
+	AccountID     string                  `json:"account_id"`
+	UpstreamGroup string                  `json:"upstream_group"`
+	LocalModel    string                  `json:"local_model"` // empty uses the channel's mapping
+	UpstreamModel string                  `json:"upstream_model"`
+	ModelSync     *MonitorModelSyncPolicy `json:"model_sync,omitempty"`
+}
+
+type MonitorModelSyncPolicy struct {
+	ID         string `json:"id"`
+	TokenID    string `json:"token_id"`
+	Enabled    bool   `json:"enabled"`
+	AutoRebind bool   `json:"auto_rebind"`
+}
+
+type MonitorTokenGroup struct {
+	ID      string `json:"id"`
+	Group   string `json:"group"`
+	Enabled bool   `json:"enabled"`
+}
+
+func (token *MonitorTokenGroup) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		ID      *string `json:"id"`
+		Group   *string `json:"group"`
+		Enabled *bool   `json:"enabled"`
+	}
+	if err := common.DecodeJsonBodyStrict(bytes.NewReader(data), &decoded); err != nil || decoded.ID == nil || decoded.Group == nil || decoded.Enabled == nil {
+		return errors.New("Invalid channel model synchronization evidence")
+	}
+	*token = MonitorTokenGroup{ID: *decoded.ID, Group: *decoded.Group, Enabled: *decoded.Enabled}
+	return nil
 }
 
 type MonitorScenario struct {
@@ -421,30 +484,44 @@ type MonitorTopup struct {
 }
 
 type MonitorData struct {
-	ExecutionOrigin string                `json:"execution_origin,omitempty"`
-	SchemaVersion   int                   `json:"schema_version,omitempty"`
-	Sources         []MonitorResultSource `json:"sources,omitempty"`
-	Missing         []string              `json:"missing,omitempty"`
-	AccountID       string                `json:"account_id"` // upstream identity, not internal ID
-	Balances        []MonitorBalance      `json:"balances"`
-	Groups          []MonitorGroup        `json:"groups"`
-	Models          []MonitorModelPrice   `json:"models"`
-	Topups          []MonitorTopup        `json:"topups"`
-	Warnings        []string              `json:"warnings"`
-	PricingStatus   string                `json:"pricing_status,omitempty"`
+	ExecutionOrigin        string                `json:"execution_origin,omitempty"`
+	SchemaVersion          int                   `json:"schema_version,omitempty"`
+	Sources                []MonitorResultSource `json:"sources,omitempty"`
+	Missing                []string              `json:"missing,omitempty"`
+	AccountID              string                `json:"account_id"` // upstream identity, not internal ID
+	Balances               []MonitorBalance      `json:"balances"`
+	Groups                 []MonitorGroup        `json:"groups"`
+	Models                 []MonitorModelPrice   `json:"models"`
+	Topups                 []MonitorTopup        `json:"topups"`
+	Warnings               []string              `json:"warnings"`
+	PricingStatus          string                `json:"pricing_status,omitempty"`
+	ModelInventoryComplete bool                  `json:"model_inventory_complete,omitempty"`
+	TokenGroupsComplete    bool                  `json:"token_groups_complete,omitempty"`
+	TokenGroups            []MonitorTokenGroup   `json:"token_groups,omitempty"`
 }
 
 type MonitorJobRequest struct {
-	AccountID string `json:"account_id"`
-	DeviceID  string `json:"device_id"`
-	FlowID    string `json:"flow_id"`
-	Mode      string `json:"mode"` // collect, record
+	AccountID    string `json:"account_id"`
+	DeviceID     string `json:"device_id"`
+	FlowID       string `json:"flow_id"`
+	Mode         string `json:"mode"`                    // collect, record
+	RecordTarget string `json:"record_target,omitempty"` // Empty for primary; backup is explicitly selected.
+	recordOrigin string // On retry, require the previously selected backup origin.
+}
+
+// MonitorTokenPreview attests to a complete list verified in the browser.
+// Publication carries source metadata only and does not store the proof.
+type MonitorTokenPreview struct {
+	ExecutionOrigin string                `json:"execution_origin"`
+	AccountID       string                `json:"account_id"`
+	Sources         []MonitorResultSource `json:"sources"`
 }
 
 type MonitorFlowSaveRequest struct {
-	LeaseToken string              `json:"lease_token"`
-	Flow       MonitorFlow         `json:"flow"`
-	Preview    *MonitorBatchResult `json:"preview,omitempty"`
+	LeaseToken   string               `json:"lease_token"`
+	Flow         MonitorFlow          `json:"flow"`
+	Preview      *MonitorBatchResult  `json:"preview,omitempty"`
+	TokenPreview *MonitorTokenPreview `json:"token_preview,omitempty"`
 }
 
 type MonitorJobEvent struct {
@@ -457,13 +534,15 @@ type MonitorJobEvent struct {
 }
 
 type MonitorExecution struct {
-	ID         string         `json:"id"`
-	LeaseToken string         `json:"lease_token"`
-	Mode       string         `json:"mode"`
-	Site       MonitorSite    `json:"site"`
-	Account    MonitorAccount `json:"account"`
-	Flow       MonitorFlow    `json:"flow"`
-	BackupFlow *MonitorFlow   `json:"backup_flow,omitempty"` // Derived only for collect poll responses; never frozen.
+	ID                string         `json:"id"`
+	LeaseToken        string         `json:"lease_token"`
+	Mode              string         `json:"mode"`
+	Site              MonitorSite    `json:"site"`
+	Account           MonitorAccount `json:"account"`
+	Flow              MonitorFlow    `json:"flow"`
+	BackupFlow        *MonitorFlow   `json:"backup_flow,omitempty"` // Derived only for collect poll responses; never frozen.
+	RecordTarget      string         `json:"record_target,omitempty"`
+	ModelSyncTokenIDs []string       `json:"model_sync_token_ids,omitempty"`
 }
 
 type MonitorProfitRow struct {

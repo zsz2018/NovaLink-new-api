@@ -377,6 +377,7 @@ func migrateDB() error {
 		&MonitorDevice{},
 		&MonitorJob{},
 		&MonitorSnapshot{},
+		&MonitorModelSyncEvent{},
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},

@@ -71,6 +71,61 @@ func TestParseOpenAIModelIDsStrictResponseContract(t *testing.T) {
 	}
 }
 
+func TestMonitorModelProbeDistinguishesExplicitEmptyFromFailedOrPartialResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		valid      bool
+	}{
+		{"explicit empty", `{"object":"list","data":[]}`, http.StatusOK, true},
+		{"missing model array", `{"object":"list"}`, http.StatusOK, false},
+		{"null model array", `{"data":null}`, http.StatusOK, false},
+		{"invalid model row", `{"data":[{}]}`, http.StatusOK, false},
+		{"upstream application failure", `{"success":false,"data":[]}`, http.StatusOK, false},
+		{"rate limited", `{"data":[]}`, http.StatusTooManyRequests, false},
+		{"partial list", `{"data":[],"has_more":true}`, http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				assert.Equal(t, "/v1/models", req.URL.Path)
+				assert.Equal(t, "Bearer configured-key", req.Header.Get("Authorization"))
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(upstream.Close)
+			channel := &model.Channel{Type: constant.ChannelTypeNewAPI, Key: "configured-key", BaseURL: &upstream.URL}
+			models, err := fetchMonitorChannelModels(t.Context(), channel)
+			if tc.valid {
+				require.NoError(t, err)
+				assert.Empty(t, models)
+				return
+			}
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestMonitorGeminiProbeRequiresCompletedPagination(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		assert.Equal(t, "/v1beta/models", req.URL.Path)
+		assert.Equal(t, "configured-key", req.Header.Get("x-goog-api-key"))
+		switch req.URL.Query().Get("pageToken") {
+		case "":
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-4-hydrogen"}],"nextPageToken":"next+page"}`))
+		case "next+page":
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-4-neon"}]}`))
+		default:
+			t.Error("unexpected pagination token")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{Type: constant.ChannelTypeGemini, Key: "configured-key", BaseURL: &upstream.URL}
+	models, err := fetchMonitorChannelModels(t.Context(), channel)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gemini-4-hydrogen", "gemini-4-neon"}, models)
+}
+
 func TestFetchAdvancedCustomModelsAppliesHeaderOverrideAfterRouteAuth(t *testing.T) {
 	type receivedRequest struct {
 		Headers http.Header

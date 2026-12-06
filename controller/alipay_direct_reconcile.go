@@ -72,9 +72,6 @@ func StartAlipayDirectReconciliation() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			if !model.PaymentCredentialKeyConfigured() {
-				continue
-			}
 			now := time.Now()
 			orders, err := model.ListAlipayDirectOrdersForReconciliation(now.Unix(), 30)
 			if err != nil {
@@ -92,7 +89,7 @@ func StartAlipayDirectReconciliation() {
 				cancel()
 				if err != nil {
 					logger.LogWarn(context.Background(), common.LogText("Alipay order reconciliation pending trade_no=%s", order.TradeNo))
-					if now.Unix() >= order.ExpiresAt+int64((30*time.Minute).Seconds()) && !order.NeedsReview {
+					if !order.NeedsReview && (model.IsPaymentCredentialUnavailable(err) || now.Unix() >= order.ExpiresAt+int64((30*time.Minute).Seconds())) {
 						if flagErr := model.MarkAlipayDirectOrderNeedsReview(order.TradeNo); flagErr != nil {
 							logger.LogWarn(context.Background(), common.LogText("Alipay order review flag unavailable trade_no=%s", order.TradeNo))
 						}

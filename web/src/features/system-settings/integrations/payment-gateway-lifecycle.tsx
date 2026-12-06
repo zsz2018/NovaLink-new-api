@@ -16,12 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
@@ -38,6 +39,7 @@ export function PaymentGatewayLifecycle(props: {
   canEnable: boolean
 }) {
   const { t } = useTranslation()
+  const recoveryTitleId = useId()
   const [confirmClear, setConfirmClear] = useState(false)
   const clearButton = useRef<HTMLButtonElement>(null)
   const { status, change } = props.lifecycle
@@ -62,10 +64,17 @@ export function PaymentGatewayLifecycle(props: {
     )
   }
 
-  const active = gateway.enabled && gateway.configured && props.canEnable
+  const credentialUnavailable = gateway.credential_unavailable === true
+  // An unreadable draft can coexist with a usable active credential revision.
+  const active =
+    gateway.enabled &&
+    (gateway.configured || credentialUnavailable) &&
+    props.canEnable
   let stateLabel = t('Not configured')
   if (active) {
     stateLabel = t('Active')
+  } else if (credentialUnavailable) {
+    stateLabel = t('Unavailable')
   } else if (gateway.enabled) {
     stateLabel = gateway.configured
       ? t('Payment gateway is unavailable')
@@ -88,7 +97,10 @@ export function PaymentGatewayLifecycle(props: {
             size='sm'
             disabled={
               busy ||
-              (!gateway.enabled && (!gateway.configured || !props.canEnable))
+              (!gateway.enabled &&
+                (credentialUnavailable ||
+                  !gateway.configured ||
+                  !props.canEnable))
             }
             onClick={() =>
               change.mutate({
@@ -113,6 +125,18 @@ export function PaymentGatewayLifecycle(props: {
           </Button>
         </div>
       </div>
+      {credentialUnavailable && (
+        <Alert variant='destructive' aria-labelledby={recoveryTitleId}>
+          <AlertTitle id={recoveryTitleId}>
+            {t('Payment credentials unavailable')}
+          </AlertTitle>
+          <AlertDescription>
+            {t(
+              'Restore the original PAYMENT_CREDENTIAL_KEY if it was changed. If the credentials are still unreadable, stop the gateway if enabled, clear its configuration, and confirm a valid server key is set. Then re-enter the gateway credentials and enable it again.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
       {active && (
         <p className='text-muted-foreground text-sm'>
           {t(
@@ -126,9 +150,15 @@ export function PaymentGatewayLifecycle(props: {
           if (!change.isPending) setConfirmClear(open)
         }}
         title={t('Clear payment gateway configuration?')}
-        desc={t(
-          'This clears the gateway configuration for future payments and discards unsaved payment settings. Credentials needed for existing orders are retained.'
-        )}
+        desc={
+          credentialUnavailable
+            ? t(
+                'This clears the gateway configuration for future payments and discards unsaved payment settings. Existing order history is retained. Orders that can no longer be verified may require manual reconciliation.'
+              )
+            : t(
+                'This clears the gateway configuration for future payments and discards unsaved payment settings. Credentials needed for existing orders are retained.'
+              )
+        }
         destructive
         confirmText={t('Clear configuration')}
         finalFocus={clearButton}

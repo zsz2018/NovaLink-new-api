@@ -139,6 +139,26 @@ func SaveMonitorConfig(config MonitorConfig) (MonitorConfig, error) {
 	if err := validateMonitorConfig(config); err != nil {
 		return config, err
 	}
+	if conflicts := monitorBindingConflicts(config.Bindings); len(conflicts) > 0 {
+		current, err := GetMonitorConfig()
+		if err != nil {
+			return config, err
+		}
+		if current.Version != config.Version {
+			return config, ErrMonitorConflict
+		}
+		// Allow existing conflicts to be removed incrementally. Never add
+		// another upstream relationship to a channel that remains conflicted.
+		previous := make(map[monitorBindingScope]bool, len(current.Bindings))
+		for _, binding := range current.Bindings {
+			previous[binding.scope()] = true
+		}
+		for _, binding := range config.Bindings {
+			if conflicts[binding.ChannelID] && !previous[binding.scope()] {
+				return config, errors.New(monitorBindingConflictReason)
+			}
+		}
+	}
 	secrets, err := monitorSecrets()
 	if err != nil {
 		return config, err
@@ -179,6 +199,9 @@ func SaveMonitorConfig(config MonitorConfig) (MonitorConfig, error) {
 		}
 		account.HasPassword = secrets[key] != ""
 		account.Password, account.ClearPassword = "", false
+	}
+	if err := retainMonitorSyncSecrets(config, secrets, keep); err != nil {
+		return config, err
 	}
 	secretText := ""
 	if len(keep) > 0 {
@@ -676,6 +699,9 @@ func validateMonitorConfigStructure(config MonitorConfig) (map[string]MonitorSit
 		}
 		bindings[binding.ID] = true
 	}
+	if err := validateMonitorSyncPolicies(config.Bindings); err != nil {
+		return nil, err
+	}
 	scenario := config.Scenario
 	if scenario.Currency == "" || !monitorFinite(scenario.USDExchange) || scenario.USDExchange == 0 || !monitorFinite(scenario.RevenueFactor) || scenario.RevenueFactor == 0 || !monitorFee(scenario.FeeBearer, scenario.FeeRate) {
 		return nil, errors.New("Invalid monitor scenario")
@@ -684,6 +710,32 @@ func validateMonitorConfigStructure(config MonitorConfig) (map[string]MonitorSit
 		return nil, err
 	}
 	return sites, nil
+}
+
+const monitorBindingConflictReason = "A channel can only be bound to one upstream account and group"
+
+type monitorBindingScope struct {
+	channelID int
+	accountID string
+	group     string
+}
+
+func (binding MonitorBinding) scope() monitorBindingScope {
+	return monitorBindingScope{binding.ChannelID, binding.AccountID, binding.UpstreamGroup}
+}
+
+func monitorBindingConflicts(bindings []MonitorBinding) map[int]bool {
+	first := make(map[int]monitorBindingScope)
+	conflicts := make(map[int]bool)
+	for _, binding := range bindings {
+		scope := binding.scope()
+		if previous, exists := first[scope.channelID]; !exists {
+			first[scope.channelID] = scope
+		} else if previous != scope {
+			conflicts[scope.channelID] = true
+		}
+	}
+	return conflicts
 }
 
 func monitorSensitiveKey(key string) bool {

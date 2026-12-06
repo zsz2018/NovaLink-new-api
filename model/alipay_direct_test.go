@@ -89,7 +89,7 @@ func verifyPaymentCredentialMigration(t *testing.T, dialect string) {
 	}
 	t.Logf("database version: %s", version)
 
-	storageModels := []any{&Option{}, &AlipayDirectCredentials{}, &AlipayDirectOrder{}, &paymentCredentialOption{}, &SystemTask{}, &TopUp{}, &SubscriptionOrder{}, &paymentGatewayRevision{}}
+	storageModels := []any{&Option{}, &AlipayDirectSettings{}, &AlipayDirectMerchant{}, &alipayDirectSellerBudget{}, &AlipayDirectCredentials{}, &AlipayDirectOrder{}, &paymentCredentialOption{}, &SystemTask{}, &TopUp{}, &SubscriptionOrder{}, &paymentGatewayRevision{}}
 	require.NoError(t, db.Migrator().DropTable(storageModels...))
 	require.NoError(t, db.AutoMigrate(storageModels...))
 	t.Setenv("PAYMENT_CREDENTIAL_KEY", "")
@@ -105,7 +105,10 @@ func verifyPaymentCredentialMigration(t *testing.T, dialect string) {
 	require.NoError(t, db.Create(&Option{Key: "EpayId", Value: "ordinary-merchant-id"}).Error)
 	require.NoError(t, db.AutoMigrate(&paymentCredentialOption{}))
 
-	require.ErrorIs(t, initializePaymentCredentialStorage(db, true), ErrPaymentCredentialKey)
+	require.NoError(t, initializePaymentCredentialStorage(db, true), "missing key must not stop startup")
+	require.NoError(t, initializePaymentCredentialStorage(db, false), "a worker can serve while the master awaits a key")
+	_, err = PaymentGatewayDraft(PaymentProviderEpay)
+	require.ErrorIs(t, err, ErrPaymentCredentialKey, "legacy plaintext must stay out of checkout and runtime settings")
 	var count int64
 	require.NoError(t, db.Model(&paymentCredentialOption{}).Count(&count).Error)
 	assert.Zero(t, count, "failed migration must roll back vault rows and its marker")
@@ -224,9 +227,9 @@ func verifyPaymentCredentialMigration(t *testing.T, dialect string) {
 
 	// Ciphertext is bound to its option and fails closed even on a live reload.
 	require.NoError(t, db.Model(&paymentCredentialOption{}).Where("name = ?", "EpayKey").Update("ciphertext", stripe.Ciphertext).Error)
-	require.ErrorIs(t, LoadOptionsFromDatabase(), errPaymentCredentialData)
+	require.NoError(t, LoadOptionsFromDatabase())
 	assert.Empty(t, *paymentCredentialOptionValues["EpayKey"])
-	assert.Empty(t, *paymentCredentialOptionValues["StripeApiSecret"])
+	assert.Equal(t, "stripe-new-secret", *paymentCredentialOptionValues["StripeApiSecret"], "another provider remains usable")
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		return ClearPaymentCredentialOptionsTx(tx, []string{"EpayKey"})
 	}))
@@ -234,16 +237,88 @@ func verifyPaymentCredentialMigration(t *testing.T, dialect string) {
 	assert.Empty(t, *paymentCredentialOptionValues["EpayKey"])
 	assert.Equal(t, "stripe-new-secret", *paymentCredentialOptionValues["StripeApiSecret"])
 
-	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
-	require.ErrorIs(t, initializePaymentCredentialStorage(db, false), errPaymentCredentialData)
-	_, err = GetAlipayDirectCredentials(40)
-	require.ErrorIs(t, err, errPaymentCredentialData)
+	for _, unusableKey := range []string{"", "invalid-base64", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))} {
+		t.Setenv("PAYMENT_CREDENTIAL_KEY", unusableKey)
+		require.NoError(t, initializePaymentCredentialStorage(db, true))
+		require.NoError(t, initializePaymentCredentialStorage(db, false))
+		_, err = GetAlipayDirectCredentials(40)
+		require.True(t, IsPaymentCredentialUnavailable(err))
+	}
+
+	// An unreadable active configuration cannot accept new orders, but its
+	// administrator can clear the draft without decrypting historical revisions.
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", rootKey)
+	require.NoError(t, UpdateOption(draftKey, "old-activation-key"))
+	lostDraft, err := PaymentGatewayDraft(provider)
+	require.NoError(t, err)
+	require.NoError(t, SetPaymentGatewayConfiguration(provider, lostDraft))
+	lostActive, err := PaymentGatewayActiveConfiguration(provider)
+	require.NoError(t, err)
+	lostOrder := TopUp{TradeNo: "lost-credential-pancake", PaymentProvider: provider}
+	require.NoError(t, lostOrder.InsertGatewayOrder(lostActive.RevisionID))
 	t.Setenv("PAYMENT_CREDENTIAL_KEY", "")
-	require.ErrorIs(t, UpdateOptionsBulk(map[string]string{"EpayId": "must-roll-back", "StripeApiSecret": "forbidden"}), ErrPaymentCredentialKey)
-	var visibleOption Option
-	require.NoError(t, db.Take(&visibleOption, commonKeyCol+" = ?", "EpayId").Error)
-	assert.Equal(t, "changed-id", visibleOption.Value)
-	assert.Equal(t, "stripe-new-secret", *paymentCredentialOptionValues["StripeApiSecret"])
+	unavailable, err := PaymentGatewayActiveConfiguration(provider)
+	require.True(t, IsPaymentCredentialUnavailable(err))
+	assert.Zero(t, unavailable.RevisionID)
+	blocked := TopUp{TradeNo: "unavailable-credential-pancake", PaymentProvider: provider}
+	require.ErrorIs(t, blocked.InsertGatewayOrder(lostActive.RevisionID), ErrPaymentGatewayUnavailable)
+	require.NoError(t, ClearPaymentGatewayConfig(provider))
+	require.NoError(t, db.Take(&lostOrder, lostOrder.Id).Error)
+	assert.Equal(t, lostActive.RevisionID, lostOrder.PaymentCredentialRevisionID)
+	legacyConfig, err := OrderPaymentGatewayConfiguration(provider, legacyOrder.TradeNo, true, false)
+	require.True(t, IsPaymentCredentialUnavailable(err))
+	assert.Empty(t, legacyConfig)
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	require.NoError(t, UpdateOption(draftKey, "replacement-key"))
+	_, err = PaymentGatewayActiveConfiguration(provider)
+	require.ErrorIs(t, err, ErrPaymentGatewayUnavailable, "saving is not activation")
+	replacement, err := PaymentGatewayDraft(provider)
+	require.NoError(t, err)
+	require.NoError(t, SetPaymentGatewayConfiguration(provider, replacement))
+	_, err = OrderPaymentGatewayConfiguration(provider, lostOrder.TradeNo, true, false)
+	require.True(t, IsPaymentCredentialUnavailable(err), "old orders must never use the new key")
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", rootKey)
+	oldConfig, err := OrderPaymentGatewayConfiguration(provider, lostOrder.TradeNo, true, false)
+	require.NoError(t, err)
+	assert.Equal(t, "old-activation-key", oldConfig[draftKey])
+
+	merchantInput := AlipayDirectMerchantInput{
+		AlipayDirectMerchant: AlipayDirectMerchant{Alias: "Payment recovery", AppId: "1234", SellerId: "5678", Enabled: true, Mode: AlipayDirectModeQR},
+		PrivateKey:           "original-merchant-private", AlipayPublicKey: "original-merchant-public",
+	}
+	merchant, err := SaveAlipayDirectMerchant(0, merchantInput)
+	require.NoError(t, err)
+	oldRevisionID := merchant.RevisionId
+	directOrder := AlipayDirectOrder{TradeNo: "direct-payment-recovery", UserId: 1, RequestHash: "direct-recovery", MerchantId: merchant.Id, RevisionId: oldRevisionID, Status: AlipayDirectStatusPending}
+	require.NoError(t, db.Create(&directOrder).Error)
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	available, err := HasAvailableAlipayDirectMerchant()
+	require.NoError(t, err)
+	assert.False(t, available)
+	merchants, err := ListAlipayDirectMerchants()
+	require.NoError(t, err)
+	require.Len(t, merchants, 1)
+	assert.True(t, merchants[0].CredentialUnavailable)
+	assert.False(t, merchants[0].Enabled)
+	merchantInput.PrivateKey, merchantInput.AlipayPublicKey = "replacement-merchant-private", "replacement-merchant-public"
+	merchant, err = SaveAlipayDirectMerchant(merchant.Id, merchantInput)
+	require.NoError(t, err)
+	assert.False(t, merchant.Enabled, "replacing inaccessible credentials requires a separate enable")
+	assert.NotEqual(t, oldRevisionID, merchant.RevisionId)
+	merchantInput.PrivateKey, merchantInput.AlipayPublicKey = "", ""
+	_, err = SaveAlipayDirectMerchant(merchant.Id, merchantInput)
+	require.NoError(t, err)
+	available, err = HasAvailableAlipayDirectMerchant()
+	require.NoError(t, err)
+	assert.True(t, available)
+	require.NoError(t, db.Take(&directOrder, directOrder.Id).Error)
+	assert.Equal(t, oldRevisionID, directOrder.RevisionId)
+	_, err = GetAlipayDirectCredentials(directOrder.RevisionId)
+	require.True(t, IsPaymentCredentialUnavailable(err))
+	t.Setenv("PAYMENT_CREDENTIAL_KEY", rootKey)
+	oldDirect, err := GetAlipayDirectCredentials(directOrder.RevisionId)
+	require.NoError(t, err)
+	assert.Equal(t, "original-merchant-private", oldDirect.PrivateKey)
 }
 
 func TestAlipayDirectDatabaseMatrix(t *testing.T) {

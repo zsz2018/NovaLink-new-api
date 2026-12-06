@@ -26,6 +26,7 @@ const runSchema = z
     device_id: z.string().min(1, { error: () => t('This field is required') }),
     flow_id: z.string(),
     mode: z.enum(['record', 'collect']),
+    record_target: z.enum(['primary', 'backup']),
   })
   .refine((value) => value.mode === 'record' || Boolean(value.flow_id), {
     path: ['flow_id'],
@@ -67,6 +68,7 @@ export function RunDialog(props: {
           ? (props.flow?.id ?? '')
           : (initialFlow?.id ?? initialFlows[0]?.id ?? ''),
       mode: initialMode,
+      record_target: 'primary',
     },
   })
   const setupHintID = useId()
@@ -80,6 +82,13 @@ export function RunDialog(props: {
   const site = props.state.config.sites.find(
     (item) => item.id === account?.site_id
   )
+  const backupOrigin = mode === 'record' ? site?.backup_origin : undefined
+  const recordingTarget = form.watch('record_target')
+  const recordTarget =
+    backupOrigin && recordingTarget === 'backup' ? 'backup' : undefined
+  useEffect(() => {
+    form.setValue('record_target', 'primary')
+  }, [account?.site_id, backupOrigin, form, mode])
   const setupQuery = useQuery({
     queryKey: [...monitorQueryKey, 'browser-setup'],
     queryFn: getMonitorBrowserSetup,
@@ -92,7 +101,7 @@ export function RunDialog(props: {
     meta: { errorToast: false },
   })
   const setup = setupQuery.isError ? undefined : setupQuery.data?.[deviceID]
-  const authorized = monitorSiteAuthorized(site, setup, mode)
+  const authorized = monitorSiteAuthorized(site, setup, mode, recordTarget)
   const setupBlocked = mode === 'record' && !setup?.sidebar_open
   let setupHint = t(
     'Waiting for browser status. Open the extension side panel or update the extension if no status appears.'
@@ -129,24 +138,27 @@ export function RunDialog(props: {
     }
   }, [account?.site_id, flowID, form, mode, props.state.config.flows])
   const mutation = useMutation({
-    mutationFn: (values: z.infer<typeof runSchema>) => createMonitorJob(values),
+    mutationFn: (request: Parameters<typeof createMonitorJob>[0]) =>
+      createMonitorJob(request),
     onSuccess: (job) => {
       void client.invalidateQueries({ queryKey: monitorQueryKey })
       props.onCreated(job.id)
       props.onClose()
     },
   })
+  let title = t('Run browser task')
+  let start = t('Start task')
+  if (props.mode === 'record') {
+    title = t('Configure flow in browser extension')
+    start = t('Start configuration task')
+  }
   return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (!open && !mutation.isPending) props.onClose()
       }}
-      title={
-        props.mode === 'record'
-          ? t('Configure flow in browser extension')
-          : t('Run browser task')
-      }
+      title={title}
       description={props.account?.name}
       footer={
         <>
@@ -163,9 +175,7 @@ export function RunDialog(props: {
             disabled={mutation.isPending || setupBlocked}
             aria-describedby={mode === 'record' ? setupHintID : undefined}
           >
-            {props.mode === 'record'
-              ? t('Start configuration task')
-              : t('Start task')}
+            {start}
           </Button>
         </>
       }
@@ -174,7 +184,16 @@ export function RunDialog(props: {
         <form
           id='monitor-run-form'
           onSubmit={form.handleSubmit((values) => {
-            if (!setupBlocked) mutation.mutate(values)
+            if (setupBlocked) return
+            const { record_target, ...request } = values
+            mutation.mutate({
+              ...request,
+              ...(request.mode === 'record' &&
+              backupOrigin &&
+              record_target === 'backup'
+                ? { record_target }
+                : {}),
+            })
           })}
           className='space-y-4'
         >
@@ -213,6 +232,13 @@ export function RunDialog(props: {
               ...flows.map((flow) => ({ value: flow.id, label: flow.name })),
             ]}
           />
+          {mode === 'collect' && flowID && flowID !== account?.flow_id && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t(
+                'This run uses a non-default flow. It will collect data without checking for token group changes.'
+              )}
+            </p>
+          )}
           {!props.mode && (
             <MonitorField
               control={form.control}
@@ -221,6 +247,27 @@ export function RunDialog(props: {
               options={[
                 { value: 'collect', label: t('Execute flow and collect') },
                 { value: 'record', label: t('Configure in browser extension') },
+              ]}
+            />
+          )}
+          {site && backupOrigin && (
+            <MonitorField
+              control={form.control}
+              name='record_target'
+              label={t('Recording target')}
+              options={[
+                {
+                  value: 'primary',
+                  label: t('Primary site ({{origin}})', {
+                    origin: site.origin,
+                  }),
+                },
+                {
+                  value: 'backup',
+                  label: t('Backup site ({{origin}})', {
+                    origin: backupOrigin,
+                  }),
+                },
               ]}
             />
           )}

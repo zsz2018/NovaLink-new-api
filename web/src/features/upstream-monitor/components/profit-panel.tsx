@@ -21,6 +21,7 @@ import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { monitorBindingConflicts } from '../lib/bindings'
 import { monitorGroupLabel } from '../lib/groups'
 import { latestMonitorSnapshots } from '../lib/jobs'
 import {
@@ -60,6 +61,7 @@ export function ProfitPanel(props: {
   const [order, setOrder] = useState('margin_desc')
   const [detail, setDetail] = useState<MonitorProfitDetailRequest | null>(null)
   const rows = props.state.profit_rows ?? []
+  const bindingConflicts = monitorBindingConflicts(props.state.config.bindings)
   const selection = resolveProfitSelection(rows, localGroup, upstreamKey)
   const groupRows = rows.filter(
     (row) => row.local_group === selection.localGroup
@@ -495,21 +497,22 @@ export function ProfitPanel(props: {
                                 {t('View snapshot')}
                               </Button>
                             )}
-                            {row.binding_id && (
-                              <Button
-                                variant='outline'
-                                size='sm'
-                                onClick={() =>
-                                  setDetail({
-                                    binding_id: row.binding_id ?? '',
-                                    local_group: row.local_group,
-                                    local_model: row.local_model,
-                                  })
-                                }
-                              >
-                                {t('Profit details')}
-                              </Button>
-                            )}
+                            {row.binding_id &&
+                              !bindingConflicts.has(row.channel_id) && (
+                                <Button
+                                  variant='outline'
+                                  size='sm'
+                                  onClick={() =>
+                                    setDetail({
+                                      binding_id: row.binding_id ?? '',
+                                      local_group: row.local_group,
+                                      local_model: row.local_model,
+                                    })
+                                  }
+                                >
+                                  {t('Profit details')}
+                                </Button>
+                              )}
                           </div>
                         )}
                       </div>

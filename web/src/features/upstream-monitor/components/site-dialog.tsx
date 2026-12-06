@@ -104,7 +104,7 @@ export function SiteDialog(props: {
             name='backup_origin'
             label={t('Backup website origin')}
             description={t(
-              'Optional. Used for collection when the primary site is unavailable.'
+              'Optional. You can select it when recording a flow. Collection can switch to it when the primary site is unavailable.'
             )}
           />
           <MonitorField

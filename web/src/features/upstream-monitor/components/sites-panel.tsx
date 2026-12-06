@@ -318,9 +318,15 @@ export function SitesPanel(props: {
           if (!open && !pending) setRemove(null)
         }}
         title={t('Delete upstream configuration?')}
-        desc={t(
-          'Deleting a site also removes its accounts, flows and channel bindings. Collection history is retained.'
-        )}
+        desc={
+          remove?.kind === 'account'
+            ? t(
+                'Deleting an account also removes its channel bindings and model sync policies. History is retained.'
+              )
+            : t(
+                'Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.'
+              )
+        }
         destructive
         isLoading={pending}
         handleConfirm={() => void deleteItem()}

@@ -28,12 +28,16 @@ func MonitorState() (map[string]any, error) {
 	if err := model.DB.Order("created_at desc, id desc").Limit(200).Find(&snapshots).Error; err != nil {
 		return nil, err
 	}
-	if err := model.DB.Select("id", "name", commonGroupColumnMonitor(), "models", "model_mapping").Find(&channels).Error; err != nil {
+	if err := model.DB.Select("id", "name", commonGroupColumnMonitor(), "models", "model_mapping", "channel_info", "status", "other_info").Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	channelRows := make([]map[string]any, 0, len(channels))
 	for _, channel := range channels {
-		channelRows = append(channelRows, map[string]any{"id": channel.Id, "name": channel.Name, "group": channel.Group, "models": channel.Models, "model_mapping": channel.ModelMapping})
+		channelRows = append(channelRows, map[string]any{
+			"id": channel.Id, "name": channel.Name, "group": channel.Group, "models": channel.Models,
+			"model_mapping": channel.ModelMapping, "status": channel.Status, "model_sync_single_key": !channel.ChannelInfo.IsMultiKey,
+			"model_sync_paused": channel.Status == common.ChannelStatusAutoDisabled && channel.GetOtherInfo()["status_reason"] == model.ChannelStatusReasonMonitorModelSync,
+		})
 	}
 	snapshotRows := make([]map[string]any, 0, len(snapshots))
 	for _, snapshot := range snapshots {
@@ -55,7 +59,15 @@ func MonitorState() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion}
+	events, err := monitorModelSyncHistory()
+	if err != nil {
+		return nil, err
+	}
+	confirmations, err := monitorSyncConfirmations(config)
+	if err != nil {
+		return nil, err
+	}
+	state := map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion, "model_sync_events": events, "model_sync_confirmations": confirmations}
 	if operating != nil {
 		state["operating_estimate"] = operating
 	}
@@ -116,6 +128,7 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 	for _, entry := range pricing.Entries {
 		entries[entry.ModelName] = entry
 	}
+	conflicts := monitorBindingConflicts(config.Bindings)
 	for _, ability := range abilities {
 		if selection != nil && (ability.Group != selection.LocalGroup || ability.Model != selection.LocalModel) {
 			continue
@@ -144,6 +157,11 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 				ratio = special
 			}
 			row := MonitorProfitRow{BindingID: binding.ID, LocalGroup: ability.Group, LocalRatio: ratio, ChannelID: channel.Id, ChannelName: channel.Name, AccountID: account.ID, SiteName: site.Name, UpstreamGroup: binding.UpstreamGroup, LocalModel: ability.Model, UpstreamModel: upstream, Status: "pending", Reason: "No confirmed complete upstream snapshot"}
+			if conflicts[binding.ChannelID] {
+				row.Reason = monitorBindingConflictReason
+				rows = append(rows, row)
+				continue
+			}
 			var matchedPrice *MonitorModelPrice
 			snapshot, exists := latest[account.ID]
 			if exists {

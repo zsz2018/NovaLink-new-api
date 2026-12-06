@@ -1,5 +1,48 @@
 package model
 
+import "gorm.io/gorm"
+
+const ChannelStatusReasonMonitorModelSync = "Upstream monitor confirmed an empty model list"
+
+// LockMonitorSyncChannel holds the channel row through the routing and audit writes.
+// The monitor transaction acquires SQLite's writer lock by claiming the job first.
+func LockMonitorSyncChannel(tx *gorm.DB, id int) (Channel, error) {
+	var channel Channel
+	err := lockForUpdate(tx).First(&channel, id).Error
+	return channel, err
+}
+
+// LockMonitorConfiguration serializes changes to the monitor's configuration.
+func LockMonitorConfiguration(tx *gorm.DB) (MonitorConfiguration, error) {
+	var stored MonitorConfiguration
+	err := lockForUpdate(tx).First(&stored, 1).Error
+	return stored, err
+}
+
+// QueueMonitorChannelRefresh publishes routing changes in the same transaction.
+func QueueMonitorChannelRefresh(tx *gorm.DB) error {
+	return bumpSyncTopic(tx, SyncTopicChannels)
+}
+
+type MonitorModelSyncEvent struct {
+	ID            int      `json:"id"`
+	PolicyID      string   `json:"policy_id" gorm:"type:varchar(64);index"`
+	ChannelID     int      `json:"channel_id"`
+	AccountID     string   `json:"account_id" gorm:"type:varchar(64)"`
+	TokenID       string   `json:"token_id" gorm:"type:varchar(32)"`
+	SnapshotID    string   `json:"snapshot_id" gorm:"type:varchar(64)"`
+	JobID         string   `json:"job_id" gorm:"type:varchar(64)"`
+	PreviousGroup string   `json:"previous_group" gorm:"type:varchar(128)"`
+	ObservedGroup string   `json:"observed_group" gorm:"type:varchar(128)"`
+	StatusBefore  int      `json:"status_before"`
+	StatusAfter   int      `json:"status_after"`
+	Action        string   `json:"action" gorm:"type:varchar(16)"`
+	Reason        string   `json:"reason" gorm:"type:varchar(255)"`
+	Added         LongText `json:"-"`
+	Removed       LongText `json:"-"`
+	CreatedAt     int64    `json:"created_at"`
+}
+
 // Upstream monitor secrets and frozen execution inputs never appear in JSON.
 // Business JSON uses TEXT so the same schema works on all primary databases.
 type MonitorConfiguration struct {
@@ -24,24 +67,26 @@ type MonitorDevice struct {
 }
 
 type MonitorJob struct {
-	ID            string   `json:"id" gorm:"type:varchar(64);primaryKey"`
-	AccountID     string   `json:"account_id" gorm:"type:varchar(64);index"`
-	DeviceID      string   `json:"device_id" gorm:"type:varchar(64);index"`
-	FlowID        string   `json:"flow_id" gorm:"type:varchar(64)"`
-	Mode          string   `json:"mode" gorm:"type:varchar(16)"`
-	Status        string   `json:"status" gorm:"type:varchar(32);index"`
-	Control       string   `json:"control" gorm:"type:varchar(32)"`
-	Step          int      `json:"step"`
-	Message       string   `json:"message" gorm:"type:text"`
-	Complete      bool     `json:"complete"`
-	ConfigVersion int64    `json:"config_version"`
-	FlowRevision  int64    `json:"flow_revision"`
-	Frozen        LongText `json:"-"`
-	LeaseHash     string   `json:"-" gorm:"type:varchar(64)"`
-	LeaseUntil    int64    `json:"lease_until"`
-	RecordedSteps LongText `json:"-"`
-	CreatedAt     int64    `json:"created_at" gorm:"index"`
-	UpdatedAt     int64    `json:"updated_at"`
+	ID                 string   `json:"id" gorm:"type:varchar(64);primaryKey"`
+	AccountID          string   `json:"account_id" gorm:"type:varchar(64);index"`
+	DeviceID           string   `json:"device_id" gorm:"type:varchar(64);index"`
+	FlowID             string   `json:"flow_id" gorm:"type:varchar(64)"`
+	Mode               string   `json:"mode" gorm:"type:varchar(16)"`
+	Status             string   `json:"status" gorm:"type:varchar(32);index"`
+	Control            string   `json:"control" gorm:"type:varchar(32)"`
+	Step               int      `json:"step"`
+	Message            string   `json:"message" gorm:"type:text"`
+	Complete           bool     `json:"complete"`
+	ConfigVersion      int64    `json:"config_version"`
+	FlowRevision       int64    `json:"flow_revision"`
+	Frozen             LongText `json:"-"`
+	LeaseHash          string   `json:"-" gorm:"type:varchar(64)"`
+	LeaseUntil         int64    `json:"lease_until"`
+	RecordedSteps      LongText `json:"-"`
+	ModelSyncPending   *bool    `json:"-" gorm:"index"`
+	ModelSyncStartedAt int64    `json:"-"`
+	CreatedAt          int64    `json:"created_at" gorm:"index"`
+	UpdatedAt          int64    `json:"updated_at"`
 }
 
 type MonitorSnapshot struct {

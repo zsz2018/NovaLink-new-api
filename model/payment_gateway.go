@@ -80,7 +80,10 @@ func PaymentGatewayActiveConfiguration(provider string) (PaymentGatewayConfigura
 		return PaymentGatewayConfiguration{}, ErrPaymentGatewayUnavailable
 	}
 	values, err := readPaymentGatewayRevision(DB, provider, id)
-	return PaymentGatewayConfiguration{RevisionID: id, Values: values}, err
+	if err != nil {
+		return PaymentGatewayConfiguration{}, err
+	}
+	return PaymentGatewayConfiguration{RevisionID: id, Values: values}, nil
 }
 
 func PaymentGatewayDraft(provider string) (map[string]string, error) {
@@ -109,6 +112,14 @@ func readPaymentGatewayDraft(db *gorm.DB, provider string) (map[string]string, e
 	}
 	for _, row := range rows {
 		values[row.Key] = row.Value
+	}
+	var legacyCount int64
+	if err := paymentCredentialDB(db).Model(&Option{}).Where(paymentCredentialOptionKeys).
+		Where(clause.IN{Column: clause.Column{Name: "key"}, Values: optionKeyValues(keys)}).Count(&legacyCount).Error; err != nil {
+		return nil, errPaymentCredentialStore
+	}
+	if legacyCount != 0 {
+		return nil, ErrPaymentCredentialKey
 	}
 	credentials, err := readPaymentCredentialOptionsFor(db, keys)
 	if err != nil {
@@ -181,22 +192,6 @@ func (row paymentGatewayRevision) decrypt() (map[string]string, error) {
 	return values, nil
 }
 
-func validateStoredPaymentGatewayRevisions(db *gorm.DB) error {
-	var revisions []paymentGatewayRevision
-	result := db.Session(&gorm.Session{NewDB: true}).FindInBatches(&revisions, 100, func(_ *gorm.DB, _ int) error {
-		for _, row := range revisions {
-			if paymentGatewayOptions[row.Provider] == nil {
-				return errPaymentCredentialData
-			}
-			if _, err := row.decrypt(); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return result.Error
-}
-
 func lockPaymentGatewayState(tx *gorm.DB, provider string) (Option, error) {
 	row := Option{Key: paymentGatewayOptionKey(provider)}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
@@ -216,6 +211,11 @@ func ActivatePaymentGateway(provider string, validate func(map[string]string) er
 	err := DB.Take(&state, commonKeyCol+" = ?", paymentGatewayOptionKey(provider)).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
+	}
+	if id := paymentGatewayRevisionID(state); id > 0 {
+		if _, err := readPaymentGatewayRevision(DB, provider, id); err != nil {
+			return err
+		}
 	}
 	draft, err := PaymentGatewayDraft(provider)
 	if err != nil {
@@ -253,8 +253,9 @@ func setPaymentGatewayConfiguration(provider string, validated map[string]string
 		if !maps.Equal(draft, validated) {
 			return ErrPaymentGatewayChanged
 		}
-		if paymentGatewayRevisionID(row) > 0 {
-			return nil
+		if id := paymentGatewayRevisionID(row); id > 0 {
+			_, err := readPaymentGatewayRevision(tx, provider, id)
+			return err
 		}
 		id, err := savePaymentGatewayRevision(tx, provider, validated)
 		if err != nil {
@@ -283,6 +284,11 @@ func insertManagedPaymentOrder(provider string, configID int, order any) error {
 		}
 		if paymentGatewayRevisionID(row) != configID {
 			return ErrPaymentGatewayUnavailable
+		}
+		if _, err := readPaymentGatewayRevision(tx, provider, configID); IsPaymentCredentialUnavailable(err) {
+			return ErrPaymentGatewayUnavailable
+		} else if err != nil {
+			return err
 		}
 		return tx.Create(order).Error
 	})
@@ -410,15 +416,30 @@ func ClearPaymentGatewayConfig(provider string) error {
 		if err != nil {
 			return err
 		}
-		if paymentGatewayRevisionID(row) > 0 {
-			return ErrPaymentGatewayMustStop
+		if id := paymentGatewayRevisionID(row); id > 0 {
+			_, err := readPaymentGatewayRevision(tx, provider, id)
+			if err == nil {
+				return ErrPaymentGatewayMustStop
+			}
+			if !IsPaymentCredentialUnavailable(err) {
+				return err
+			}
 		}
 		current, err := readPaymentGatewayDraft(tx, provider)
-		if err != nil {
+		switch {
+		case IsPaymentCredentialUnavailable(err) || err == nil && !PaymentCredentialKeyConfigured():
+			// No trustworthy draft can be archived. Fence unversioned orders
+			// against future credentials without replacing an existing archive.
+			legacy := Option{Key: paymentGatewayOptionPrefix + provider + ".legacy", Value: "none"}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&legacy).Error; err != nil {
+				return err
+			}
+		case err != nil:
 			return err
-		}
-		if err := archiveLegacyPaymentGateway(tx, provider, current); err != nil {
-			return err
+		default:
+			if err := archiveLegacyPaymentGateway(tx, provider, current); err != nil {
+				return err
+			}
 		}
 		var credentials []string
 		for _, key := range keys {
@@ -443,6 +464,11 @@ func ClearPaymentGatewayConfig(provider string) error {
 		}
 		if err := ClearPaymentCredentialOptionsTx(tx, credentials); err != nil {
 			return err
+		}
+		if len(credentials) > 0 {
+			if err := paymentCredentialDB(tx).Where(clause.IN{Column: clause.Column{Name: "key"}, Values: optionKeyValues(credentials)}).Delete(&Option{}).Error; err != nil {
+				return errPaymentCredentialStore
+			}
 		}
 		return tx.Model(&row).Update("value", "stopped:"+common.GetUUID()).Error
 	})

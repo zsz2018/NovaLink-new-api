@@ -161,6 +161,9 @@ func GetMonitorProfitDetail(selection MonitorProfitSelection) (MonitorProfitDeta
 		return MonitorProfitDetail{}, errors.New("Procurement route is no longer available")
 	}
 	binding := config.Bindings[index]
+	if monitorBindingConflicts(config.Bindings)[binding.ChannelID] {
+		return MonitorProfitDetail{}, errors.New(monitorBindingConflictReason)
+	}
 	config.Bindings = []MonitorBinding{binding}
 	var snapshots []model.MonitorSnapshot
 	if err := model.DB.Where("account_id = ? AND confirmed = ? AND complete = ?", binding.AccountID, true, true).Order("created_at desc, id desc").Limit(1).Find(&snapshots).Error; err != nil {

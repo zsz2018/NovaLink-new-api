@@ -70,6 +70,7 @@ export type Merchant = Omit<MerchantInput, 'private_key' | 'public_key'> & {
   id: number
   archived: boolean
   key_configured: boolean
+  credential_unavailable?: boolean
   pending_fen?: number
   paid_today_fen?: number
   used_today_fen?: number
@@ -83,11 +84,13 @@ export function AlipayMerchantDialog(props: {
 }) {
   const { t } = useTranslation()
   const formId = useId()
+  const credentialUnavailable = props.merchant?.credential_unavailable === true
   const form = useForm<MerchantForm>({
     resolver: zodResolver(merchantSchema),
     defaultValues: props.merchant
       ? {
           ...props.merchant,
+          enabled: props.merchant.enabled && !credentialUnavailable,
           max_order: (props.merchant.max_order_fen / 100).toFixed(2),
           daily_limit: (props.merchant.daily_limit_fen / 100).toFixed(2),
           private_key: '',
@@ -114,11 +117,10 @@ export function AlipayMerchantDialog(props: {
     { value: 'qr', label: t('Alipay QR checkout') },
     { value: 'embedded', label: t('Embedded Alipay checkout') },
   ]
+  const needsKeys = !props.merchant?.key_configured
   const onSubmit = form.handleSubmit(async (values) => {
     if (
-      (!props.merchant?.key_configured ||
-        values.private_key ||
-        values.public_key) &&
+      (needsKeys || values.private_key || values.public_key) &&
       (!values.private_key || !values.public_key)
     ) {
       form.setError(!values.private_key ? 'private_key' : 'public_key', {
@@ -265,10 +267,20 @@ export function AlipayMerchantDialog(props: {
                       <Switch
                         checked={field.value}
                         onCheckedChange={field.onChange}
-                        disabled={!!props.merchant && name === 'sandbox'}
+                        disabled={
+                          (credentialUnavailable && name === 'enabled') ||
+                          (!!props.merchant && name === 'sandbox')
+                        }
                       />
                     </FormControl>
                   </div>
+                  {credentialUnavailable && name === 'enabled' && (
+                    <FormDescription>
+                      {t(
+                        'Save both replacement keys before enabling this merchant.'
+                      )}
+                    </FormDescription>
+                  )}
                   <FormMessage />
                 </FormItem>
               )}
@@ -341,11 +353,12 @@ export function AlipayMerchantDialog(props: {
                     <Textarea
                       {...field}
                       className='font-mono'
+                      aria-required={needsKeys}
                       autoComplete='off'
                       spellCheck={false}
                     />
                   </FormControl>
-                  {props.merchant?.key_configured && (
+                  {!needsKeys && (
                     <FormDescription>
                       {t('Leave both fields blank to keep the current keys.')}
                     </FormDescription>

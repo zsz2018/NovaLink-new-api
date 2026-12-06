@@ -73,28 +73,9 @@ func monitorBackupFlow(flow MonitorFlow, site MonitorSite) (MonitorFlow, error) 
 	if err := validateMonitorExtraction(flow.Extraction, site); err != nil {
 		return MonitorFlow{}, err
 	}
-	encoded, err := common.Marshal(flow)
+	backup, err := remapMonitorFlow(flow, site.Origin, backupSite.Origin)
 	if err != nil {
 		return MonitorFlow{}, err
-	}
-	var backup MonitorFlow
-	if err := common.Unmarshal(encoded, &backup); err != nil {
-		return MonitorFlow{}, err
-	}
-	monitorBackupSteps(backup.Steps, site.Origin, backupSite.Origin)
-	if backup.Login != nil {
-		backup.Login.URL = monitorBackupURL(backup.Login.URL, site.Origin, backupSite.Origin)
-		monitorBackupSteps(backup.Login.Steps, site.Origin, backupSite.Origin)
-		if backup.Login.Success != nil {
-			backup.Login.Success.URL = monitorBackupURL(backup.Login.Success.URL, site.Origin, backupSite.Origin)
-		}
-	}
-	for i := range backup.Extraction.Requests {
-		rule := &backup.Extraction.Requests[i]
-		rule.URL = monitorBackupURL(rule.URL, site.Origin, backupSite.Origin)
-		for j := range rule.PageURLs {
-			rule.PageURLs[j] = monitorBackupURL(rule.PageURLs[j], site.Origin, backupSite.Origin)
-		}
 	}
 	if err := validateMonitorFlowSteps(backup, backupSite); err != nil {
 		return MonitorFlow{}, err
@@ -103,6 +84,130 @@ func monitorBackupFlow(flow MonitorFlow, site MonitorSite) (MonitorFlow, error) 
 		return MonitorFlow{}, err
 	}
 	return backup, nil
+}
+
+// Copy the flow before rewriting structured URL fields in either direction.
+func remapMonitorFlow(flow MonitorFlow, from, to string) (MonitorFlow, error) {
+	encoded, err := common.Marshal(flow)
+	if err != nil {
+		return MonitorFlow{}, err
+	}
+	var backup MonitorFlow
+	if err := common.Unmarshal(encoded, &backup); err != nil {
+		return MonitorFlow{}, err
+	}
+	monitorBackupSteps(backup.Steps, from, to)
+	if backup.Login != nil {
+		backup.Login.URL = monitorBackupURL(backup.Login.URL, from, to)
+		monitorBackupSteps(backup.Login.Steps, from, to)
+		if backup.Login.Success != nil {
+			backup.Login.Success.URL = monitorBackupURL(backup.Login.Success.URL, from, to)
+		}
+	}
+	if backup.Extraction != nil {
+		for i := range backup.Extraction.Requests {
+			rule := &backup.Extraction.Requests[i]
+			rule.URL = monitorBackupURL(rule.URL, from, to)
+			for j := range rule.PageURLs {
+				rule.PageURLs[j] = monitorBackupURL(rule.PageURLs[j], from, to)
+			}
+		}
+	}
+	return backup, nil
+}
+
+// A token preview can only replace the optional list rule and its classified
+// GET bindings. All other requests and mappings remain part of the core.
+func splitMonitorExtraction(extraction *MonitorExtraction) (MonitorExtraction, []MonitorRequestRule) {
+	core := *extraction
+	core.TokenList = nil
+	core.Requests = nil
+	var tokens []MonitorRequestRule
+	for _, rule := range extraction.Requests {
+		if monitorTokenListRequest(extraction, rule) {
+			tokens = append(tokens, rule)
+		} else {
+			core.Requests = append(core.Requests, rule)
+		}
+	}
+	return core, tokens
+}
+
+func validateMonitorTokenPreview(preview MonitorTokenPreview, execution MonitorExecution, since, now int64, secrets []string) error {
+	if preview.ExecutionOrigin != execution.Site.Origin {
+		return errors.New("Invalid monitor execution origin")
+	}
+	if preview.AccountID == "" || len(preview.AccountID) > 255 || preview.AccountID != execution.Account.ExternalID {
+		return errors.New("Captured account identity does not match the configured account")
+	}
+	invalid := errors.New("Invalid monitor token list preview evidence")
+	if len(preview.Sources) == 0 || len(preview.Sources) > 300 {
+		return invalid
+	}
+	if err := validateMonitorSecretFields(preview.AccountID, secrets); err != nil {
+		return invalid
+	}
+
+	type proofRequest struct {
+		rule      MonitorRequestRule
+		tokenList bool
+		pages     map[string]bool
+	}
+	extraction := execution.Flow.Extraction
+	requests := make(map[string]proofRequest)
+	for _, rule := range extraction.Requests {
+		tokenList := monitorTokenListRequest(extraction, rule)
+		origin, _ := monitorOrigin(rule.URL)
+		if !tokenList && !monitorAccountProofRequest(extraction, rule) {
+			continue
+		}
+		if origin != execution.Site.Origin || rule.Method != "GET" || len(rule.PageURLs) == 0 {
+			if tokenList {
+				return invalid
+			}
+			continue
+		}
+		pages := make(map[string]bool, len(rule.PageURLs))
+		for _, page := range rule.PageURLs {
+			pageOrigin, _ := monitorOrigin(page)
+			if pageOrigin == execution.Site.Origin {
+				pages[page] = false
+			}
+		}
+		if len(pages) == len(rule.PageURLs) {
+			requests[rule.ID] = proofRequest{rule, tokenList, pages}
+		}
+	}
+	for _, source := range preview.Sources {
+		request, exists := requests[source.RequestID]
+		if !exists || source.Method != request.rule.Method || source.URL != request.rule.URL ||
+			source.CapturedAt <= 0 || source.CapturedAt < since || source.CapturedAt > now+300 || !monitorSyncGroup(source.Group) {
+			return invalid
+		}
+		page, err := monitorCollectionPage(source.PageURL, execution.Site, request.tokenList)
+		if _, bound := request.pages[page]; err != nil || !bound {
+			return invalid
+		}
+		if err := validateMonitorSecretFields([]any{source.PageURL, source.Group}, secrets); err != nil {
+			return invalid
+		}
+		request.pages[page] = true
+	}
+	accountCovered := false
+	for _, request := range requests {
+		covered := true
+		for _, seen := range request.pages {
+			covered = covered && seen
+		}
+		if request.tokenList && !covered {
+			return invalid
+		}
+		accountCovered = accountCovered || !request.tokenList && covered
+	}
+	if !accountCovered {
+		return invalid
+	}
+	return nil
 }
 
 // SaveMonitorBrowserFlow grants an active browser recording only the right to
@@ -158,15 +263,56 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 	if config.Accounts[accountIndex].SiteID != execution.Site.ID {
 		return flow, ErrMonitorConflict
 	}
-	// Previously verified mappings remain valid when only page actions or login
-	// configuration change. Compare before normalizing the request's page URLs,
-	// and require agreement with both the frozen task and current configuration.
-	retainVerifiedMappings := index >= 0 && job.FlowRevision > 0 && execution.Flow.Revision == job.FlowRevision &&
-		flow.Extraction != nil && reflect.DeepEqual(flow.Extraction, execution.Flow.Extraction) &&
-		reflect.DeepEqual(flow.Extraction, config.Flows[index].Extraction) &&
-		config.Accounts[accountIndex].ExternalID != "" &&
-		config.Accounts[accountIndex].ExternalID == execution.Account.ExternalID
-	if (request.Preview == nil && !retainVerifiedMappings) || (request.Preview != nil && !request.Preview.Complete) {
+	var primarySite MonitorSite
+	if execution.RecordTarget == "backup" {
+		// An edit to the site's origins or account while this task was open
+		// must not redirect publication of the task's verified draft.
+		if config.Version != job.ConfigVersion {
+			return flow, ErrMonitorConflict
+		}
+		for _, site := range config.Sites {
+			if site.ID == execution.Site.ID {
+				primarySite = site
+				break
+			}
+		}
+		if primarySite.BackupOrigin != execution.Site.Origin {
+			return flow, ErrMonitorConflict
+		}
+	}
+	if request.Preview != nil && request.TokenPreview != nil {
+		return flow, errors.New("Provide only one monitor flow preview")
+	}
+	// Compare before page URL normalization, against both the task and the
+	// current revision. Page steps and the protected login may still be edited.
+	retainCore, tokenChanged, hasToken := false, false, false
+	if index >= 0 && job.FlowRevision > 0 && execution.Flow.Revision == job.FlowRevision &&
+		flow.Extraction != nil && execution.Flow.Extraction != nil && config.Flows[index].Extraction != nil &&
+		execution.Account.ExternalID != "" && execution.Account.ExternalID == config.Accounts[accountIndex].ExternalID {
+		current := config.Flows[index]
+		if execution.RecordTarget == "backup" {
+			current, err = remapMonitorFlow(current, primarySite.Origin, execution.Site.Origin)
+			if err != nil {
+				return flow, err
+			}
+		}
+		proposedCore, proposedTokens := splitMonitorExtraction(flow.Extraction)
+		frozenCore, frozenTokens := splitMonitorExtraction(execution.Flow.Extraction)
+		currentCore, currentTokens := splitMonitorExtraction(current.Extraction)
+		retainCore = reflect.DeepEqual(proposedCore, frozenCore) && reflect.DeepEqual(proposedCore, currentCore)
+		tokenChanged = !reflect.DeepEqual(proposedTokens, frozenTokens) || !reflect.DeepEqual(proposedTokens, currentTokens) ||
+			!reflect.DeepEqual(flow.Extraction.TokenList, execution.Flow.Extraction.TokenList) || !reflect.DeepEqual(flow.Extraction.TokenList, current.Extraction.TokenList)
+		hasToken = len(proposedTokens) != 0
+	}
+	needsTokenPreview := retainCore && tokenChanged && hasToken
+	if request.TokenPreview != nil && !needsTokenPreview {
+		return flow, errors.New("Preview the complete structured result before saving mappings")
+	}
+	if needsTokenPreview && request.TokenPreview == nil {
+		return flow, errors.New("Preview the complete token list before saving its mapping")
+	}
+	if request.TokenPreview == nil && ((request.Preview == nil && !(retainCore && execution.RecordTarget == "")) ||
+		(request.Preview != nil && !request.Preview.Complete)) {
 		return flow, errors.New("Preview the complete structured result before saving mappings")
 	}
 	if flow.Extraction == nil {
@@ -178,7 +324,7 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 			return flow, errors.New("Associate each selected request with its source page before saving")
 		}
 		for j, raw := range rule.PageURLs {
-			page, err := monitorCollectionPage(raw, execution.Site)
+			page, err := monitorCollectionPage(raw, execution.Site, monitorTokenListRequest(flow.Extraction, *rule))
 			if err != nil {
 				return flow, err
 			}
@@ -204,14 +350,30 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 	// Include the frozen credential when an account password changed during the
 	// task. Neither the current nor the old password may become workflow text.
 	secrets["task_password"] = execution.Account.Password
-	if err := validateMonitorFlowSecrets(flow, slices.Collect(maps.Values(secrets))); err != nil {
+	passwords := slices.Collect(maps.Values(secrets))
+	if err := validateMonitorFlowSecrets(flow, passwords); err != nil {
 		return flow, err
 	}
+	if request.TokenPreview != nil {
+		if err := validateMonitorExtraction(flow.Extraction, execution.Site); err != nil {
+			return flow, err
+		}
+		if err := validateMonitorTokenPreview(*request.TokenPreview, execution, job.CreatedAt, now, passwords); err != nil {
+			return flow, err
+		}
+	}
 	flow.Revision++
+	storedFlow := flow
+	if execution.RecordTarget == "backup" {
+		storedFlow, err = remapMonitorFlow(flow, execution.Site.Origin, primarySite.Origin)
+		if err != nil {
+			return flow, err
+		}
+	}
 	if index < 0 {
-		config.Flows = append(config.Flows, flow)
+		config.Flows = append(config.Flows, storedFlow)
 	} else {
-		config.Flows[index] = flow
+		config.Flows[index] = storedFlow
 	}
 	sites, err := validateMonitorConfigStructure(config)
 	if err != nil {
@@ -221,11 +383,11 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 	// Validate this recording against the current site without rewriting or
 	// admitting the unrelated extraction rules for execution.
 	site := sites[flow.SiteID]
-	if err := validateMonitorExtraction(flow.Extraction, site); err != nil {
+	if err := validateMonitorExtraction(storedFlow.Extraction, site); err != nil {
 		return flow, err
 	}
 	if site.BackupOrigin != "" {
-		if _, err := monitorBackupFlow(flow, site); err != nil {
+		if _, err := monitorBackupFlow(storedFlow, site); err != nil {
 			return flow, err
 		}
 	}

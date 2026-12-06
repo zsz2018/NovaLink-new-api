@@ -219,6 +219,9 @@ func LoadOptionsFromDatabase() error {
 		}
 	}
 	applyPasskeyDomainOptions(passkeyOptions)
+	if IsPaymentCredentialUnavailable(credentialErr) {
+		return nil // Payment settings already failed closed; unrelated options did sync.
+	}
 	return credentialErr
 }
 

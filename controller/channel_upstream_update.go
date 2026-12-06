@@ -358,6 +358,10 @@ func sendFetchModelsRequest(method string, requestURL string, channel *model.Cha
 	if err != nil {
 		return nil, err
 	}
+	return doFetchModelsRequest(request, channel, headers, false)
+}
+
+func doFetchModelsRequest(request *http.Request, channel *model.Channel, headers http.Header, forbidRedirects bool) (*http.Response, error) {
 	for name, values := range headers {
 		for _, value := range values {
 			request.Header.Add(name, value)
@@ -370,6 +374,11 @@ func sendFetchModelsRequest(method string, requestURL string, channel *model.Cha
 	client, err := service.GetHttpClientWithProxySettings(setting.Proxy, setting)
 	if err != nil {
 		return nil, err
+	}
+	if forbidRedirects {
+		local := *client
+		local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return local.Do(request)
 	}
 	return client.Do(request)
 }

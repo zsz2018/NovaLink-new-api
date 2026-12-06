@@ -104,6 +104,36 @@ function renderProfitDetails(row: MonitorProfitRow) {
 }
 
 describe('profit comparisons', () => {
+  test('an unresolved upstream conflict cannot open purchase cost details', () => {
+    const state = stateWithRows([
+      {
+        ...baseRow,
+        binding_id: 'first',
+        status: 'pending',
+        cost: null,
+        profit: null,
+        margin: null,
+      },
+    ])
+    const first = {
+      id: 'first',
+      channel_id: baseRow.channel_id,
+      account_id: baseRow.account_id,
+      upstream_group: baseRow.upstream_group,
+      local_model: '',
+      upstream_model: '',
+    }
+    state.config.bindings = [
+      first,
+      { ...first, id: 'second', account_id: 'account-b' },
+    ]
+    render(<ProfitPanel state={state} onSnapshot={vi.fn()} />)
+    expect(screen.getByText(baseRow.local_model)).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Profit details' })
+    ).not.toBeInTheDocument()
+  })
+
   test('operating profit appears beside gross margin and unknown net results sort last', async () => {
     const user = userEvent.setup()
     const state = stateWithRows([
@@ -506,6 +536,44 @@ describe('profit comparisons', () => {
     )
   })
 
+  test('the model sync tab shows history and opens cost bindings on demand', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: stateWithRows([baseRow]) },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <UpstreamMonitor />
+      </QueryClientProvider>
+    )
+    try {
+      await user.click(
+        await screen.findByRole('tab', { name: 'Channel model sync' })
+      )
+      const history = within(screen.getByRole('tabpanel'))
+      expect(history.getByRole('table')).toBeVisible()
+      expect(history.getByText('No model sync records yet.')).toBeVisible()
+      expect(
+        history.queryByRole('columnheader', { name: 'Upstream token ID' })
+      ).not.toBeInTheDocument()
+      await user.click(
+        screen.getByRole('button', { name: 'Channel cost bindings' })
+      )
+      const bindings = within(
+        screen.getByRole('dialog', { name: 'Channel cost bindings' })
+      )
+      expect(
+        bindings.getByRole('columnheader', { name: 'Upstream token ID' })
+      ).toBeVisible()
+    } finally {
+      view.unmount()
+      client.clear()
+    }
+  })
+
   test('the desktop comparison stays within its tab and refresh precedes the channel bindings drawer', async () => {
     const user = userEvent.setup()
     vi.spyOn(api, 'get').mockResolvedValue({
@@ -543,7 +611,7 @@ describe('profit comparisons', () => {
         name: 'Channel cost bindings',
       })
       expect(drawer).toHaveAttribute('data-side', 'right')
-      expect(drawer).toHaveClass('w-full', 'sm:w-[90vw]', 'sm:max-w-7xl')
+      expect(drawer).toHaveClass('w-full', 'sm:w-[95vw]', 'sm:max-w-[96rem]')
       expect(bindings).toHaveAttribute('aria-expanded', 'true')
       expect(
         within(drawer).getByRole('button', { name: 'Add binding' })

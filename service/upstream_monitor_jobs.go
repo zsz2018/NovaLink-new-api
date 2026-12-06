@@ -167,6 +167,9 @@ func CreateMonitorJob(request MonitorJobRequest) (*model.MonitorJob, error) {
 	if !slices.Contains([]string{"collect", "record"}, request.Mode) {
 		return nil, errors.New("Invalid monitor job mode")
 	}
+	if request.RecordTarget != "" && (request.Mode != "record" || request.RecordTarget != "backup") {
+		return nil, errors.New("Invalid monitor recording target")
+	}
 	config, err := GetMonitorConfig()
 	if err != nil {
 		return nil, err
@@ -234,7 +237,25 @@ func CreateMonitorJob(request MonitorJobRequest) (*model.MonitorJob, error) {
 	account.Password = secrets["password:"+account.ID]
 	account.ClearPassword = false
 	account.OfficialEstimate = nil // Comparison settings never enter browser tasks, including their frozen inputs.
-	execution := MonitorExecution{Mode: request.Mode, Site: site, Account: account, Flow: flow}
+	execution := MonitorExecution{Mode: request.Mode, Site: site, Account: account, Flow: flow, RecordTarget: request.RecordTarget}
+	if request.RecordTarget == "backup" {
+		backup, err := monitorBackupSite(site)
+		if err != nil || request.recordOrigin != "" && backup.Origin != request.recordOrigin {
+			return nil, errors.New("Invalid monitor recording target")
+		}
+		execution.Flow, err = remapMonitorFlow(flow, site.Origin, backup.Origin)
+		if err != nil {
+			return nil, err
+		}
+		execution.Site = backup
+	}
+	if request.Mode == "collect" && flow.ID == account.FlowID {
+		for _, binding := range config.Bindings {
+			if binding.AccountID == account.ID && binding.ModelSync != nil && !slices.Contains(execution.ModelSyncTokenIDs, binding.ModelSync.TokenID) {
+				execution.ModelSyncTokenIDs = append(execution.ModelSyncTokenIDs, binding.ModelSync.TokenID)
+			}
+		}
+	}
 	encoded, err := common.Marshal(execution)
 	if err != nil {
 		return nil, err
@@ -245,6 +266,9 @@ func CreateMonitorJob(request MonitorJobRequest) (*model.MonitorJob, error) {
 	}
 	now := common.GetTimestamp()
 	job := &model.MonitorJob{ID: monitorID("job_"), AccountID: account.ID, DeviceID: device.ID, FlowID: flow.ID, Mode: request.Mode, Status: "queued", ConfigVersion: config.Version, FlowRevision: flow.Revision, Frozen: model.LongText(frozen), CreatedAt: now, UpdatedAt: now}
+	if len(execution.ModelSyncTokenIDs) != 0 {
+		job.ModelSyncStartedAt = time.Now().UnixNano()
+	}
 	if err := model.DB.Create(job).Error; err != nil {
 		return nil, err
 	}
@@ -335,10 +359,21 @@ func ControlMonitorJob(id, action string) (*model.MonitorJob, error) {
 		}
 	case "retry":
 		flowID := job.FlowID
-		if job.Mode == "record" && job.FlowRevision == 0 {
-			flowID = ""
+		request := MonitorJobRequest{AccountID: job.AccountID, DeviceID: job.DeviceID, FlowID: flowID, Mode: job.Mode}
+		if job.Mode == "record" {
+			if job.FlowRevision == 0 {
+				request.FlowID = ""
+			}
+			execution, err := monitorExecution(&job)
+			if err != nil {
+				return nil, err
+			}
+			request.RecordTarget = execution.RecordTarget
+			if request.RecordTarget == "backup" {
+				request.recordOrigin = execution.Site.Origin
+			}
 		}
-		return CreateMonitorJob(MonitorJobRequest{AccountID: job.AccountID, DeviceID: job.DeviceID, FlowID: flowID, Mode: job.Mode})
+		return CreateMonitorJob(request)
 	default:
 		return nil, errors.New("Invalid monitor control action")
 	}

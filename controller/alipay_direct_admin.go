@@ -40,8 +40,15 @@ func GetAlipayDirectAdmin(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, gin.H{"enabled": settings.Enabled, "price": settings.Price, "min_topup": settings.MinTopUp,
-		"query_delay_minutes": settings.EffectiveQueryDelayMinutes(), "key_configured": model.PaymentCredentialKeyConfigured(), "merchants": merchants})
+	keyConfigured := model.PaymentCredentialKeyConfigured()
+	unavailable, available := false, false
+	for _, merchant := range merchants {
+		unavailable = unavailable || !merchant.Archived && merchant.CredentialUnavailable
+		available = available || merchant.Enabled && !merchant.Archived && !merchant.Sandbox
+	}
+	common.ApiSuccess(c, gin.H{"enabled": settings.Enabled && keyConfigured && (!unavailable || available), "price": settings.Price, "min_topup": settings.MinTopUp,
+		"query_delay_minutes": settings.EffectiveQueryDelayMinutes(), "key_configured": keyConfigured,
+		"credential_unavailable": unavailable, "merchants": merchants})
 }
 
 func UpdateAlipayDirectAdmin(c *gin.Context) {

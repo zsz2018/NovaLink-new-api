@@ -1,9 +1,10 @@
 package model
 
 import (
-	"crypto/cipher"
-	"os"
+	"errors"
+	"slices"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -15,14 +16,19 @@ func VerifyPaymentCredentialStorage() error {
 	return initializePaymentCredentialStorage(DB, false)
 }
 
-// On the master the marker and option migration commit together. The first
-// write takes SQLite's writer lock before reading the legacy options.
-// Other nodes only verify the committed format and their local encryption key.
+// Archived revisions are opened only when their original orders are handled.
+// An unreadable payment credential must not prevent the rest of the site from
+// starting. Structural and database errors still fail this migration.
 func initializePaymentCredentialStorage(db *gorm.DB, master bool) error {
-	if os.Getenv("PAYMENT_CREDENTIAL_KEY") != "" && !PaymentCredentialKeyConfigured() {
-		return ErrPaymentCredentialKey
+	err := migratePaymentCredentialStorage(paymentCredentialDB(db), master)
+	if IsPaymentCredentialUnavailable(err) {
+		common.SysError(common.LogText("Payment credentials could not be loaded; affected payment methods are unavailable"))
+		return nil
 	}
-	db = paymentCredentialDB(db)
+	return err
+}
+
+func migratePaymentCredentialStorage(db *gorm.DB, master bool) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		if master {
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&paymentCredentialOption{Name: paymentCredentialStorageVersion, Ciphertext: "0"}).Error; err != nil {
@@ -35,7 +41,10 @@ func initializePaymentCredentialStorage(db *gorm.DB, master bool) error {
 		}
 		var marker paymentCredentialOption
 		if err := query.Take(&marker, "name = ?", paymentCredentialStorageVersion).Error; err != nil {
-			if !master {
+			if !master && errors.Is(err, gorm.ErrRecordNotFound) {
+				if !PaymentCredentialKeyConfigured() {
+					return ErrPaymentCredentialKey
+				}
 				return errPaymentCredentialMigrationRequired
 			}
 			return errPaymentCredentialStore
@@ -45,12 +54,6 @@ func initializePaymentCredentialStorage(db *gorm.DB, master bool) error {
 			return errPaymentCredentialMigrationRequired
 		}
 		if err := migratePaymentCredentialOptions(tx, migrating); err != nil {
-			return err
-		}
-		if err := validateStoredAlipayDirectCredentials(tx); err != nil {
-			return err
-		}
-		if err := validateStoredPaymentGatewayRevisions(tx); err != nil {
 			return err
 		}
 		if migrating {
@@ -70,13 +73,16 @@ func migratePaymentCredentialOptions(tx *gorm.DB, migrating bool) error {
 	if len(rows) != 0 && !migrating {
 		return errPaymentCredentialMigrationRequired
 	}
-	current, err := readPaymentCredentialOptions(tx)
-	if err != nil {
-		return err
+	if len(rows) == 0 {
+		return nil
+	}
+	var existing []string
+	if err := tx.Model(&paymentCredentialOption{}).Where("name IN ?", paymentCredentialOptionNames).Pluck("name", &existing).Error; err != nil {
+		return errPaymentCredentialStore
 	}
 	for _, row := range rows {
-		if paymentCredentialOptionValues[row.Key] == nil || current[row.Key] != "" {
-			return errPaymentCredentialData
+		if paymentCredentialOptionValues[row.Key] == nil || slices.Contains(existing, row.Key) {
+			return errPaymentCredentialMigrationRequired
 		}
 		if err := persistPaymentCredentialOption(tx, row.Key, row.Value); err != nil {
 			return err
@@ -86,24 +92,4 @@ func migratePaymentCredentialOptions(tx *gorm.DB, migrating bool) error {
 		}
 	}
 	return nil
-}
-
-func validateStoredAlipayDirectCredentials(db *gorm.DB) error {
-	var revisions []AlipayDirectCredentials
-	var aead cipher.AEAD
-	return db.FindInBatches(&revisions, 100, func(_ *gorm.DB, _ int) error {
-		if aead == nil {
-			var err error
-			aead, err = alipayDirectCipher()
-			if err != nil {
-				return err
-			}
-		}
-		for _, revision := range revisions {
-			if _, err := revision.openKeys(aead); err != nil {
-				return err
-			}
-		}
-		return nil
-	}).Error
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -172,10 +173,10 @@ func validateMonitorBillingMapping(mapping MonitorMapping) error {
 
 // Page URLs are browser navigation targets. Preserve safe view parameters, but
 // never persist login callbacks or credential-bearing query strings.
-func monitorCollectionPage(raw string, site MonitorSite) (string, error) {
+func monitorCollectionPage(raw string, site MonitorSite, tokenList bool) (string, error) {
 	origin, err := monitorOrigin(raw)
 	parsed, parseErr := url.Parse(raw)
-	if err != nil || parseErr != nil || len(raw) > 2048 || origin == site.BackupOrigin || origin != site.Origin && !slices.Contains(site.AllowedOrigins, origin) || parsed.Fragment != "" {
+	if err != nil || parseErr != nil || len(raw) > 2048 || origin == site.BackupOrigin || origin != site.Origin && (tokenList || !slices.Contains(site.AllowedOrigins, origin)) || parsed.Fragment != "" {
 		return "", errors.New("Invalid monitor collection page")
 	}
 	query, err := url.ParseQuery(parsed.RawQuery)
@@ -183,6 +184,24 @@ func monitorCollectionPage(raw string, site MonitorSite) (string, error) {
 		return "", errors.New("Invalid monitor collection page")
 	}
 	for key, values := range query {
+		if tokenList {
+			if len(values) != 1 {
+				return "", errors.New("Invalid monitor collection page")
+			}
+			value := values[0]
+			switch key {
+			case "page", "p", "pageSize", "page_size", "size", "ps", "offset", "limit":
+				number, err := strconv.ParseUint(value, 10, 53)
+				if err == nil && strconv.FormatUint(number, 10) == value && (number > 0 || key == "offset") {
+					continue
+				}
+			case "filter", "token", "status":
+				if value == "" {
+					continue
+				}
+			}
+			return "", errors.New("Invalid monitor collection page")
+		}
 		if monitorSensitiveKey(key) || slices.Contains([]string{"code", "state", "auth", "authkey", "auth_key", "key", "jwt", "ticket", "signature", "session_token"}, strings.ToLower(key)) {
 			return "", errors.New("Invalid monitor collection page")
 		}
@@ -220,8 +239,13 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 	if extraction.Version != 1 || !draft && len(extraction.Requests) < 1 || len(extraction.Requests) > 100 || len(extraction.Mappings) > 200 {
 		return errors.New("Invalid monitor extraction rules")
 	}
-	if extraction.Adapter != "" && (extraction.Mappings == nil || len(extraction.Mappings) != 0) {
-		return errors.New("Invalid monitor extraction rules")
+	if extraction.Adapter != "" {
+		if extraction.TokenList != nil {
+			return errors.New("Invalid monitor token list rules")
+		}
+		if extraction.Mappings == nil || len(extraction.Mappings) != 0 {
+			return errors.New("Invalid monitor extraction rules")
+		}
 	}
 	requests := map[string]MonitorRequestRule{}
 	pages := map[string]bool{}
@@ -236,12 +260,16 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 				return errors.New("Invalid monitor extraction rules")
 			}
 		}
+		tokenList := monitorTokenListRequest(extraction, request)
+		if tokenList && (origin != site.Origin || len(request.PageURLs) == 0 || len(request.Query) != 0 || parsed.ForceQuery) {
+			return errors.New("Invalid monitor token list rules")
+		}
 		if len(request.PageURLs) > 20 {
 			return errors.New("Invalid monitor collection page")
 		}
 		requestPages := map[string]bool{}
 		for _, raw := range request.PageURLs {
-			page, err := monitorCollectionPage(raw, site)
+			page, err := monitorCollectionPage(raw, site, tokenList)
 			if err != nil || requestPages[page] {
 				return errors.New("Invalid monitor collection page")
 			}
@@ -254,6 +282,14 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 	}
 	if extraction.Adapter != "" {
 		return nil
+	}
+	if extraction.TokenList != nil {
+		if err := validateMonitorTokenListRule(extraction.TokenList, requests); err != nil {
+			return err
+		}
+		// Only token proof may read this selected response. Removing it from
+		// the mapping lookup also excludes nested cross-response operands.
+		delete(requests, extraction.TokenList.RequestID)
 	}
 	seen := map[string]bool{}
 	identity := false
@@ -345,20 +381,22 @@ func validateMonitorBatch(result MonitorBatchResult, execution MonitorExecution,
 		requests[request.ID] = request
 	}
 	seen := map[string]bool{}
-	seenPages := map[string]bool{}
+	seenPages := map[string]int64{}
+	extraction := execution.Flow.Extraction
 	for _, source := range result.Sources {
 		request, exists := requests[source.RequestID]
 		if !exists || source.Method != request.Method || source.URL != request.URL || len(source.Group) > 128 || source.CapturedAt < since-300 || source.CapturedAt <= 0 || source.CapturedAt > common.GetTimestamp()+300 {
 			return data, errors.New("Monitor result source does not match the configured requests")
 		}
-		page, err := monitorCollectionPage(source.PageURL, execution.Site)
+		tokenList := monitorTokenListRequest(extraction, request)
+		page, err := monitorCollectionPage(source.PageURL, execution.Site, tokenList)
 		if err != nil {
 			return data, errors.New("Monitor result source does not match the configured requests")
 		}
 		if len(request.PageURLs) > 0 {
 			matched := false
 			for _, raw := range request.PageURLs {
-				expected, err := monitorCollectionPage(raw, execution.Site)
+				expected, err := monitorCollectionPage(raw, execution.Site, tokenList)
 				if err == nil && expected == page {
 					matched = true
 					break
@@ -369,7 +407,28 @@ func validateMonitorBatch(result MonitorBatchResult, execution MonitorExecution,
 			}
 		}
 		seen[source.RequestID] = true
-		seenPages[source.RequestID+"\x00"+page] = true
+		key := source.RequestID + "\x00" + page
+		seenPages[key] = max(seenPages[key], source.CapturedAt)
+	}
+	missing := len(data.Balances) == 0 || len(data.Groups) == 0 || len(result.Missing) != 0
+	proofRequests := make(map[string]bool)
+	for _, rule := range requests {
+		tokenList := monitorTokenListRequest(extraction, rule)
+		covered := seen[rule.ID]
+		origin, _ := monitorOrigin(rule.URL)
+		proof := origin == execution.Site.Origin && rule.Method == "GET" && len(rule.PageURLs) > 0
+		for _, raw := range rule.PageURLs {
+			page, _ := monitorCollectionPage(raw, execution.Site, tokenList)
+			capturedAt := seenPages[rule.ID+"\x00"+page]
+			covered = covered && capturedAt > 0
+			pageOrigin, _ := monitorOrigin(page)
+			proof = proof && pageOrigin == execution.Site.Origin && capturedAt >= since
+		}
+		proofRequests[rule.ID] = proof && covered
+		missing = missing || !tokenList && !covered
+	}
+	if err := validateMonitorSyncEvidence(data, execution, proofRequests); err != nil {
+		return data, err
 	}
 	for _, list := range [][]string{data.Warnings, result.Missing} {
 		for _, message := range list {
@@ -380,15 +439,6 @@ func validateMonitorBatch(result MonitorBatchResult, execution MonitorExecution,
 	}
 	if data.PricingStatus != "" && !slices.Contains([]string{"available", "partial", "unavailable"}, data.PricingStatus) {
 		return data, errors.New("Invalid monitor structured result")
-	}
-	missing := len(data.Balances) == 0 || len(data.Groups) == 0 || len(result.Missing) != 0 || len(seen) != len(requests)
-	for _, rule := range requests {
-		for _, raw := range rule.PageURLs {
-			page, _ := monitorCollectionPage(raw, execution.Site)
-			if !seenPages[rule.ID+"\x00"+page] {
-				missing = true
-			}
-		}
 	}
 	balanceKeys := map[string]bool{}
 	for i := range data.Balances {
@@ -517,12 +567,17 @@ func SubmitMonitorBrowserResult(device *model.MonitorDevice, id string, request 
 		if err := monitorBrowserOwner(tx, device.ID, now); err != nil {
 			return err
 		}
-		updated := tx.Model(&model.MonitorJob{}).Where("id = ? AND device_id = ? AND mode = ? AND status IN ? AND lease_hash = ? AND lease_until >= ? AND flow_revision = ?", id, device.ID, "collect", []string{"running", "awaiting_user"}, monitorHash(request.LeaseToken), common.GetTimestamp(), request.Result.FlowRevision).Updates(map[string]any{"status": "completed", "complete": snapshot.Complete, "lease_hash": "", "control": "", "message": message, "updated_at": now})
+		updated := tx.Model(&model.MonitorJob{}).Where("id = ? AND device_id = ? AND mode = ? AND status IN ? AND lease_hash = ? AND lease_until >= ? AND flow_revision = ?", id, device.ID, "collect", []string{"running", "awaiting_user"}, monitorHash(request.LeaseToken), common.GetTimestamp(), request.Result.FlowRevision).Updates(map[string]any{"status": "completed", "complete": snapshot.Complete, "lease_hash": "", "control": "", "message": message, "updated_at": now, "model_sync_pending": len(execution.ModelSyncTokenIDs) > 0})
 		if updated.Error != nil {
 			return updated.Error
 		}
 		if updated.RowsAffected != 1 {
 			return errors.New("Monitor execution lease changed")
+		}
+		if len(execution.ModelSyncTokenIDs) > 0 {
+			if _, err := model.LockMonitorConfiguration(tx); err != nil {
+				return err
+			}
 		}
 		return tx.Create(&snapshot).Error
 	})

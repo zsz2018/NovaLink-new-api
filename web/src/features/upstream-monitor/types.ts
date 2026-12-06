@@ -111,6 +111,16 @@ export interface MonitorBillingMapping {
 export interface MonitorExtraction {
   version: 1
   adapter?: 'newapi' | 'sub2api'
+  token_list?: {
+    request_id: string
+    items: string
+    id: string
+    group: string
+    enabled: string
+    active_values?: string[]
+    inactive_values?: string[]
+    pagination?: { page: string; page_size: string; total: string }
+  }
   requests: {
     id: string
     url: string
@@ -157,6 +167,31 @@ export interface MonitorBinding {
   upstream_group: string
   local_model: string
   upstream_model: string
+  model_sync?: MonitorModelSyncPolicy
+}
+export interface MonitorModelSyncPolicy {
+  id: string
+  token_id: string
+  enabled: boolean
+  auto_rebind: boolean
+}
+export interface MonitorModelSyncEvent {
+  id: number
+  policy_id: string
+  channel_id: number
+  account_id: string
+  token_id: string
+  snapshot_id: string
+  job_id: string
+  previous_group: string
+  observed_group: string
+  status_before: number
+  status_after: number
+  action: string
+  reason: string
+  added: string[]
+  removed: string[]
+  created_at: number
 }
 export interface MonitorScenario {
   currency: string
@@ -452,12 +487,17 @@ export interface MonitorState {
   devices: MonitorDevice[]
   jobs: MonitorJob[]
   snapshots: MonitorSnapshot[]
+  model_sync_events?: MonitorModelSyncEvent[]
+  model_sync_confirmations?: Record<string, boolean>
   channels: {
     id: number
     name: string
     group: string
     models: string
     model_mapping?: string
+    model_sync_single_key?: boolean
+    status?: number
+    model_sync_paused?: boolean
   }[]
   groups: Record<string, number>
   profit_rows: MonitorProfitRow[]

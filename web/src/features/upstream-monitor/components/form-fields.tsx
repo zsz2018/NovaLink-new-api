@@ -172,6 +172,7 @@ export function MonitorField<T extends FieldValues>(props: {
                   value = Number(value)
                 }
                 field.onChange(value)
+                props.onValueChange?.(event.target.value)
               }}
               disabled={props.disabled}
             />

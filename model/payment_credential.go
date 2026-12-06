@@ -98,6 +98,11 @@ func PaymentCredentialKeyConfigured() bool {
 	return err == nil
 }
 
+// IsPaymentCredentialUnavailable distinguishes unusable credentials from storage failures.
+func IsPaymentCredentialUnavailable(err error) bool {
+	return errors.Is(err, ErrPaymentCredentialKey) || errors.Is(err, errPaymentCredentialData)
+}
+
 func paymentCredentialCipher(root []byte, purpose string) (cipher.AEAD, error) {
 	key, err := hkdf.Key(sha256.New, root, nil, "new-api/payment-credentials/"+purpose, 32)
 	if err != nil {
@@ -160,10 +165,6 @@ func persistPaymentCredentialOption(db *gorm.DB, name, value string) error {
 	return nil
 }
 
-func readPaymentCredentialOptions(db *gorm.DB) (map[string]string, error) {
-	return readPaymentCredentialOptionsFor(db, paymentCredentialOptionNames)
-}
-
 func readPaymentCredentialOptionsFor(db *gorm.DB, names []string) (map[string]string, error) {
 	var rows []paymentCredentialOption
 	if err := paymentCredentialDB(db).Where("name IN ?", names).Find(&rows).Error; err != nil {
@@ -216,9 +217,22 @@ func ClearPaymentCredentialOptionsTx(tx *gorm.DB, keys []string) error {
 func RefreshPaymentCredentialOptions() error {
 	paymentCredentialOptionMutex.Lock()
 	defer paymentCredentialOptionMutex.Unlock()
-	values, err := readPaymentCredentialOptions(DB)
+	values := make(map[string]string)
+	var unavailable error
+	for _, keys := range paymentGatewayOptions {
+		providerValues, err := readPaymentCredentialOptionsFor(DB, keys)
+		if IsPaymentCredentialUnavailable(err) {
+			unavailable = err
+			continue
+		}
+		if err != nil {
+			applyPaymentCredentialOptions(nil, true)
+			return err
+		}
+		maps.Copy(values, providerValues)
+	}
 	applyPaymentCredentialOptions(values, true)
-	return err
+	return unavailable
 }
 
 func applyPaymentCredentialOptions(values map[string]string, reset bool) {

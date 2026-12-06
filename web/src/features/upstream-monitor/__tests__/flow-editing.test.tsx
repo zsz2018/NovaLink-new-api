@@ -1,8 +1,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
 import { toast } from 'sonner'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from 'vitest'
+
+import en from '@/i18n/locales/en.json'
 
 import { AccountDialog } from '../components/account-dialog'
 import { FlowDetails, FlowSteps } from '../components/flow-details'
@@ -172,26 +184,48 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function renderTask(mode: 'record' | 'collect', selectedFlow?: MonitorFlow) {
+const siteWithBackup = {
+  ...config.sites[0],
+  backup_origin: 'https://backup.example',
+  allowed_origins: ['https://login.example', config.sites[0].origin],
+}
+
+const taskI18n = createInstance()
+beforeAll(async () => {
+  await taskI18n.init({
+    lng: 'en',
+    interpolation: { escapeValue: false },
+    resources: { en },
+  })
+})
+
+function renderTask(
+  mode: 'record' | 'collect' | undefined,
+  selectedFlow?: MonitorFlow,
+  taskConfig = config
+): void {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   })
   clients.push(client)
   render(
-    <QueryClientProvider client={client}>
-      <RunDialog
-        account={mode === 'collect' ? config.accounts[0] : undefined}
-        mode={mode}
-        flow={selectedFlow}
-        state={
-          selectedFlow
-            ? { ...state, config: { ...config, flows: [selectedFlow] } }
-            : state
-        }
-        onClose={vi.fn()}
-        onCreated={vi.fn()}
-      />
-    </QueryClientProvider>
+    <I18nextProvider i18n={taskI18n}>
+      <QueryClientProvider client={client}>
+        <RunDialog
+          account={mode === 'collect' ? taskConfig.accounts[0] : undefined}
+          mode={mode}
+          flow={selectedFlow}
+          state={{
+            ...state,
+            config: selectedFlow
+              ? { ...taskConfig, flows: [selectedFlow] }
+              : taskConfig,
+          }}
+          onClose={vi.fn()}
+          onCreated={vi.fn()}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
   )
 }
 
@@ -935,10 +969,153 @@ describe('browser flow handoff', () => {
     ).toBe(true)
   })
 
+  test('selecting backup recording uses its browser permissions and sends only the backup target with the saved flow', async () => {
+    const user = userEvent.setup()
+    const grantedOrigins = ['https://backup.example/*']
+    api.getMonitorBrowserSetup.mockResolvedValue({
+      browser: { sidebar_open: true, granted_origins: grantedOrigins },
+    })
+    api.createMonitorJob.mockResolvedValue({ id: 'backup-task' })
+    renderTask('record', flow, { ...config, sites: [siteWithBackup] })
+
+    const selector = screen.getByRole('combobox', { name: 'Recording target' })
+    const status = screen.getByRole('status')
+    const authorizeHint = /then authorize this site/
+    await waitFor(() => expect(status).toHaveTextContent(authorizeHint))
+    expect(selector).toHaveTextContent(
+      'Primary site (https://provider.example)'
+    )
+    selector.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(
+      screen.getByRole('option', {
+        name: 'Primary site (https://provider.example)',
+      })
+    ).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(selector).toHaveTextContent('Backup site (https://backup.example)')
+    expect(status).toHaveTextContent(authorizeHint)
+
+    const extendedSetup = {
+      browser: {
+        sidebar_open: true,
+        granted_origins: [...grantedOrigins, 'https://login.example/*'],
+      },
+    }
+    api.getMonitorBrowserSetup.mockResolvedValue(extendedSetup)
+    await act(async () => {
+      clients[0].setQueryData(
+        ['upstream-monitor', 'browser-setup'],
+        extendedSetup
+      )
+    })
+    await waitFor(() =>
+      expect(status).toHaveTextContent(/this site is already authorized/i)
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Start configuration task' })
+    )
+    await waitFor(() =>
+      expect(api.createMonitorJob).toHaveBeenCalledWith({
+        account_id: 'account',
+        device_id: 'browser',
+        flow_id: 'flow',
+        mode: 'record',
+        record_target: 'backup',
+      })
+    )
+  })
+
+  test('switching accounts resets a backup selection when the new site has a different backup origin', async () => {
+    const user = userEvent.setup()
+    const otherSite = {
+      ...siteWithBackup,
+      id: 'other-site',
+      origin: 'https://other.example',
+      backup_origin: 'https://other-backup.example',
+    }
+    api.createMonitorJob.mockResolvedValue({ id: 'primary-task' })
+    renderTask('record', undefined, {
+      ...config,
+      sites: [siteWithBackup, otherSite],
+      accounts: [
+        config.accounts[0],
+        {
+          ...config.accounts[0],
+          id: 'other-account',
+          name: 'Other account',
+          site_id: otherSite.id,
+        },
+      ],
+    })
+    const target = screen.getByRole('combobox', { name: 'Recording target' })
+    await user.click(target)
+    await user.click(
+      screen.getByRole('option', {
+        name: 'Backup site (https://backup.example)',
+      })
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Upstream account' }))
+    await user.click(screen.getByRole('option', { name: 'Other account' }))
+    expect(target).toHaveTextContent('Primary site (https://other.example)')
+    const start = screen.getByRole('button', {
+      name: 'Start configuration task',
+    })
+    await waitFor(() => expect(start).toBeEnabled())
+    await user.click(start)
+    await waitFor(() =>
+      expect(api.createMonitorJob).toHaveBeenCalledWith({
+        account_id: 'other-account',
+        device_id: 'browser',
+        flow_id: '',
+        mode: 'record',
+      })
+    )
+  })
+
+  test('switching to collection drops the backup selection and submits the standard collection request', async () => {
+    const user = userEvent.setup()
+    api.createMonitorJob.mockResolvedValue({ id: 'collection-task' })
+    renderTask(undefined, flow, { ...config, sites: [siteWithBackup] })
+    const mode = screen.getByRole('combobox', { name: 'Task mode' })
+    expect(
+      screen.queryByRole('combobox', { name: 'Recording target' })
+    ).not.toBeInTheDocument()
+    await user.click(mode)
+    await user.click(
+      screen.getByRole('option', { name: 'Configure in browser extension' })
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Recording target' }))
+    await user.click(
+      screen.getByRole('option', {
+        name: 'Backup site (https://backup.example)',
+      })
+    )
+    await user.click(mode)
+    await user.click(
+      screen.getByRole('option', { name: 'Execute flow and collect' })
+    )
+    expect(
+      screen.queryByRole('combobox', { name: 'Recording target' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Start task' }))
+    await waitFor(() =>
+      expect(api.createMonitorJob).toHaveBeenCalledWith({
+        account_id: 'account',
+        device_id: 'browser',
+        flow_id: 'flow',
+        mode: 'collect',
+      })
+    )
+  })
+
   test('a new configuration task can start without an existing flow', async () => {
     const user = userEvent.setup()
     api.createMonitorJob.mockResolvedValue({ id: 'new-task' })
     renderTask('record')
+    expect(
+      screen.queryByRole('combobox', { name: 'Recording target' })
+    ).not.toBeInTheDocument()
     expect(
       await within(screen.getByRole('dialog')).findByText(
         'Side panel detected. Start the task, then authorize this site in the side panel.'
@@ -990,6 +1167,28 @@ describe('browser flow handoff', () => {
         mode: 'record',
       })
     )
+  })
+
+  test('selecting a non-default collection flow shows that group detection will be skipped', async () => {
+    const user = userEvent.setup()
+    const alternate = { ...flow, id: 'alternate', name: 'Alternate flow' }
+    renderTask(undefined, undefined, {
+      ...config,
+      accounts: [{ ...config.accounts[0], flow_id: flow.id }],
+      flows: [flow, alternate],
+    })
+    const warning = /without checking for token group changes/
+    expect(screen.queryByText(warning)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('combobox', { name: 'Collection flow' }))
+    await user.click(screen.getByRole('option', { name: alternate.name }))
+    expect(screen.getByRole('status')).toHaveTextContent(warning)
+
+    await user.click(screen.getByRole('combobox', { name: 'Task mode' }))
+    await user.click(
+      screen.getByRole('option', { name: 'Configure in browser extension' })
+    )
+    expect(screen.queryByText(warning)).not.toBeInTheDocument()
   })
 
   test('collection cannot start until a saved flow is selected', async () => {

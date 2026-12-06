@@ -164,6 +164,17 @@ export const bindingSchema = z
       .array(z.string())
       .min(1, { error: () => t('No models selected') }),
     upstream_model: z.string(),
+    token_id: z
+      .string()
+      .trim()
+      .refine(
+        (id) =>
+          !id ||
+          (/^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id))) ||
+          /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id),
+        { error: () => t('Enter a valid upstream token ID.') }
+      ),
+    confirmed: z.boolean(),
   })
   .refine(
     (value) =>
@@ -175,6 +186,11 @@ export const bindingSchema = z
         t('Select one local model to customize its upstream mapping.'),
     }
   )
+export const modelSyncSchema = z.object({
+  enabled: z.boolean(),
+  auto_rebind: z.boolean(),
+})
+
 export const settingsSchema = z.object({
   scenario: z.object({
     currency: z

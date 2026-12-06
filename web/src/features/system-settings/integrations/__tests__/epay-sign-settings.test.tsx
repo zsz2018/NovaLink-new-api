@@ -264,6 +264,53 @@ describe('payment gateway lifecycle', () => {
     expect(screen.getByLabelText('Epay secret key')).toHaveValue('')
   })
 
+  it('allows clearing unreadable credentials with an order reconciliation warning', async () => {
+    let credentialUnavailable = true
+    vi.mocked(api.get).mockImplementation(async () => ({
+      data: {
+        success: true,
+        data: {
+          ...emptyGateways,
+          epay: {
+            enabled: false,
+            configured: false,
+            ...(credentialUnavailable && { credential_unavailable: true }),
+          },
+        },
+      },
+    }))
+    const request = vi.spyOn(api, 'delete').mockImplementation(async () => {
+      credentialUnavailable = false
+      return { data: { success: true } }
+    })
+    const user = await openEpayTab()
+
+    const clear = await screen.findByRole('button', {
+      name: 'Clear configuration',
+    })
+    expect(
+      screen.getByRole('alert', { name: 'Payment credentials unavailable' })
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Enable' })).toBeDisabled()
+    expect(clear).toBeEnabled()
+    await user.click(clear)
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveAccessibleDescription(
+      /order history is retained.*may require manual reconciliation/i
+    )
+    expect(request).not.toHaveBeenCalled()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Clear configuration' })
+    )
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(request).toHaveBeenCalledExactlyOnceWith(`${GATEWAYS_PATH}/epay`)
+    expect(
+      screen.queryByRole('alert', { name: 'Payment credentials unavailable' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Not configured')
+  })
+
   it('keeps the clear dialog and stopped status when the server rejects the deletion', async () => {
     vi.mocked(api.get).mockResolvedValue({
       data: {
@@ -525,6 +572,185 @@ async function openAlipayTab(
   await user.click(screen.getByRole('tab', { name: 'Alipay (AIpay)' }))
   return user
 }
+
+describe('Alipay credential recovery', () => {
+  const affectedMerchant = {
+    id: 1,
+    alias: 'Test seller',
+    app_id: '1001',
+    seller_id: '2001',
+    sandbox: false,
+    enabled: false,
+    archived: false,
+    priority: 0,
+    mode: 'page',
+    embedded_verified: false,
+    max_order_fen: 0,
+    daily_limit_fen: 0,
+    key_configured: false,
+    credential_unavailable: true,
+  }
+  const gateway = {
+    enabled: false,
+    price: '7.3',
+    min_topup: 1,
+    query_delay_minutes: 5,
+    credential_unavailable: true,
+  }
+
+  it('shows both recovery guidance and the server key alert when the server key is missing', async () => {
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === ALIPAY_ADMIN_PATH
+            ? {
+                ...gateway,
+                key_configured: false,
+                merchants: [affectedMerchant],
+              }
+            : emptyGateways,
+      },
+    }))
+    const user = await openEpayTab()
+    await user.click(screen.getByRole('tab', { name: 'Alipay (AIpay)' }))
+
+    const enable = await screen.findByRole('switch', {
+      name: 'Enable Official Alipay',
+    })
+    expect(enable).not.toBeChecked()
+    expect(enable).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByText(
+        /Configure PAYMENT_CREDENTIAL_KEY on the server before enabling Alipay/
+      )
+    ).toBeVisible()
+    expect(screen.getByText(/set a new PAYMENT_CREDENTIAL_KEY/i)).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Add Alipay merchant' })
+    ).toBeDisabled()
+    expect(
+      within(screen.getByRole('article', { name: 'Test seller' })).getByRole(
+        'button',
+        { name: 'Order list' }
+      )
+    ).toBeEnabled()
+  })
+
+  it('requires both merchant keys before saving and lets the operator explicitly enable Alipay after recovery', async () => {
+    let merchantRecovered = false
+    let merchantEnabled = false
+    let enabled = false
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === ALIPAY_ADMIN_PATH
+            ? {
+                ...gateway,
+                enabled,
+                key_configured: true,
+                credential_unavailable: !merchantRecovered,
+                merchants: [
+                  {
+                    ...affectedMerchant,
+                    enabled: merchantEnabled,
+                    key_configured: merchantRecovered,
+                    credential_unavailable: !merchantRecovered,
+                  },
+                ],
+              }
+            : emptyGateways,
+      },
+    }))
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url, input) => {
+      if (url === ALIPAY_ADMIN_PATH) enabled = true
+      if (url === `${ALIPAY_ADMIN_PATH}/merchants/1`) {
+        if (merchantRecovered) {
+          merchantEnabled = Boolean((input as { enabled: boolean }).enabled)
+        }
+        merchantRecovered = true
+      }
+      return { data: { success: true } }
+    })
+    const user = await openEpayTab()
+    await user.click(screen.getByRole('tab', { name: 'Alipay (AIpay)' }))
+
+    const merchant = within(
+      await screen.findByRole('article', { name: 'Test seller' })
+    )
+    expect(merchant.getByText('Payment credentials unavailable')).toBeVisible()
+    expect(screen.getByText(/re-enter both keys/i)).toBeVisible()
+    await user.click(merchant.getByRole('button', { name: 'Edit' }))
+    const dialog = within(
+      screen.getByRole('dialog', { name: 'Edit Alipay merchant' })
+    )
+    const save = dialog.getByRole('button', { name: 'Save' })
+    const privateKey = dialog.getByRole('textbox', {
+      name: 'Alipay app private key',
+    })
+    const publicKey = dialog.getByRole('textbox', {
+      name: 'Alipay platform public key',
+    })
+    expect(privateKey).toHaveValue('')
+    expect(publicKey).toHaveValue('')
+    await user.type(privateKey, 'replacement-private-key')
+    await user.click(save)
+    expect(
+      await dialog.findByText('Enter both Alipay keys to save credentials.')
+    ).toBeVisible()
+    expect(put).not.toHaveBeenCalled()
+    await user.type(publicKey, 'replacement-public-key')
+    const enableMerchant = dialog.getByRole('switch', { name: 'Enabled' })
+    expect(enableMerchant).not.toBeChecked()
+    expect(enableMerchant).toHaveAttribute('aria-disabled', 'true')
+    await user.click(save)
+    await waitFor(() =>
+      expect(
+        merchant.queryByText('Payment credentials unavailable')
+      ).not.toBeInTheDocument()
+    )
+    expect(put).toHaveBeenCalledExactlyOnceWith(
+      `${ALIPAY_ADMIN_PATH}/merchants/1`,
+      expect.objectContaining({
+        enabled: false,
+        private_key: 'replacement-private-key',
+        public_key: 'replacement-public-key',
+      })
+    )
+
+    await user.click(merchant.getByRole('button', { name: 'Edit' }))
+    const recoveredDialog = within(
+      screen.getByRole('dialog', { name: 'Edit Alipay merchant' })
+    )
+    await user.click(recoveredDialog.getByRole('switch', { name: 'Enabled' }))
+    await user.click(recoveredDialog.getByRole('button', { name: 'Save' }))
+    expect(await merchant.findByText('Enabled')).toBeVisible()
+    expect(put).toHaveBeenLastCalledWith(
+      `${ALIPAY_ADMIN_PATH}/merchants/1`,
+      expect.objectContaining({
+        enabled: true,
+        private_key: '',
+        public_key: '',
+      })
+    )
+
+    const enable = screen.getByRole('switch', {
+      name: 'Enable Official Alipay',
+    })
+    expect(enable).not.toBeChecked()
+    await user.click(enable)
+    await user.click(
+      screen.getByRole('button', { name: 'Save gateway settings' })
+    )
+    await waitFor(() =>
+      expect(put).toHaveBeenLastCalledWith(
+        ALIPAY_ADMIN_PATH,
+        expect.objectContaining({ enabled: true })
+      )
+    )
+  })
+})
 
 it('shows the official AIpay setup links and callback address in the admin tab', async () => {
   await openAlipayTab()
