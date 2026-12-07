@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -23,6 +24,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const monitorAnnouncementsOptionKey = "MonitorAnnouncements"
 
 var completionRatioMetaOptionKeys = []string{
 	"ModelPrice",
@@ -86,7 +89,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == monitorAnnouncementsOptionKey {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -128,6 +131,17 @@ func GetOptions(c *gin.Context) {
 		Key:   "CompletionRatioMeta",
 		Value: buildCompletionRatioMetaValue(optionValues),
 	})
+	automatic, err := service.MonitorAnnouncementEntries(c.Request.Context(), i18n.StatedLang(c))
+	if err == nil {
+		var encoded []byte
+		encoded, err = common.Marshal(automatic)
+		if err == nil {
+			options = append(options, &model.Option{Key: monitorAnnouncementsOptionKey, Value: string(encoded)})
+		}
+	}
+	if err != nil {
+		common.SysError("Failed to load upstream monitor announcements")
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -191,7 +205,7 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if model.PaymentGatewayStateOption(option.Key) {
+	if model.PaymentGatewayStateOption(option.Key) || option.Key == monitorAnnouncementsOptionKey {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

@@ -1,6 +1,12 @@
 # Chinese (Traditional) translations
 # 中文（繁體）翻譯檔案
 
+monitor_announcement.title: "模型價格與可用性變動"
+monitor_announcement.group: "群組 {{.Group}}"
+monitor_announcement.repriced: "價格已調整（群組倍率 {{.Before}} → {{.After}}）—— {{.Models}}"
+monitor_announcement.disabled: "已停用模型 —— {{.Models}}"
+monitor_announcement.enabled: "已啟用模型 —— {{.Models}}"
+
 # Errors returned to AI clients
 common.database_error: "資料庫出錯，請聯繫管理員"
 auth.user_banned: "使用者已被封禁"

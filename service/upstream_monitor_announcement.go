@@ -1,0 +1,88 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
+)
+
+// MonitorAnnouncementEntries adapts completed monitor batches to the existing
+// console announcement format without including private procurement data.
+func MonitorAnnouncementEntries(ctx context.Context, lang string) ([]map[string]any, error) {
+	const recentLimit = 100
+	stored, err := model.RecentMonitorAnnouncements(ctx, recentLimit)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]map[string]any, 0, len(stored))
+	for _, item := range stored {
+		var groups []model.MonitorAnnouncedGroup
+		if err := common.UnmarshalJsonStr(string(item.Content), &groups); err != nil {
+			return nil, err
+		}
+		var body strings.Builder
+		body.WriteString(i18n.Translate(lang, "monitor_announcement.title"))
+		category := "default"
+		for _, group := range groups {
+			fmt.Fprintf(&body, "\n\n**%s**\n\n", i18n.Translate(lang, "monitor_announcement.group", map[string]any{"Group": monitorAnnouncementName(group.Group)}))
+			if group.OldRatio != nil && group.NewRatio != nil {
+				if *group.NewRatio > *group.OldRatio {
+					category = "warning"
+				}
+				body.WriteString("- ")
+				body.WriteString(i18n.Translate(lang, "monitor_announcement.repriced", map[string]any{
+					"Before": strconv.FormatFloat(*group.OldRatio, 'f', -1, 64),
+					"After":  strconv.FormatFloat(*group.NewRatio, 'f', -1, 64),
+					"Models": monitorAnnouncementNames(group.Repriced),
+				}))
+				body.WriteByte('\n')
+			}
+			if len(group.Disabled) > 0 {
+				category = "warning"
+				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, "monitor_announcement.disabled", map[string]any{"Models": monitorAnnouncementNames(group.Disabled)}))
+			}
+			if len(group.Enabled) > 0 {
+				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, "monitor_announcement.enabled", map[string]any{"Models": monitorAnnouncementNames(group.Enabled)}))
+			}
+		}
+		entries = append(entries, map[string]any{
+			"id":          "monitor:" + item.ID,
+			"content":     strings.TrimSpace(body.String()),
+			"publishDate": time.Unix(item.CreatedAt, 0).UTC().Format(time.RFC3339),
+			"type":        category,
+		})
+	}
+	return entries, nil
+}
+
+func monitorAnnouncementNames(models []string) string {
+	var names []string
+	for _, name := range models {
+		names = append(names, monitorAnnouncementName(name))
+	}
+	return strings.Join(names, ", ")
+}
+
+// Names are plain text inside Markdown. Encode punctuation that could create a
+// link, raw HTML, code, or other markup, and flatten line breaks and controls.
+func monitorAnnouncementName(name string) string {
+	var safe strings.Builder
+	for _, r := range name {
+		switch {
+		case unicode.IsControl(r) || unicode.IsSpace(r):
+			safe.WriteByte(' ')
+		case strings.ContainsRune("!\"#$%&'()*+,:;<=>?@[\\]^_`{|}~", r):
+			fmt.Fprintf(&safe, "&#%d;", r)
+		default:
+			safe.WriteRune(r)
+		}
+	}
+	return safe.String()
+}

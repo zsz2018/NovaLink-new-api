@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"reflect"
@@ -244,6 +245,10 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 
 func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config MonitorConfig, plans []monitorModelSyncPlan) error {
 	channelChanged := false
+	var isolation *sql.TxOptions
+	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		isolation = &sql.TxOptions{Isolation: sql.LevelSerializable}
+	}
 	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		claim := tx.Model(&model.MonitorJob{}).Where("id = ? AND model_sync_pending = ?", job.ID, true).Update("model_sync_pending", false)
 		if claim.Error != nil || claim.RowsAffected == 0 || len(plans) == 0 {
@@ -258,6 +263,7 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 			return err
 		}
 		configChanged := false
+		var before map[model.MonitorModelAvailability]bool
 		for _, plan := range plans {
 			event := plan.event
 			if stored.Version != config.Version || newer {
@@ -297,6 +303,12 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 						updates["status"], updates["other_info"] = channel.Status, channel.OtherInfo
 					}
 					if len(updates) > 0 {
+						if before == nil {
+							before, err = model.MonitorAvailableModels(tx)
+							if err != nil {
+								return err
+							}
+						}
 						if err := tx.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error; err != nil {
 							return err
 						}
@@ -321,11 +333,37 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 				return err
 			}
 		}
-		if channelChanged {
-			return model.QueueMonitorChannelRefresh(tx)
+		if !channelChanged {
+			return nil
 		}
-		return nil
-	})
+		after, err := model.MonitorAvailableModels(tx)
+		if err != nil {
+			return err
+		}
+		var availability model.MonitorAvailabilityChanges
+		for item := range after {
+			if !before[item] {
+				availability.Enabled = append(availability.Enabled, item)
+			}
+		}
+		for item := range before {
+			if !after[item] {
+				availability.Disabled = append(availability.Disabled, item)
+			}
+		}
+		if len(availability.Enabled)+len(availability.Disabled) > 0 {
+			encoded, err := common.Marshal(availability)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&model.MonitorJob{}).Where("id = ?", job.ID).Updates(map[string]any{
+				"availability_changes": model.LongText(encoded), "repricing_pending": true,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return model.QueueMonitorChannelRefresh(tx)
+	}, isolation)
 	if err == nil && channelChanged {
 		model.InitChannelCache()
 	}

@@ -13,8 +13,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,7 +140,7 @@ func monitorTestDB(t *testing.T) *gorm.DB {
 		common.IsMasterNode = previousMaster
 		_ = sqlDB.Close()
 	})
-	tables := []any{&model.MonitorConfiguration{}, &model.MonitorDevice{}, &model.MonitorJob{}, &model.MonitorSnapshot{}, &model.MonitorModelSyncEvent{}, &model.User{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.SystemTask{}, &model.SystemTaskLock{}}
+	tables := []any{&model.MonitorConfiguration{}, &model.MonitorDevice{}, &model.MonitorJob{}, &model.MonitorSnapshot{}, &model.MonitorModelSyncEvent{}, &model.MonitorRepricingEvent{}, &model.MonitorAnnouncement{}, &model.User{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.SystemTask{}, &model.SystemTaskLock{}}
 	require.NoError(t, db.AutoMigrate(tables...))
 	require.NoError(t, db.AutoMigrate(tables...))
 	for _, table := range tables {
@@ -3638,6 +3640,172 @@ func TestMonitorUnboundCoverageAndConfirmedSnapshotOutsideHistoryLimit(t *testin
 	}
 }
 
+func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing.T) {
+	db := monitorTestDB(t)
+	previousRatios := ratio_setting.GroupRatio2JSONString()
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"repricing":0.04,"unrelated":0.25}`))
+	channel := model.Channel{Name: "Repricing", Key: "test", Status: common.ChannelStatusEnabled, Models: "repriced", Group: "repricing"}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: channel.Group, Model: "repriced", ChannelId: channel.Id, Enabled: true}).Error)
+	require.NoError(t, db.Create(&[]model.Option{
+		{Key: "GroupRatio", Value: `{"repricing":0.04,"unrelated":0.25}`},
+		{Key: "billing_setting.billing_mode", Value: `{"repriced":"tiered_expr"}`},
+		{Key: "billing_setting.billing_expr", Value: `{"repriced":"len <= 1000 ? tier(\"short\", fixed(1)) : tier(\"long\", fixed(1))"}`},
+	}).Error)
+	config := monitorTestConfig()
+	config.Scenario.USDExchange, config.Scenario.FeeBearer = 1, "other"
+	config.Scenario.OutputTokens = 0
+	config.Repricing = map[string]float64{"repricing": 0.08}
+	config.Bindings = []MonitorBinding{{ID: "repricing-binding", ChannelID: channel.Id, AccountID: "account", UpstreamGroup: "standard"}}
+	_, err := SaveMonitorConfig(config)
+	require.NoError(t, err)
+	capture := func(id string, at int64, longCost *float64, pending bool) {
+		t.Helper()
+		job := model.MonitorJob{ID: id, AccountID: "account", FlowID: "flow", FlowRevision: 1, Mode: "collect", Status: "completed", RepricingPending: pending}
+		require.NoError(t, db.Create(&job).Error)
+		data := MonitorData{AccountID: "42", ExecutionOrigin: "https://upstream.example", Groups: []MonitorGroup{{Name: "standard", Ratio: new(1.0)}}, Models: []MonitorModelPrice{{
+			Name: "repriced", Group: "standard", Currency: "CNY", BillingUnit: "token", IncludesGroup: new(true),
+			TokenUnit: new(1.0), Input: new(0.00001), Output: new(0.0), TierBasis: "context", TierMode: "whole_request",
+			Tiers: []MonitorPriceTier{{InputThreshold: new(int64(1000)), Input: longCost, Output: new(0.0)}},
+		}}}
+		encoded, err := common.Marshal(data)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&model.MonitorSnapshot{ID: id, JobID: id, AccountID: "account", Confirmed: true, Complete: true, CreatedAt: at, Data: model.LongText(encoded)}).Error)
+	}
+	capture("old", 1, new(0.03496/1001), false)
+	capture("intermediate", 2, new(0.033212/1001), true)
+	capture("lower", 3, new(0.031464/1001), true)
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	history, err := monitorRepricingHistory()
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	assert.Equal(t, "lowered", history[0].Action)
+	assert.Equal(t, "long / context > 1000", history[0].LimitingTier)
+	assert.InDelta(t, 0.036, history[0].NewRatio, 1.1e-10)
+	require.NotNil(t, history[0].AfterMargin)
+	assert.GreaterOrEqual(t, *history[0].AfterMargin, 0.08)
+	require.Len(t, history[0].QuoteChanges, 1)
+	assert.Equal(t, "old", history[0].QuoteChanges[0].PreviousSnapshotID)
+	assert.InDelta(t, history[0].NewRatio, ratio_setting.GetGroupRatio("repricing"), 1e-12)
+	assert.Equal(t, 0.25, ratio_setting.GetGroupRatio("unrelated"))
+	capture("raise", 4, new(0.046/1001), true)
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	restoredRatio := ratio_setting.GetGroupRatio("repricing")
+	assert.InDelta(t, 0.05, restoredRatio, 1.1e-10)
+	capture("missing", 5, nil, true)
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	history, err = monitorRepricingHistory()
+	require.NoError(t, err)
+	require.Len(t, history, 3)
+	blocked := slices.IndexFunc(history, func(event monitorRepricingHistoryRow) bool { return event.SnapshotID == "missing" })
+	require.NotEqual(t, -1, blocked)
+	assert.Equal(t, "blocked", history[blocked].Action)
+	assert.Equal(t, "A required upstream unit price is unknown", history[blocked].Reason)
+	assert.Equal(t, "repriced", history[blocked].LimitingModel)
+	assert.Equal(t, "long / context > 1000", history[blocked].LimitingTier)
+	assert.Equal(t, restoredRatio, history[blocked].NewRatio)
+	assert.Equal(t, restoredRatio, ratio_setting.GetGroupRatio("repricing"))
+	var notices []model.MonitorAnnouncement
+	require.NoError(t, db.Find(&notices).Error)
+	require.Len(t, notices, 2)
+	for _, notice := range notices {
+		var groups []model.MonitorAnnouncedGroup
+		require.NoError(t, common.UnmarshalJsonStr(string(notice.Content), &groups))
+		require.Len(t, groups, 1)
+		assert.Equal(t, "repricing", groups[0].Group)
+		assert.Equal(t, []string{"repriced"}, groups[0].Repriced)
+	}
+}
+
+func TestMonitorAnnouncementsCombineModelSyncAndRepricing(t *testing.T) {
+	db := monitorTestDB(t)
+	require.NoError(t, i18n.Init())
+	config, err := SaveMonitorConfig(monitorTestConfig())
+	require.NoError(t, err)
+	channel := model.Channel{Name: "private channel", Key: "private-key", Status: common.ChannelStatusEnabled, Models: "removed,still-available", Group: "retail"}
+	backup := model.Channel{Name: "backup", Key: "backup-key", Status: common.ChannelStatusEnabled, Models: "still-available", Group: "retail"}
+	for _, ch := range []*model.Channel{&channel, &backup} {
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, ch.AddAbilities(db))
+	}
+	job := model.MonitorJob{ID: "combined-capture", AccountID: "account", Mode: "collect", Status: "completed", RepricingPending: true, ModelSyncPending: new(true)}
+	require.NoError(t, db.Create(&job).Error)
+
+	plan := monitorModelSyncPlan{channel: channel, nextModels: "enabled", applyModels: true, event: model.MonitorModelSyncEvent{
+		JobID: job.ID, ChannelID: channel.Id, ObservedGroup: "private-upstream-group", Action: "synced",
+		StatusBefore: common.ChannelStatusEnabled, StatusAfter: common.ChannelStatusEnabled,
+	}}
+	require.NoError(t, commitMonitorModelSync(t.Context(), job, config, []monitorModelSyncPlan{plan}))
+	entries, err := MonitorAnnouncementEntries(t.Context(), "en")
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the batch has not finished repricing")
+
+	names := []string{"enabled", "still-available"}
+	for i := range 30 {
+		names = append(names, "additional-model-with-a-long-name-"+strconv.Itoa(i))
+	}
+	callback := func(*gorm.DB, []model.MonitorJob, model.MonitorConfiguration, map[string]float64, bool) ([]model.MonitorRepricingEvent, error) {
+		return []model.MonitorRepricingEvent{
+			{ID: "retail-adjustment", DecisionKey: "retail-adjustment", Group: "retail", Action: "raised", OldRatio: 1, NewRatio: 1.25, AffectedModels: names},
+			{ID: "second-adjustment", DecisionKey: "second-adjustment", Group: "second", Action: "lowered", OldRatio: 1, NewRatio: 0.9, AffectedModels: []string{"model-2"}},
+			{ID: "blocked-adjustment", DecisionKey: "blocked-adjustment", Group: "blocked-group", Action: "blocked", OldRatio: 1, NewRatio: 1},
+		}, nil
+	}
+	oldRatios := ratio_setting.GroupRatio2JSONString()
+	common.OptionMapRWMutex.Lock()
+	oldOptions := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = oldOptions
+		common.OptionMapRWMutex.Unlock()
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatios))
+	})
+	require.NoError(t, model.ApplyMonitorRepricingBatch(t.Context(), callback))
+	require.NoError(t, model.ApplyMonitorRepricingBatch(t.Context(), callback))
+	entries, err = MonitorAnnouncementEntries(t.Context(), "en")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "monitor:"+job.ID, entries[0]["id"])
+	body := entries[0]["content"].(string)
+	for _, text := range []string{"Group retail", "Group second", "1 → 1.25", "1 → 0.9", "Models enabled — enabled", "Models disabled — removed", names[len(names)-1], "model-2"} {
+		assert.Contains(t, body, text)
+	}
+	for _, text := range []string{"Models disabled — still-available", "blocked-group", "private channel", "private-key", "private-upstream-group"} {
+		assert.NotContains(t, body, text)
+	}
+	assert.Greater(t, len(body), 500)
+}
+
+func TestMonitorRepricingOperatingMarginAndNonLimitingPriceDecrease(t *testing.T) {
+	newRow := func(model string, cost float64) MonitorProfitRow {
+		return MonitorProfitRow{LocalGroup: "g", LocalModel: model, LocalRatio: 1, SnapshotID: "s", Status: "ready",
+			Revenue: new(10.0), Cost: &cost, Margin: new((10 - cost) / 10),
+			Operating: (&MonitorOperatingEstimate{Factor: new(0.8)}).compare(new(10.0), &cost)}
+	}
+	input := model.MonitorRepricingEvent{Group: "g", OldRatio: 1, NewRatio: 1, Threshold: 0.08}
+	previous := []MonitorProfitRow{newRow("limiting", 7.5), newRow("other", 2)}
+	current := []MonitorProfitRow{newRow("limiting", 7.5), newRow("other", 1)}
+	assert.Equal(t, "unchanged", monitorRepricingCandidate(input, current, previous, true, false).Action)
+	input.IncludeOperating = true
+	adjusted := monitorRepricingCandidate(input, current, previous, true, false)
+	assert.Equal(t, "raised", adjusted.Action)
+	assert.Equal(t, "limiting", adjusted.LimitingModel)
+	assert.InDelta(t, 7.5/(8*0.92), adjusted.NewRatio, 1.1e-10)
+}
+
 func TestMonitorOperatingProfitUsesMatchedReceiptsAndNominalScenarioSale(t *testing.T) {
 	db := monitorTestDB(t)
 	tables := []any{&model.TopUp{}, &model.SubscriptionOrder{}, &model.PaymentReceipt{}, &model.UserCreditPurchase{}, &model.Redemption{}, &model.UserRegistrationGift{}, &model.UserInvitation{}, &model.UserReward{}, &model.UserReferralEntry{}, &model.UserReferralReward{}, &model.UserReferralPurchaseEvent{}, &model.UserReferralCutover{}, &model.UserReferralCutoverLot{}}
@@ -3995,7 +4163,7 @@ func TestMonitorProfitTierSamplesUseBothBoundariesAndKeepPendingAmountsUnknown(t
 	monitorCalculateProfit(&row, scenario, account, site, price, local)
 	expression, err := monitorLocalExpression(local)
 	require.NoError(t, err)
-	list := monitorProfitTierSamples(row, scenario, account, site, price, local, expression, false)
+	list := monitorProfitTierSamples(row, scenario, account, site, price, expression, nil, false)
 	require.Len(t, list, 3)
 	assert.Equal(t, "ready", list[0].Status)
 	assert.Equal(t, "pending", list[2].Status)

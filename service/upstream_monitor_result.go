@@ -567,17 +567,15 @@ func SubmitMonitorBrowserResult(device *model.MonitorDevice, id string, request 
 		if err := monitorBrowserOwner(tx, device.ID, now); err != nil {
 			return err
 		}
-		updated := tx.Model(&model.MonitorJob{}).Where("id = ? AND device_id = ? AND mode = ? AND status IN ? AND lease_hash = ? AND lease_until >= ? AND flow_revision = ?", id, device.ID, "collect", []string{"running", "awaiting_user"}, monitorHash(request.LeaseToken), common.GetTimestamp(), request.Result.FlowRevision).Updates(map[string]any{"status": "completed", "complete": snapshot.Complete, "lease_hash": "", "control": "", "message": message, "updated_at": now, "model_sync_pending": len(execution.ModelSyncTokenIDs) > 0})
+		updated := tx.Model(&model.MonitorJob{}).Where("id = ? AND device_id = ? AND mode = ? AND status IN ? AND lease_hash = ? AND lease_until >= ? AND flow_revision = ?", id, device.ID, "collect", []string{"running", "awaiting_user"}, monitorHash(request.LeaseToken), common.GetTimestamp(), request.Result.FlowRevision).Updates(map[string]any{"status": "completed", "complete": snapshot.Complete, "lease_hash": "", "control": "", "message": message, "updated_at": now, "model_sync_pending": len(execution.ModelSyncTokenIDs) > 0, "repricing_pending": true})
 		if updated.Error != nil {
 			return updated.Error
 		}
 		if updated.RowsAffected != 1 {
 			return errors.New("Monitor execution lease changed")
 		}
-		if len(execution.ModelSyncTokenIDs) > 0 {
-			if _, err := model.LockMonitorConfiguration(tx); err != nil {
-				return err
-			}
+		if _, err := model.LockMonitorConfiguration(tx); err != nil {
+			return err
 		}
 		return tx.Create(&snapshot).Error
 	})

@@ -67,26 +67,28 @@ type MonitorDevice struct {
 }
 
 type MonitorJob struct {
-	ID                 string   `json:"id" gorm:"type:varchar(64);primaryKey"`
-	AccountID          string   `json:"account_id" gorm:"type:varchar(64);index"`
-	DeviceID           string   `json:"device_id" gorm:"type:varchar(64);index"`
-	FlowID             string   `json:"flow_id" gorm:"type:varchar(64)"`
-	Mode               string   `json:"mode" gorm:"type:varchar(16)"`
-	Status             string   `json:"status" gorm:"type:varchar(32);index"`
-	Control            string   `json:"control" gorm:"type:varchar(32)"`
-	Step               int      `json:"step"`
-	Message            string   `json:"message" gorm:"type:text"`
-	Complete           bool     `json:"complete"`
-	ConfigVersion      int64    `json:"config_version"`
-	FlowRevision       int64    `json:"flow_revision"`
-	Frozen             LongText `json:"-"`
-	LeaseHash          string   `json:"-" gorm:"type:varchar(64)"`
-	LeaseUntil         int64    `json:"lease_until"`
-	RecordedSteps      LongText `json:"-"`
-	ModelSyncPending   *bool    `json:"-" gorm:"index"`
-	ModelSyncStartedAt int64    `json:"-"`
-	CreatedAt          int64    `json:"created_at" gorm:"index"`
-	UpdatedAt          int64    `json:"updated_at"`
+	ID                  string   `json:"id" gorm:"type:varchar(64);primaryKey"`
+	AccountID           string   `json:"account_id" gorm:"type:varchar(64);index"`
+	DeviceID            string   `json:"device_id" gorm:"type:varchar(64);index"`
+	FlowID              string   `json:"flow_id" gorm:"type:varchar(64)"`
+	Mode                string   `json:"mode" gorm:"type:varchar(16)"`
+	Status              string   `json:"status" gorm:"type:varchar(32);index"`
+	Control             string   `json:"control" gorm:"type:varchar(32)"`
+	Step                int      `json:"step"`
+	Message             string   `json:"message" gorm:"type:text"`
+	Complete            bool     `json:"complete"`
+	ConfigVersion       int64    `json:"config_version"`
+	FlowRevision        int64    `json:"flow_revision"`
+	Frozen              LongText `json:"-"`
+	LeaseHash           string   `json:"-" gorm:"type:varchar(64)"`
+	LeaseUntil          int64    `json:"lease_until"`
+	RecordedSteps       LongText `json:"-"`
+	ModelSyncPending    *bool    `json:"-" gorm:"index"`
+	ModelSyncStartedAt  int64    `json:"-"`
+	RepricingPending    bool     `json:"-" gorm:"index"`
+	AvailabilityChanges LongText `json:"-"`
+	CreatedAt           int64    `json:"created_at" gorm:"index"`
+	UpdatedAt           int64    `json:"updated_at"`
 }
 
 type MonitorSnapshot struct {
@@ -98,4 +100,28 @@ type MonitorSnapshot struct {
 	Complete    bool     `json:"complete"`
 	CreatedAt   int64    `json:"created_at" gorm:"index"`
 	ConfirmedAt int64    `json:"confirmed_at"`
+}
+
+type MonitorRepricingEvent struct {
+	ID                 string   `json:"id" gorm:"type:varchar(64);primaryKey"`
+	DecisionKey        string   `json:"decision_key" gorm:"type:varchar(191);uniqueIndex"`
+	Group              string   `json:"group" gorm:"type:varchar(128);index"`
+	SnapshotID         string   `json:"snapshot_id" gorm:"type:varchar(64);index"`
+	PreviousSnapshotID string   `json:"previous_snapshot_id,omitempty" gorm:"type:varchar(64)"`
+	Action             string   `json:"action" gorm:"type:varchar(16);index"`
+	Reason             string   `json:"reason" gorm:"type:varchar(255)"`
+	OldRatio           float64  `json:"old_ratio"`
+	NewRatio           float64  `json:"new_ratio"`
+	Threshold          float64  `json:"threshold"`
+	OldFloor           *float64 `json:"old_floor,omitempty"`
+	NewFloor           *float64 `json:"new_floor,omitempty"`
+	BeforeMargin       *float64 `json:"before_margin,omitempty"`
+	AfterMargin        *float64 `json:"after_margin,omitempty"`
+	LimitingModel      string   `json:"limiting_model,omitempty" gorm:"type:varchar(255)"`
+	LimitingTier       string   `json:"limiting_tier,omitempty" gorm:"type:varchar(255)"`
+	LimitingChannelID  int      `json:"limiting_channel_id,omitempty"`
+	IncludeOperating   bool     `json:"include_operating_costs"`
+	QuoteChanges       LongText `json:"-"`
+	AffectedModels     []string `json:"-" gorm:"-"`
+	CreatedAt          int64    `json:"created_at" gorm:"index"`
 }

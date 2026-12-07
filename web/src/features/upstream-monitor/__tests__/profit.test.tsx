@@ -103,6 +103,416 @@ function renderProfitDetails(row: MonitorProfitRow) {
   )
 }
 
+describe('group repricing', () => {
+  test('group settings open in a right drawer with a wrapping row of controls', async () => {
+    const user = userEvent.setup()
+    render(
+      <ProfitPanel
+        state={stateWithRows([baseRow])}
+        onSave={vi.fn()}
+        onSnapshot={vi.fn()}
+      />
+    )
+    const trigger = screen.getByRole('button', {
+      name: /Automatic group repricing/,
+    })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+
+    const drawer = screen.getByRole('dialog', {
+      name: 'Automatic group repricing',
+    })
+    expect(drawer).toHaveAttribute('data-side', 'right')
+    expect(drawer).toHaveClass('sm:max-w-4xl')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    const controls = within(drawer)
+    const save = controls.getByRole('button', { name: 'Save changes' })
+    const row = save.parentElement
+    expect(row).toHaveClass('flex', 'flex-wrap', 'items-center')
+    expect(row).toContainElement(
+      controls.getByRole('switch', {
+        name: 'Automatically adjust this group ratio',
+      })
+    )
+    expect(row).toContainElement(
+      controls.getByRole('spinbutton', {
+        name: /Minimum model margin \(.*0\.08.*8%\)/,
+      })
+    )
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(drawer).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+  })
+
+  test('enabling a group without comparisons saves its exact key only after confirmation', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([])
+    state.groups = { Standard: 1, standard: 2 }
+    state.config.repricing = { standard: 0.15 }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: state },
+    })
+    const save = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <UpstreamMonitor />
+      </QueryClientProvider>
+    )
+
+    const trigger = await screen.findByRole('button', {
+      name: /Automatic group repricing.*Disabled/,
+    })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    const dialog = within(
+      screen.getByRole('dialog', { name: 'Automatic group repricing' })
+    )
+    await user.click(
+      dialog.getByRole('switch', {
+        name: 'Automatically adjust this group ratio',
+      })
+    )
+    const threshold = dialog.getByRole('spinbutton', {
+      name: /^Minimum model margin\b/,
+    })
+    await user.type(threshold, '0.08')
+    await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+    const confirmation = within(screen.getByRole('alertdialog'))
+    expect(confirmation.getByText(/8%/)).toBeVisible()
+    expect(save).not.toHaveBeenCalled()
+    await user.click(confirmation.getByRole('button', { name: 'Cancel' }))
+    expect(save).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Save changes',
+      })
+    )
+
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      '/api/upstream_monitor/config',
+      {
+        ...state.config,
+        repricing: { Standard: 0.08, standard: 0.15 },
+      }
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Automatic group repricing' })
+      ).not.toBeInTheDocument()
+    )
+    client.clear()
+  })
+
+  test('a saved zero threshold is enabled and disabling it removes only that key', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([baseRow])
+    state.config.repricing = { standard: 0, another: 0.1 }
+    const onSave = vi.fn(async () => {})
+    render(<ProfitPanel state={state} onSave={onSave} onSnapshot={vi.fn()} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /Automatic group repricing.*0%/ })
+    )
+    const toggle = screen.getByRole('switch', {
+      name: 'Automatically adjust this group ratio',
+    })
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    expect(
+      screen.getByRole('spinbutton', { name: /^Minimum model margin\b/ })
+    ).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      ...state.config,
+      repricing: { another: 0.1 },
+    })
+  })
+
+  test('a failed threshold update keeps the draft available to retry', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([baseRow])
+    state.config.repricing = { standard: 0.08 }
+    const onSave = vi.fn().mockRejectedValueOnce(new Error('Save failed'))
+    render(<ProfitPanel state={state} onSave={onSave} onSnapshot={vi.fn()} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /Automatic group repricing/ })
+    )
+    const dialog = within(
+      screen.getByRole('dialog', { name: 'Automatic group repricing' })
+    )
+    const field = dialog.getByRole('spinbutton', {
+      name: /^Minimum model margin\b/,
+    })
+    await user.clear(field)
+    await user.type(field, '0.2')
+    await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: 'Save changes',
+      })
+    )
+
+    expect(field).toHaveValue(0.2)
+    expect(dialog.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  test.each(['', '-0.01', '1'])(
+    'an enabled threshold of %j cannot be confirmed',
+    async (input) => {
+      const user = userEvent.setup()
+      const onSave = vi.fn(async () => {})
+      render(
+        <ProfitPanel
+          state={stateWithRows([baseRow])}
+          onSave={onSave}
+          onSnapshot={vi.fn()}
+        />
+      )
+      await user.click(
+        screen.getByRole('button', { name: /Automatic group repricing/ })
+      )
+      await user.click(
+        screen.getByRole('switch', {
+          name: 'Automatically adjust this group ratio',
+        })
+      )
+      const field = screen.getByRole('spinbutton', {
+        name: /^Minimum model margin\b/,
+      })
+      if (input) await user.type(field, input)
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+      expect(field).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(onSave).not.toHaveBeenCalled()
+    }
+  )
+
+  test('the repricing dialog identifies a missing price outside the current profit filters', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([
+      {
+        ...baseRow,
+        snapshot_id: 'confirmed-a',
+        tier_samples: [
+          {
+            input_tokens: 1000,
+            context_tokens: 1000,
+            local_tier: 'flat',
+            upstream_tier: 'base',
+            revenue: 10,
+            cost: 6,
+            profit: 4,
+            margin: 0.4,
+            status: 'ready',
+            reason: '',
+          },
+          {
+            input_tokens: 1001,
+            context_tokens: 1001,
+            local_tier: 'flat',
+            upstream_tier: 'context > 1000',
+            revenue: 10,
+            cost: 11,
+            profit: -1,
+            margin: -0.1,
+            status: 'ready',
+            reason: '',
+          },
+        ],
+      },
+      {
+        ...baseRow,
+        account_id: 'account-b',
+        upstream_group: 'another',
+        local_model: 'model-missing-price',
+        snapshot_id: 'confirmed-b',
+        tier_samples: [
+          {
+            input_tokens: 2001,
+            context_tokens: 2001,
+            local_tier: 'long',
+            upstream_tier: 'context > 2000',
+            revenue: null,
+            cost: null,
+            profit: null,
+            margin: null,
+            status: 'pending',
+            reason: 'A required upstream unit price is unknown',
+          },
+        ],
+      },
+    ])
+    state.config.repricing = { standard: 0.08 }
+    render(<ProfitPanel state={state} onSave={vi.fn()} onSnapshot={vi.fn()} />)
+
+    await user.type(
+      screen.getByRole('textbox', { name: 'Filter models or channels...' }),
+      'model-a'
+    )
+    await user.click(
+      screen.getByRole('button', { name: /Automatic group repricing/ })
+    )
+
+    const dialog = screen.getByRole('dialog', {
+      name: 'Automatic group repricing',
+    })
+    const alert = within(dialog).getByRole('alert')
+    expect(alert).toHaveTextContent(
+      'The group ratio stays unchanged until the required prices can be verified.'
+    )
+    expect(alert).toHaveTextContent(
+      /model-missing-price.*long.*Context > 2,000/
+    )
+    expect(alert).toHaveTextContent('A required upstream unit price is unknown')
+    expect(alert).not.toHaveTextContent('model-a')
+  })
+
+  test('collapsing verification details keeps the warning visible and allows reopening it', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([
+      {
+        ...baseRow,
+        status: 'pending',
+        reason: 'A required upstream unit price is unknown',
+      },
+    ])
+    render(<ProfitPanel state={state} onSave={vi.fn()} onSnapshot={vi.fn()} />)
+
+    await user.click(
+      screen.getByRole('button', { name: /Automatic group repricing/ })
+    )
+    const alert = within(screen.getByRole('dialog')).getByRole('alert')
+    const disclosure = within(alert)
+    const toggle = disclosure.getByRole('button', {
+      name: 'Model prices need verification',
+      expanded: true,
+    })
+    expect(disclosure.getByRole('list')).toBeVisible()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(disclosure.queryByRole('list')).not.toBeInTheDocument()
+    expect(alert).toHaveTextContent('The group ratio stays unchanged')
+
+    toggle.focus()
+    await user.keyboard('{Enter}')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(disclosure.getByRole('list')).toHaveTextContent(
+      'A required upstream unit price is unknown'
+    )
+  })
+
+  test('history shows only selected group decisions with before and after evidence', async () => {
+    const user = userEvent.setup()
+    const state = stateWithRows([baseRow])
+    state.groups = { standard: 1, other: 2 }
+    state.repricing_history = [
+      {
+        group: 'standard',
+        snapshot_id: 'current',
+        previous_snapshot_id: 'previous',
+        action: 'raised',
+        reason:
+          'Raised to keep every displayed model tier above the configured margin floor',
+        old_ratio: 1,
+        new_ratio: 1.25,
+        threshold: 0.08,
+        before_margin: -0.03,
+        after_margin: 0.08,
+        limiting_model: 'limiting-model',
+        limiting_tier: 'long-context',
+        limiting_channel_id: 2,
+        quote_changes: [
+          {
+            model: 'quoted-upstream-model',
+            upstream_group: 'upstream-standard',
+            before: { group_ratio: 0.5 },
+            after: { group_ratio: 0.6 },
+          },
+        ],
+        include_operating_costs: true,
+        created_at: 100,
+      },
+      {
+        group: 'other',
+        snapshot_id: 'unavailable',
+        action: 'blocked',
+        reason: 'Other group decision',
+        old_ratio: 2,
+        new_ratio: 2,
+        threshold: 0.1,
+        include_operating_costs: false,
+        created_at: 200,
+      },
+    ]
+    state.snapshots = [
+      {
+        id: 'current',
+        job_id: 'job',
+        account_id: 'a',
+        confirmed: true,
+        complete: true,
+        created_at: 100,
+        data: {
+          account_id: 'a',
+          balances: [],
+          groups: [],
+          models: [],
+          topups: [],
+          warnings: [],
+        },
+      },
+    ]
+    const onSnapshot = vi.fn()
+    render(
+      <ProfitPanel
+        state={state}
+        onSave={vi.fn(async () => {})}
+        onSnapshot={onSnapshot}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: /Automatic group repricing/ })
+    )
+    const history = within(
+      screen.getByRole('table', { name: 'Group repricing history' })
+    )
+    const event = history.getByRole('row', {
+      name: /Raised to keep every displayed model tier/,
+    })
+    expect(event).toHaveTextContent('1 → 1.25')
+    expect(event).toHaveTextContent('-3% → 8%')
+    expect(event).toHaveTextContent('limiting-model · long-context · #2')
+    await user.click(
+      within(event).getByRole('button', { name: 'Model prices' })
+    )
+    expect(
+      within(event).getByText('quoted-upstream-model · upstream-standard')
+    ).toBeVisible()
+    expect(within(event).getByText(/"group_ratio": 0\.5/)).toHaveTextContent(
+      '"group_ratio": 0.6'
+    )
+    expect(history.queryByText('Other group decision')).not.toBeInTheDocument()
+    expect(
+      history.getByRole('button', { name: 'Previous snapshot' })
+    ).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'View snapshot' }))
+    expect(onSnapshot).toHaveBeenCalledExactlyOnceWith('current')
+  })
+})
+
 describe('profit comparisons', () => {
   test('an unresolved upstream conflict cannot open purchase cost details', () => {
     const state = stateWithRows([
@@ -131,6 +541,81 @@ describe('profit comparisons', () => {
     expect(screen.getByText(baseRow.local_model)).toBeVisible()
     expect(
       screen.queryByRole('button', { name: 'Profit details' })
+    ).not.toBeInTheDocument()
+  })
+
+  test('operating mode shows each tier margin and keeps null or absent margins unavailable', () => {
+    const samples = [
+      {
+        ...baseRow,
+        input_tokens: 100,
+        context_tokens: 100,
+        local_tier: 'Known tier',
+        operating: {
+          nominal_sale: 10,
+          net_revenue: 5,
+          net_profit: 0,
+          margin: 0,
+        },
+      },
+      {
+        ...baseRow,
+        input_tokens: 200,
+        context_tokens: 200,
+        local_tier: 'Null tier',
+        operating: {
+          nominal_sale: 10,
+          net_revenue: 0,
+          net_profit: -6,
+          margin: null,
+        },
+      },
+      {
+        ...baseRow,
+        input_tokens: 300,
+        context_tokens: 300,
+        local_tier: 'Absent tier',
+        operating: { nominal_sale: 10, net_revenue: 5, net_profit: -1 },
+      },
+    ]
+    const row = { ...baseRow, tier_samples: samples }
+    const state = stateWithRows([row])
+    state.config.scenario.include_operating_costs = true
+    const detail = {
+      row,
+      scenario: state.config.scenario,
+      tier_samples: samples,
+      context_tokens: 100,
+      components: [],
+    }
+    render(
+      <>
+        <ProfitPanel state={state} onSnapshot={vi.fn()} />
+        <ProfitDetailBreakdown detail={detail} />
+      </>
+    )
+
+    const comparison = within(
+      screen.getByRole('region', { name: 'Models and estimated profit' })
+    )
+    expect(
+      comparison.getByRole('columnheader', { name: 'Operating margin' })
+    ).toBeVisible()
+    const tierMargins = comparison.getByRole('cell', { name: /Known tier/ })
+    expect(tierMargins).toHaveTextContent('Known tier · 0%')
+    expect(tierMargins).toHaveTextContent('Null tier · —')
+    expect(tierMargins).toHaveTextContent('Absent tier · —')
+    expect(tierMargins).not.toHaveTextContent('40%')
+
+    const boundaryTable = within(
+      screen.getByRole('table', { name: 'Profit at tier boundaries' })
+    )
+    expect(
+      boundaryTable.getByRole('columnheader', { name: 'Operating margin' })
+    ).toBeVisible()
+    expect(boundaryTable.getByRole('cell', { name: '0%' })).toBeVisible()
+    expect(
+      boundaryTable.queryByRole('cell', { name: '40%' })
     ).not.toBeInTheDocument()
   })
 
@@ -1428,6 +1913,27 @@ describe('profit comparisons', () => {
     ).toHaveTextContent('Loss-making routes1')
     await user.click(screen.getByRole('switch', { name: 'Losses only' }))
     expect(route).toBeVisible()
+  })
+
+  test('the group repricing action shares a wrapping header with the model title', () => {
+    render(
+      <ProfitPanel
+        state={stateWithRows([baseRow])}
+        onSave={vi.fn()}
+        onSnapshot={vi.fn()}
+      />
+    )
+    const models = within(
+      screen.getByRole('region', { name: 'Models and estimated profit' })
+    )
+    const heading = models.getByRole('heading', {
+      name: 'Models and estimated profit',
+    })
+    const header = heading.closest('header')
+    expect(header).toHaveClass('flex-wrap')
+    expect(header).toContainElement(
+      models.getByRole('button', { name: /Automatic group repricing/ })
+    )
   })
 
   test('model search and sorting share one row while the switches can wrap on narrow screens', () => {

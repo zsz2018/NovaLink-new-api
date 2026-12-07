@@ -1,5 +1,11 @@
 # English translations
 
+monitor_announcement.title: "Model pricing and availability update"
+monitor_announcement.group: "Group {{.Group}}"
+monitor_announcement.repriced: "Prices updated (group multiplier {{.Before}} → {{.After}}) — {{.Models}}"
+monitor_announcement.disabled: "Models disabled — {{.Models}}"
+monitor_announcement.enabled: "Models enabled — {{.Models}}"
+
 # Errors returned to AI clients
 common.database_error: "Database error, please contact the administrator"
 auth.user_banned: "User has been banned"

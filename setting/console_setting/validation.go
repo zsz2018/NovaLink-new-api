@@ -237,7 +237,7 @@ func validateFAQ(faqStr string) error {
 	return nil
 }
 
-func getPublishTime(item map[string]any) time.Time {
+func AnnouncementPublishTime(item map[string]any) time.Time {
 	if v, ok := item["publishDate"]; ok {
 		if s, ok2 := v.(string); ok2 {
 			if t, err := time.Parse(time.RFC3339, s); err == nil {
@@ -251,7 +251,7 @@ func getPublishTime(item map[string]any) time.Time {
 func GetAnnouncements() []map[string]any {
 	list := getJSONList(GetConsoleSetting().Announcements)
 	sort.SliceStable(list, func(i, j int) bool {
-		return getPublishTime(list[i]).After(getPublishTime(list[j]))
+		return AnnouncementPublishTime(list[i]).After(AnnouncementPublishTime(list[j]))
 	})
 	return list
 }

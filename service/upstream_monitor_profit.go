@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"gorm.io/gorm"
 )
 
 func MonitorState() (map[string]any, error) {
@@ -67,7 +68,11 @@ func MonitorState() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion, "model_sync_events": events, "model_sync_confirmations": confirmations}
+	repricingEvents, err := monitorRepricingHistory()
+	if err != nil {
+		return nil, err
+	}
+	state := map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion, "model_sync_events": events, "model_sync_confirmations": confirmations, "repricing_history": repricingEvents}
 	if operating != nil {
 		state["operating_estimate"] = operating
 	}
@@ -82,6 +87,10 @@ func commonGroupColumnMonitor() string {
 }
 
 func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, selection *MonitorProfitSelection, detail *MonitorProfitDetail, operating *MonitorOperatingEstimate) ([]MonitorProfitRow, error) {
+	return monitorProfitRowsWithRatios(model.DB, config, snapshots, selection, detail, operating, nil)
+}
+
+func monitorProfitRowsWithRatios(db *gorm.DB, config MonitorConfig, snapshots []model.MonitorSnapshot, selection *MonitorProfitSelection, detail *MonitorProfitDetail, operating *MonitorOperatingEstimate, ratios map[string]float64) ([]MonitorProfitRow, error) {
 	rows := []MonitorProfitRow{}
 	latest := map[string]model.MonitorSnapshot{}
 	for _, snapshot := range snapshots {
@@ -99,13 +108,13 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 	for _, site := range config.Sites {
 		sites[site.ID] = site
 	}
-	abilities, err := model.GetAllEnableAbilityWithChannels()
-	if err != nil {
+	var abilities []model.Ability
+	if err := db.Where("enabled = ?", true).Order("channel_id, model").Find(&abilities).Error; err != nil {
 		return nil, err
 	}
 	channels := map[int]model.Channel{}
 	var channelList []model.Channel
-	if err := model.DB.Select("id", "name", "model_mapping", "status").Find(&channelList).Error; err != nil {
+	if err := db.Select("id", "name", "model_mapping", "status").Find(&channelList).Error; err != nil {
 		return nil, err
 	}
 	for _, channel := range channelList {
@@ -120,7 +129,7 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 	if selection != nil && len(pricingNames) == 0 {
 		return rows, nil
 	}
-	pricing, err := model.GetModelPricingSnapshot(pricingNames)
+	pricing, err := model.MonitorPricingInputs(db, pricingNames)
 	if err != nil {
 		return nil, err
 	}
@@ -152,11 +161,18 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 			}
 			site := sites[account.SiteID]
 			upstream := monitorBoundModelName(binding, channel, ability.Model)
-			ratio := ratio_setting.GetGroupRatio(ability.Group)
-			if special, ok := ratio_setting.GetGroupGroupRatio(config.Scenario.UserGroup, ability.Group); config.Scenario.UserGroup != "" && ok {
+			ratio := 1.0
+			if ratios == nil {
+				ratio = ratio_setting.GetGroupRatio(ability.Group)
+			} else if value, ok := ratios[ability.Group]; ok {
+				ratio = value
+			}
+			special, hasSpecial := ratio_setting.GetGroupGroupRatio(config.Scenario.UserGroup, ability.Group)
+			hasSpecial = config.Scenario.UserGroup != "" && hasSpecial
+			if hasSpecial {
 				ratio = special
 			}
-			row := MonitorProfitRow{BindingID: binding.ID, LocalGroup: ability.Group, LocalRatio: ratio, ChannelID: channel.Id, ChannelName: channel.Name, AccountID: account.ID, SiteName: site.Name, UpstreamGroup: binding.UpstreamGroup, LocalModel: ability.Model, UpstreamModel: upstream, Status: "pending", Reason: "No confirmed complete upstream snapshot"}
+			row := MonitorProfitRow{BindingID: binding.ID, LocalGroup: ability.Group, LocalRatio: ratio, ChannelID: channel.Id, ChannelName: channel.Name, AccountID: account.ID, SiteName: site.Name, UpstreamGroup: binding.UpstreamGroup, LocalModel: ability.Model, UpstreamModel: upstream, Status: "pending", Reason: "No confirmed complete upstream snapshot", specialRatio: hasSpecial}
 			if conflicts[binding.ChannelID] {
 				row.Reason = monitorBindingConflictReason
 				rows = append(rows, row)
@@ -178,7 +194,7 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 				}
 				matchedPrice, row.Reason = monitorComparisonPrice(data, account, site, upstream, binding.UpstreamGroup)
 				if matchedPrice != nil {
-					monitorCalculateProfit(&row, config.Scenario, account, site, *matchedPrice, entries[ability.Model])
+					monitorCalculateProfitOn(db, &row, config.Scenario, account, site, *matchedPrice, entries[ability.Model])
 				}
 			}
 			if detail != nil {
@@ -187,8 +203,8 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 				detail.OperatingEstimate = operating
 			} else if matchedPrice != nil {
 				local := entries[ability.Model]
-				expression, _ := monitorLocalExpression(local)
-				row.TierSamples = monitorProfitTierSamples(row, config.Scenario, account, site, *matchedPrice, local, expression, false)
+				expression, localErr := monitorLocalExpressionOn(db, local)
+				row.TierSamples = monitorProfitTierSamples(row, config.Scenario, account, site, *matchedPrice, expression, localErr, false)
 			}
 			operating.apply(&row, row.TierSamples)
 			rows = append(rows, row)
@@ -201,6 +217,15 @@ func monitorProfitRows(config MonitorConfig, snapshots []model.MonitorSnapshot, 
 }
 
 func monitorCalculateProfit(row *MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, local model.ModelPricingEntry) {
+	monitorCalculateProfitOn(model.DB, row, scenario, account, site, price, local)
+}
+
+func monitorCalculateProfitOn(db *gorm.DB, row *MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, local model.ModelPricingEntry) {
+	expression, err := monitorLocalExpressionOn(db, local)
+	monitorCalculateProfitWithExpression(row, scenario, account, site, price, expression, err)
+}
+
+func monitorCalculateProfitWithExpression(row *MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, expression string, localErr error) {
 	row.Estimated, row.PriceSource = price.PriceSource != nil, price.PriceSource
 	if scenario.FeeBearer == "unknown" || account.FeeBearer == "unknown" {
 		row.Reason = "Confirm which party bears the recharge fees"
@@ -219,7 +244,12 @@ func monitorCalculateProfit(row *MonitorProfitRow, scenario MonitorScenario, acc
 		row.Reason = err.Error()
 		return
 	}
-	revenue, localTier, err := monitorLocalPrice(local, scenario)
+	if localErr != nil {
+		row.Reason = localErr.Error()
+		return
+	}
+	revenue, trace, err := monitorScenarioExpression(expression, scenario, false)
+	localTier := trace.MatchedTier
 	if err != nil {
 		row.Reason = err.Error()
 		return
@@ -253,23 +283,18 @@ func monitorCalculateProfit(row *MonitorProfitRow, scenario MonitorScenario, acc
 	row.Status, row.Reason = "ready", ""
 }
 
-func monitorLocalPrice(entry model.ModelPricingEntry, scenario MonitorScenario) (float64, string, error) {
-	expression, err := monitorLocalExpression(entry)
-	if err != nil {
-		return 0, "", err
-	}
-	value, trace, err := monitorScenarioExpression(expression, scenario, false)
-	return value, trace.MatchedTier, err
+func monitorLocalExpression(entry model.ModelPricingEntry) (string, error) {
+	return monitorLocalExpressionOn(model.DB, entry)
 }
 
-func monitorLocalExpression(entry model.ModelPricingEntry) (string, error) {
+func monitorLocalExpressionOn(db *gorm.DB, entry model.ModelPricingEntry) (string, error) {
 	if entry.ModelName == "" {
 		return "", errors.New("Local model pricing is not configured")
 	}
 	pricing := entry.Effective
 	expression, _ := pricing["billing_setting.billing_expr"].(string)
 	if pricing["billing_setting.billing_mode"] != "tiered_expr" {
-		conversion, err := model.PreviewModelPricingConversion(entry.ModelName, entry.Configured)
+		conversion, err := model.PreviewModelPricingConversionOn(db, entry.ModelName, entry.Configured)
 		if err != nil {
 			return "", err
 		}

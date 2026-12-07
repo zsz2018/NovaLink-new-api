@@ -52,7 +52,7 @@ func runMonitorScheduler(ctx context.Context) error {
 		}
 		_, _ = CreateMonitorJob(MonitorJobRequest{AccountID: account.ID, Mode: "collect"})
 	}
-	return nil
+	return runMonitorRepricing(ctx)
 }
 
 func slicesMonitorActive(status string) bool {

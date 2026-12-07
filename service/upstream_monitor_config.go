@@ -633,8 +633,13 @@ func validateMonitorConfig(config MonitorConfig) error {
 // limits, page steps and resource relationships remain subject to the same
 // checks as a full configuration save, including unrelated accounts and bindings.
 func validateMonitorConfigStructure(config MonitorConfig) (map[string]MonitorSite, error) {
-	if config.Version < 0 || len(config.Sites) > 100 || len(config.Accounts) > 500 || len(config.Flows) > 200 || len(config.Bindings) > 5000 {
+	if config.Version < 0 || len(config.Sites) > 100 || len(config.Accounts) > 500 || len(config.Flows) > 200 || len(config.Bindings) > 5000 || len(config.Repricing) > 500 {
 		return nil, errors.New("Invalid monitor configuration limits")
+	}
+	for group, threshold := range config.Repricing {
+		if strings.TrimSpace(group) == "" || len(group) > 128 || !monitorFinite(threshold) || threshold >= 1 {
+			return nil, errors.New("Invalid minimum model margin")
+		}
 	}
 	sites := map[string]MonitorSite{}
 	for _, site := range config.Sites {

@@ -11,7 +11,11 @@ import { getTierCachePricingMode } from '@/features/pricing/lib/cache-pricing'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { formatProfitAmount, formatProfitPercent } from '../lib/profit'
+import {
+  formatProfitAmount,
+  formatProfitPercent,
+  profitMargin,
+} from '../lib/profit'
 import { formatMonitorMessage } from '../lib/task-messages'
 import type {
   MonitorProfitComponent,
@@ -280,8 +284,16 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
               },
               {
                 id: 'margin',
-                header: marginLabel,
-                cell: (sample) => percent(sample.margin),
+                header: detail.scenario.include_operating_costs
+                  ? t('Operating margin')
+                  : marginLabel,
+                cell: (sample) =>
+                  percent(
+                    profitMargin(
+                      sample,
+                      detail.scenario.include_operating_costs === true
+                    )
+                  ),
               },
               ...(detail.operating_estimate
                 ? [

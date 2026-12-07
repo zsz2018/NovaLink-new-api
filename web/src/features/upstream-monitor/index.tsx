@@ -158,6 +158,7 @@ export function UpstreamMonitor() {
                     state={state}
                     onSnapshot={setSnapshotID}
                     onBind={setBindingGroup}
+                    onSave={save}
                   />
                 </TabsContent>
                 <TabsContent

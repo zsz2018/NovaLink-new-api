@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"gorm.io/gorm"
 )
 
 // TaskAliasTarget is one mapping-derived alias after cross-channel aggregation.
@@ -47,6 +48,14 @@ func ResolveTaskModelAlias(g *jsplugin.RoutingGeneration, name string) (TaskAlia
 	return target, ok
 }
 
+func resolveTaskModelAliasOn(db *gorm.DB, g *jsplugin.RoutingGeneration, name string) (TaskAliasTarget, bool) {
+	if db == DB {
+		return ResolveTaskModelAlias(g, name)
+	}
+	target, ok := buildTaskAliasView(db, g).byFold[jsplugin.ASCIIFold(name)]
+	return target, ok
+}
+
 // ResolveTaskPluginModel matches a client model name against a plugin's
 // declared models as the host protocols do: a case variant is served under
 // the declared spelling, a channel alias under the alias. declared is the
@@ -79,7 +88,7 @@ func loadFreshTaskAliasView(g *jsplugin.RoutingGeneration) *taskAliasView {
 	if taskAliasViewFresh(view, g.Number) {
 		return view
 	}
-	rebuilt := buildTaskAliasView(g)
+	rebuilt := buildTaskAliasView(DB, g)
 	taskAliasViewPtr.Store(rebuilt)
 	return rebuilt
 }
@@ -91,7 +100,7 @@ func taskAliasViewFresh(view *taskAliasView, generation uint64) bool {
 func rebuildTaskAliasView() {
 	taskAliasRebuildMu.Lock()
 	defer taskAliasRebuildMu.Unlock()
-	taskAliasViewPtr.Store(buildTaskAliasView(jsplugin.DefaultRegistry.Generation()))
+	taskAliasViewPtr.Store(buildTaskAliasView(DB, jsplugin.DefaultRegistry.Generation()))
 }
 
 type taskAliasDraft struct {
@@ -99,7 +108,7 @@ type taskAliasDraft struct {
 	byPlugin  map[string]map[string]struct{}
 }
 
-func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
+func buildTaskAliasView(db *gorm.DB, generation *jsplugin.RoutingGeneration) *taskAliasView {
 	genNum := uint64(0)
 	if generation != nil {
 		genNum = generation.Number
@@ -109,12 +118,12 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		expiresAt:  time.Now().Add(taskAliasViewTTL),
 		byFold:     make(map[string]TaskAliasTarget),
 	}
-	if DB == nil {
+	if db == nil {
 		return view
 	}
 
 	var channels []Channel
-	err := DB.Select("id", "type", "models", "model_mapping").
+	err := db.Select("id", "type", "models", "model_mapping").
 		Where("status = ?", common.ChannelStatusEnabled).
 		Find(&channels).Error
 	if err != nil {

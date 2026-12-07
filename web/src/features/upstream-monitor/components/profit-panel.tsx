@@ -27,7 +27,9 @@ import { latestMonitorSnapshots } from '../lib/jobs'
 import {
   formatProfitAmount,
   formatProfitPercent,
+  formatUpstreamProfitTier,
   hasLossMakingTier,
+  profitMargin,
   resolveProfitSelection,
   sortProfitRows,
   summarizeProfit,
@@ -38,8 +40,10 @@ import type {
   MonitorProfitDetailRequest,
   MonitorProfitRow,
   MonitorState,
+  SaveMonitorConfig,
 } from '../types'
 import { MonitorSelect } from './form-fields'
+import { GroupRepricing } from './group-repricing'
 import { OperatingEstimate } from './operating-estimate'
 import { ProfitDetail } from './profit-detail'
 
@@ -50,6 +54,7 @@ export function ProfitPanel(props: {
   state: MonitorState
   onSnapshot: (id: string) => void
   onBind?: (group: string) => void
+  onSave?: SaveMonitorConfig
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -62,22 +67,35 @@ export function ProfitPanel(props: {
   const [detail, setDetail] = useState<MonitorProfitDetailRequest | null>(null)
   const rows = props.state.profit_rows ?? []
   const bindingConflicts = monitorBindingConflicts(props.state.config.bindings)
-  const selection = resolveProfitSelection(rows, localGroup, upstreamKey)
+  const localGroups = [
+    ...new Set([
+      ...rows.map((row) => row.local_group),
+      ...Object.keys(props.state.groups),
+      ...Object.keys(props.state.config.repricing ?? {}),
+    ]),
+  ]
+  const selection = resolveProfitSelection(
+    rows,
+    localGroup,
+    upstreamKey,
+    localGroups
+  )
   const groupRows = rows.filter(
     (row) => row.local_group === selection.localGroup
   )
   const selectedRows = groupRows.filter(
     (row) => upstreamSelectionKey(row) === selection.upstreamKey
   )
+  const includeOperating =
+    props.state.config.scenario.include_operating_costs === true
   const filtered = selectedRows.filter(
     (row) =>
       `${row.local_model} ${row.upstream_model} ${row.channel_name}`
         .toLowerCase()
         .includes(search.toLowerCase()) &&
-      (!lossOnly || hasLossMakingTier(row))
+      (!lossOnly || hasLossMakingTier(row, includeOperating))
   )
-  const summary = summarizeProfit(groupRows)
-  const localGroups = [...new Set(rows.map((row) => row.local_group))]
+  const summary = summarizeProfit(groupRows, includeOperating)
   const upstreams = [
     ...new Map(
       groupRows.map((row) => [upstreamSelectionKey(row), row])
@@ -200,7 +218,7 @@ export function ProfitPanel(props: {
       {operating && (
         <OperatingEstimate estimate={operating} currency={currency} compact />
       )}
-      {!rows.length ? (
+      {!localGroups.length ? (
         <EmptyState
           title={t('No procurement comparisons yet')}
           description={t(
@@ -243,7 +261,7 @@ export function ProfitPanel(props: {
                         {t('Ratio {{ratio}} · {{count}} routes', {
                           ratio: formatNumber(
                             rows.find((row) => row.local_group === group)
-                              ?.local_ratio,
+                              ?.local_ratio ?? props.state.groups[group],
                             locale,
                             { fullPrecision: true }
                           ),
@@ -347,9 +365,20 @@ export function ProfitPanel(props: {
             className='flex min-h-0 min-w-0 flex-col gap-2 rounded-xl border p-2'
             aria-label={t('Models and estimated profit')}
           >
-            <h3 className='shrink-0 text-sm font-medium'>
-              {t('Models and estimated profit')}
-            </h3>
+            <header className='flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2'>
+              <h3 className='min-w-0 text-sm font-medium'>
+                {t('Models and estimated profit')}
+              </h3>
+              {props.onSave && (
+                <GroupRepricing
+                  key={selection.localGroup}
+                  group={selection.localGroup}
+                  state={props.state}
+                  onSave={props.onSave}
+                  onSnapshot={props.onSnapshot}
+                />
+              )}
+            </header>
             <div className='flex shrink-0 flex-wrap items-center gap-2'>
               <div className='grid min-w-0 flex-1 basis-full grid-cols-2 gap-2 sm:min-w-80 sm:basis-auto'>
                 <Input
@@ -406,7 +435,7 @@ export function ProfitPanel(props: {
               data-testid='profit-model-scroll'
             >
               <StaticDataTable
-                data={sortProfitRows(filtered, sortOrder)}
+                data={sortProfitRows(filtered, sortOrder, includeOperating)}
                 getRowKey={(row) =>
                   JSON.stringify([
                     row.channel_id,
@@ -446,9 +475,16 @@ export function ProfitPanel(props: {
                   },
                   {
                     id: 'margin',
-                    header: t('Estimated gross margin'),
+                    header: includeOperating
+                      ? t('Operating margin')
+                      : t('Estimated gross margin'),
                     cellClassName: 'whitespace-normal',
-                    cell: (row) => <ProfitTierMargins row={row} />,
+                    cell: (row) => (
+                      <ProfitTierMargins
+                        row={row}
+                        operatingMargin={includeOperating}
+                      />
+                    ),
                   },
                   ...(operating
                     ? [
@@ -572,7 +608,10 @@ export function ProfitPanel(props: {
   )
 }
 
-function ProfitTierMargins(props: { row: MonitorProfitRow }) {
+function ProfitTierMargins(props: {
+  row: MonitorProfitRow
+  operatingMargin: boolean
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const samples = props.row.tier_samples ?? []
@@ -593,20 +632,17 @@ function ProfitTierMargins(props: { row: MonitorProfitRow }) {
     <div className='flex flex-wrap items-center gap-1.5 text-xs tabular-nums'>
       {props.row.estimated && (
         <span className='text-muted-foreground basis-full'>
-          {t('Estimated margin')}
+          {props.operatingMargin
+            ? t('Operating margin')
+            : t('Estimated margin')}
         </span>
       )}
       {(samples.length ? samples : [props.row]).map((sample) => {
-        let upstream = sample.upstream_tier
-        const threshold = /^(context|input) > (\d+)$/.exec(upstream ?? '')
-        if (upstream === 'base') upstream = t('Base tier')
-        if (threshold) {
-          const tokens = formatNumber(Number(threshold[2]), locale)
-          upstream =
-            threshold[1] === 'context'
-              ? t('Context > {{tokens}}', { tokens })
-              : t('Uncached input > {{tokens}}', { tokens })
-        }
+        const upstream = formatUpstreamProfitTier(
+          sample.upstream_tier,
+          t,
+          locale
+        )
         const fullLabel = [sample.local_tier, upstream]
           .filter(Boolean)
           .join(' / ')
@@ -626,6 +662,10 @@ function ProfitTierMargins(props: { row: MonitorProfitRow }) {
           const context = formatNumber(sample.context_tokens, locale)
           label = label ? `${label} · ${context}` : context
         }
+        const margin = profitMargin(sample, props.operatingMargin)
+        const result = props.operatingMargin
+          ? sample.operating?.net_profit
+          : sample.profit
         const reason = sample.reason
           ? formatMonitorMessage(sample.reason, t)
           : undefined
@@ -641,15 +681,11 @@ function ProfitTierMargins(props: { row: MonitorProfitRow }) {
             ]
               .filter(Boolean)
               .join('\n')}
-            variant={
-              sample.profit !== null && sample.profit < 0
-                ? 'destructive'
-                : 'outline'
-            }
+            variant={result != null && result < 0 ? 'destructive' : 'outline'}
             className='block h-auto max-w-full min-w-0 wrap-anywhere whitespace-normal'
           >
             {label && <span className='text-muted-foreground'>{label} · </span>}
-            {formatProfitPercent(sample.margin, locale)}
+            {formatProfitPercent(margin, locale)}
             {reason && sample.reason !== props.row.reason && (
               <span className='sr-only'>{reason}</span>
             )}

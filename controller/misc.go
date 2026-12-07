@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -44,7 +45,6 @@ func GetStatus(c *gin.Context) {
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
 	common.OptionMapRWMutex.RLock()
-	defer common.OptionMapRWMutex.RUnlock()
 
 	legalSetting := system_setting.GetLegalSettings()
 
@@ -134,11 +134,25 @@ func GetStatus(c *gin.Context) {
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()
 	}
-	if cs.AnnouncementsEnabled {
-		data["announcements"] = console_setting.GetAnnouncements()
+	announcementsEnabled := cs.AnnouncementsEnabled
+	var announcements []map[string]any
+	if announcementsEnabled {
+		announcements = console_setting.GetAnnouncements()
 	}
 	if cs.FAQEnabled {
 		data["faq"] = console_setting.GetFAQ()
+	}
+	common.OptionMapRWMutex.RUnlock()
+	if announcementsEnabled {
+		automatic, err := service.MonitorAnnouncementEntries(c.Request.Context(), i18n.StatedLang(c))
+		if err != nil {
+			common.SysError("Failed to load upstream monitor announcements")
+		}
+		announcements = append(announcements, automatic...)
+		sort.SliceStable(announcements, func(i, j int) bool {
+			return console_setting.AnnouncementPublishTime(announcements[i]).After(console_setting.AnnouncementPublishTime(announcements[j]))
+		})
+		data["announcements"] = announcements
 	}
 
 	// Add enabled custom OAuth providers

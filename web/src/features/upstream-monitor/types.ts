@@ -214,6 +214,7 @@ export interface MonitorConfig {
   flows: MonitorFlow[]
   bindings: MonitorBinding[]
   scenario: MonitorScenario
+  repricing?: Record<string, number>
 }
 export interface MonitorBalance {
   amount: number | null
@@ -383,6 +384,7 @@ export interface MonitorOperatingResult {
   nominal_sale: number
   net_revenue: number
   net_profit: number
+  margin?: number | null
 }
 
 export interface MonitorOperatingEstimate {
@@ -480,6 +482,42 @@ export interface MonitorProfitDetail {
   }
 }
 
+export interface MonitorRepricingEvent {
+  id?: string
+  group: string
+  snapshot_id: string
+  previous_snapshot_id?: string
+  action: 'raised' | 'lowered' | 'unchanged' | 'blocked'
+  reason: string
+  old_ratio: number
+  new_ratio: number
+  threshold: number
+  old_floor?: number
+  new_floor?: number
+  before_margin?: number
+  after_margin?: number
+  limiting_model?: string
+  limiting_tier?: string
+  limiting_channel_id?: number
+  include_operating_costs: boolean
+  created_at: number
+  quote_changes?: MonitorRepricingQuoteChange[]
+}
+
+interface MonitorRepricingQuoteChange {
+  model: string
+  upstream_group: string
+  before?: MonitorRepricingQuote
+  after?: MonitorRepricingQuote
+  previous_snapshot_id?: string
+  snapshot_id?: string
+}
+
+interface MonitorRepricingQuote {
+  quote?: MonitorModelPrice
+  group_ratio?: number
+}
+
 export interface MonitorState {
   official_catalogs?: MonitorOfficialCatalog[]
   official_catalog_latest_version?: string
@@ -488,6 +526,7 @@ export interface MonitorState {
   jobs: MonitorJob[]
   snapshots: MonitorSnapshot[]
   model_sync_events?: MonitorModelSyncEvent[]
+  repricing_history?: MonitorRepricingEvent[]
   model_sync_confirmations?: Record<string, boolean>
   channels: {
     id: number

@@ -191,6 +191,23 @@ export const modelSyncSchema = z.object({
   auto_rebind: z.boolean(),
 })
 
+export const repricingSchema = z
+  .object({
+    enabled: z.boolean(),
+    threshold: z.number().or(z.literal('')),
+  })
+  .refine(
+    (value) =>
+      !value.enabled ||
+      (typeof value.threshold === 'number' &&
+        value.threshold >= 0 &&
+        value.threshold < 1),
+    {
+      path: ['threshold'],
+      error: () => t('Enter a fraction from 0 up to, but not including, 1.'),
+    }
+  )
+
 export const settingsSchema = z.object({
   scenario: z.object({
     currency: z

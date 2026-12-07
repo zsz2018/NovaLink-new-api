@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
 
 export interface MonitorOption {
   value: string
@@ -84,6 +85,7 @@ export function MonitorField<T extends FieldValues>(props: {
   max?: number
   step?: string
   disabled?: boolean
+  className?: string
 }) {
   return (
     <FormField
@@ -179,7 +181,7 @@ export function MonitorField<T extends FieldValues>(props: {
           )
         }
         return (
-          <FormItem className='content-start'>
+          <FormItem className={cn('content-start', props.className)}>
             <FormLabel>{props.label}</FormLabel>
             <FormControl>{input}</FormControl>
             {props.description && (

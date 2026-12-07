@@ -31,9 +31,10 @@ type MonitorOperatingEstimate struct {
 }
 
 type MonitorOperatingResult struct {
-	NominalSale float64 `json:"nominal_sale"`
-	NetRevenue  float64 `json:"net_revenue"`
-	NetProfit   float64 `json:"net_profit"`
+	NominalSale float64  `json:"nominal_sale"`
+	NetRevenue  float64  `json:"net_revenue"`
+	NetProfit   float64  `json:"net_profit"`
+	Margin      *float64 `json:"margin"`
 }
 
 func monitorOperatingEstimate(scenario MonitorScenario, now time.Time) (*MonitorOperatingEstimate, error) {
@@ -96,7 +97,14 @@ func (estimate *MonitorOperatingEstimate) compare(nominalSale, cost *float64) *M
 	if math.IsNaN(profit) || math.IsInf(profit, 0) {
 		return nil
 	}
-	return &MonitorOperatingResult{NominalSale: *nominalSale, NetRevenue: net, NetProfit: profit}
+	result := &MonitorOperatingResult{NominalSale: *nominalSale, NetRevenue: net, NetProfit: profit}
+	if net > 0 {
+		margin := profit / net
+		if !math.IsNaN(margin) && !math.IsInf(margin, 0) {
+			result.Margin = &margin
+		}
+	}
+	return result
 }
 
 func (estimate *MonitorOperatingEstimate) apply(row *MonitorProfitRow, samples []MonitorProfitTierSample) {

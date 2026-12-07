@@ -192,10 +192,10 @@ func monitorKnownAmount(value float64) *float64 {
 }
 
 func monitorExplainProfit(row MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price *MonitorModelPrice, local model.ModelPricingEntry) MonitorProfitDetail {
-	expression, _ := monitorLocalExpression(local)
+	expression, localErr := monitorLocalExpression(local)
 	detail := monitorProfitScenarioDetail(row, scenario, account, site, price, expression)
 	if price != nil {
-		detail.TierSamples = monitorProfitTierSamples(row, scenario, account, site, *price, local, expression, true)
+		detail.TierSamples = monitorProfitTierSamples(row, scenario, account, site, *price, expression, localErr, true)
 	}
 	return detail
 }
@@ -310,11 +310,7 @@ func monitorProfitScenarioDetail(row MonitorProfitRow, scenario MonitorScenario,
 // Both sides use the same input length and the saved output, cache and request
 // quantities. Boundary candidates determine the inputs, while the billing
 // engine remains responsible for selecting and evaluating each pricing tier.
-func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, local model.ModelPricingEntry, localExpression string, includeComponents bool) []MonitorProfitTierSample {
-	if localExpression != "" {
-		// Reuse the resolved expression for legacy pricing as well.
-		local.Effective = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": localExpression}
-	}
+func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, localExpression string, localErr error, includeComponents bool) []MonitorProfitTierSample {
 	boundaries := map[int]bool{}
 	cache := scenario.CacheRead + scenario.CacheWrite
 	addBoundary := func(boundary int) {
@@ -432,7 +428,7 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 		result := row
 		if input != scenario.InputTokens {
 			result = MonitorProfitRow{LocalRatio: row.LocalRatio, UpstreamRatio: row.UpstreamRatio, Status: "pending"}
-			monitorCalculateProfit(&result, trial, account, site, price, local)
+			monitorCalculateProfitWithExpression(&result, trial, account, site, price, localExpression, localErr)
 		}
 		sample := MonitorProfitTierSample{
 			InputTokens: input, ContextTokens: input + cache,

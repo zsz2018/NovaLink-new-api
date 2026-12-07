@@ -16,6 +16,7 @@ import (
 	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 // ModelPricingConversion is a preview only. Saving still requires a versioned
@@ -193,10 +194,15 @@ func declaredEndpointNames(raw string) ([]string, error) {
 }
 
 func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPricingConversion, error) {
+	return PreviewModelPricingConversionOn(DB, name, draft)
+}
+
+// PreviewModelPricingConversionOn resolves pricing using the supplied database snapshot.
+func PreviewModelPricingConversionOn(db *gorm.DB, name string, draft PricingValues) (*ModelPricingConversion, error) {
 	if draft == nil {
 		return nil, errors.New("pricing draft is required")
 	}
-	if err := ValidateModelPricing(name, draft); err != nil {
+	if err := validateModelPricingForConversion(db, name, draft); err != nil {
 		return nil, err
 	}
 	if draft["billing_setting.billing_mode"] == billing_setting.BillingModeTieredExpr {
@@ -207,11 +213,11 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 	legacyDraft := make(PricingValues, len(draft)+1)
 	maps.Copy(legacyDraft, draft)
 	legacyDraft["billing_setting.billing_mode"] = billing_setting.BillingModeRatio
-	effective, err := PreviewModelPricing(name, legacyDraft)
+	effective, err := previewModelPricing(db, name, legacyDraft)
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateModelPricing(name, effective); err != nil {
+	if err := validateModelPricingForConversion(db, name, effective); err != nil {
 		return nil, err
 	}
 	_, fixedPrice := effective["ModelPrice"]
@@ -227,15 +233,15 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 	if _, task := generation.GetByModel(name); task {
 		return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
 	}
-	if _, task := ResolveTaskModelAlias(generation, name); task {
+	if _, task := resolveTaskModelAliasOn(db, generation, name); task {
 		return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
 	}
 
 	// Inspect non-secret routing metadata so aliases cannot disguise a special
 	// settlement path as an ordinary text model.
 	var channels []Channel
-	candidates := DB.Model(&Ability{}).Select("channel_id").Where("model = ?", name)
-	if err := DB.Select("type", "status", "models", "model_mapping", "setting").Where("id IN (?)", candidates).Find(&channels).Error; err != nil {
+	candidates := db.Model(&Ability{}).Select("channel_id").Where("model = ?", name)
+	if err := db.Select("type", "status", "models", "model_mapping", "setting").Where("id IN (?)", candidates).Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	names := []string{name}
@@ -293,7 +299,7 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 		}
 	}
 	var metadata []Model
-	if err := DB.Select("model_name", "name_rule", "endpoints").
+	if err := db.Select("model_name", "name_rule", "endpoints").
 		Where("model_name IN ? OR name_rule <> ?", names, NameRuleExact).
 		Where("endpoints <> ?", "").Find(&metadata).Error; err != nil {
 		return nil, err

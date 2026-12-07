@@ -225,14 +225,18 @@ func effectiveModelPricing(values map[string]map[string]any, name string) Pricin
 // PreviewModelPricing resolves a complete editable draft using the same defaults
 // as the saved-price display and conversion. It has no write side effects.
 func PreviewModelPricing(name string, draft PricingValues) (PricingValues, error) {
+	return previewModelPricing(DB, name, draft)
+}
+
+func previewModelPricing(db *gorm.DB, name string, draft PricingValues) (PricingValues, error) {
 	if draft == nil {
 		return nil, errors.New("pricing draft is required")
 	}
-	values, _, _, err := readModelPricingMaps(DB)
+	values, _, _, err := readModelPricingMaps(db)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateModelPricing(name, draft, modelPricingValues(values, name)); err != nil {
+	if err := validateModelPricingOn(db, name, draft, modelPricingValues(values, name)); err != nil {
 		return nil, err
 	}
 	replaceModelPricing(values, name, draft)
@@ -240,7 +244,11 @@ func PreviewModelPricing(name string, draft PricingValues) (PricingValues, error
 }
 
 func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
-	values, _, _, err := readModelPricingMaps(DB)
+	return getModelPricingSnapshot(DB, names)
+}
+
+func getModelPricingSnapshot(db *gorm.DB, names []string) (*ModelPricingSnapshot, error) {
+	values, _, _, err := readModelPricingMaps(db)
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +492,10 @@ func installedTaskPluginModels(key string) ([]string, error) {
 }
 
 func ValidateModelPricing(name string, values PricingValues) error {
+	return validateModelPricingForConversion(DB, name, values)
+}
+
+func validateModelPricingForConversion(db *gorm.DB, name string, values PricingValues) error {
 	variants := make(map[string]any)
 	for key, expression := range billing_setting.GetPluginBillingExprCopy() {
 		if plugin, model, ok := billing_setting.SplitPluginBillingExprKey(key); ok && model == name {
@@ -494,12 +506,16 @@ func ValidateModelPricing(name string, values PricingValues) error {
 	if expression, ok := billing_setting.GetBillingExpr(name); ok {
 		previous["billing_setting.billing_expr"] = expression
 	}
-	return validateModelPricing(name, values, previous)
+	return validateModelPricingOn(db, name, values, previous)
 }
 
 // Writes pass the locked database snapshot here, so allowing an unchanged stale
 // override cannot bypass validation through an out-of-date process-local cache.
 func validateModelPricing(name string, values, previous PricingValues) error {
+	return validateModelPricingOn(DB, name, values, previous)
+}
+
+func validateModelPricingOn(db *gorm.DB, name string, values, previous PricingValues) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("model name is required")
 	}
@@ -588,7 +604,7 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 				if chatPrice && !unchanged {
 					err = billing_setting.SmokeTestExpr(expression)
 				}
-			} else if target, resolved := ResolveTaskModelAlias(generation, name); resolved {
+			} else if target, resolved := resolveTaskModelAliasOn(db, generation, name); resolved {
 				plugin, ok := generation.Get(target.PluginKey)
 				switch {
 				case !ok:

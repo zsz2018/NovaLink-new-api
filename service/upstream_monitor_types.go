@@ -10,12 +10,13 @@ import (
 // MonitorConfig is the versioned, server-owned configuration. Passwords and API
 // keys are write-only inputs; stored secrets are encrypted separately.
 type MonitorConfig struct {
-	Version  int64            `json:"version"`
-	Sites    []MonitorSite    `json:"sites"`
-	Accounts []MonitorAccount `json:"accounts"`
-	Flows    []MonitorFlow    `json:"flows"`
-	Bindings []MonitorBinding `json:"bindings"`
-	Scenario MonitorScenario  `json:"scenario"`
+	Version   int64              `json:"version"`
+	Sites     []MonitorSite      `json:"sites"`
+	Accounts  []MonitorAccount   `json:"accounts"`
+	Flows     []MonitorFlow      `json:"flows"`
+	Bindings  []MonitorBinding   `json:"bindings"`
+	Scenario  MonitorScenario    `json:"scenario"`
+	Repricing map[string]float64 `json:"repricing,omitempty"`
 }
 
 type MonitorSite struct {
@@ -572,4 +573,5 @@ type MonitorProfitRow struct {
 	PriceSource   *MonitorPriceSource       `json:"price_source,omitempty"`
 	Operating     *MonitorOperatingResult   `json:"operating,omitempty"`
 	nominalSale   *float64
+	specialRatio  bool
 }

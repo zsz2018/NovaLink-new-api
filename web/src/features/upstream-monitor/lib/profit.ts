@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
@@ -25,6 +27,20 @@ export function formatProfitPercent(
   return formatNumber(value, locale, { style: 'percent', fullPrecision: true })
 }
 
+export function formatUpstreamProfitTier(
+  tier: string | undefined,
+  t: TFunction,
+  locale: Intl.LocalesArgument
+): string | undefined {
+  if (tier === 'base') return t('Base tier')
+  const threshold = /^(context|input) > (\d+)$/.exec(tier ?? '')
+  if (!threshold) return tier
+  const tokens = formatNumber(Number(threshold[2]), locale)
+  return threshold[1] === 'context'
+    ? t('Context > {{tokens}}', { tokens })
+    : t('Uncached input > {{tokens}}', { tokens })
+}
+
 export function upstreamSelectionKey(
   row: Pick<MonitorProfitRow, 'account_id' | 'upstream_group'>
 ): string {
@@ -34,11 +50,10 @@ export function upstreamSelectionKey(
 export function resolveProfitSelection(
   rows: MonitorProfitRow[],
   localGroup: string,
-  upstreamKey: string
+  upstreamKey: string,
+  groups = rows.map((row) => row.local_group)
 ): { localGroup: string; upstreamKey: string } {
-  const group = rows.some((row) => row.local_group === localGroup)
-    ? localGroup
-    : (rows[0]?.local_group ?? '')
+  const group = groups.includes(localGroup) ? localGroup : (groups[0] ?? '')
   const candidates = rows.filter((row) => row.local_group === group)
   let key = ''
   if (candidates.some((row) => upstreamSelectionKey(row) === upstreamKey)) {
@@ -47,15 +62,23 @@ export function resolveProfitSelection(
   return { localGroup: group, upstreamKey: key }
 }
 
+export function profitMargin(
+  sample: Pick<MonitorProfitRow, 'margin' | 'operating'>,
+  includeOperating: boolean
+): number | null {
+  return includeOperating ? (sample.operating?.margin ?? null) : sample.margin
+}
+
 export function sortProfitRows(
   rows: MonitorProfitRow[],
-  order: string
+  order: string,
+  includeOperating = false
 ): MonitorProfitRow[] {
   const direction = order.endsWith('asc') ? 1 : -1
   const value = (row: MonitorProfitRow) => {
     if (order.startsWith('net_profit')) return row.operating?.net_profit ?? null
     if (order.startsWith('cost')) return row.cost
-    return row.margin
+    return profitMargin(row, includeOperating)
   }
   return [...rows].sort((left, right) => {
     const leftValue = value(left)
@@ -68,13 +91,22 @@ export function sortProfitRows(
   })
 }
 
-export function hasLossMakingTier(row: MonitorProfitRow): boolean {
-  return [row, ...(row.tier_samples ?? [])].some(
-    (sample) => sample.profit !== null && sample.profit < 0
-  )
+export function hasLossMakingTier(
+  row: MonitorProfitRow,
+  includeOperating = false
+): boolean {
+  return [row, ...(row.tier_samples ?? [])].some((sample) => {
+    const profit = includeOperating
+      ? sample.operating?.net_profit
+      : sample.profit
+    return profit != null && profit < 0
+  })
 }
 
-export function summarizeProfit(rows: MonitorProfitRow[]) {
+export function summarizeProfit(
+  rows: MonitorProfitRow[],
+  includeOperating = false
+) {
   const known = rows.filter((row) =>
     [row.revenue, row.cost, row.profit].every(
       (value) => value !== null && Number.isFinite(value)
@@ -89,7 +121,8 @@ export function summarizeProfit(rows: MonitorProfitRow[]) {
     profit: known.length ? profit : null,
     margin: known.length && revenue > 0 ? profit / revenue : null,
     coverage: rows.length ? known.length / rows.length : null,
-    lossCount: rows.filter(hasLossMakingTier).length,
+    lossCount: rows.filter((row) => hasLossMakingTier(row, includeOperating))
+      .length,
     estimatedCount: known.filter((row) => row.estimated).length,
     knownCount: known.length,
     totalCount: rows.length,

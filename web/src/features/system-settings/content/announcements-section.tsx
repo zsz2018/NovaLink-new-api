@@ -60,6 +60,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { AnnouncementDetailModal } from '@/features/dashboard/components/overview/announcement-detail-dialog'
+import type { AnnouncementItem } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatTimestampRelative } from '@/lib/format'
@@ -77,9 +79,15 @@ type Announcement = {
   extra?: string
 }
 
+type AutomaticAnnouncement = AnnouncementItem & {
+  id: string
+  publishDate: string
+}
+
 type AnnouncementsSectionProps = {
   enabled: boolean
   data: string
+  automaticData: string
 }
 
 const announcementSchema = z.object({
@@ -135,6 +143,7 @@ const typeOptions = [
 export function AnnouncementsSection({
   enabled,
   data,
+  automaticData,
 }: AnnouncementsSectionProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -144,6 +153,8 @@ export function AnnouncementsSection({
   const [hasChanges, setHasChanges] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [showDialog, setShowDialog] = useState(false)
+  const [viewingAnnouncement, setViewingAnnouncement] =
+    useState<AutomaticAnnouncement | null>(null)
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
   const [editingAnnouncement, setEditingAnnouncement] =
     useState<Announcement | null>(null)
@@ -293,12 +304,13 @@ export function AnnouncementsSection({
   }
 
   const sortedAnnouncements = useMemo(() => {
-    return [...announcements].sort((a, b) => {
+    const automatic: AutomaticAnnouncement[] = JSON.parse(automaticData || '[]')
+    return [...automatic, ...announcements].sort((a, b) => {
       return (
         new Date(b.publishDate).getTime() - new Date(a.publishDate).getTime()
       )
     })
-  }, [announcements])
+  }, [announcements, automaticData])
 
   return (
     <SettingsSection title={t('Announcements')}>
@@ -356,14 +368,17 @@ export function AnnouncementsSection({
                 />
               ),
               className: 'w-12',
-              cell: (announcement) => (
-                <Checkbox
-                  checked={selectedIds.includes(announcement.id)}
-                  onCheckedChange={(checked) =>
-                    toggleSelectOne(announcement.id, checked as boolean)
-                  }
-                />
-              ),
+              cell: (announcement) => {
+                const id = announcement.id
+                return typeof id === 'number' ? (
+                  <Checkbox
+                    checked={selectedIds.includes(id)}
+                    onCheckedChange={(checked) =>
+                      toggleSelectOne(id, checked as boolean)
+                    }
+                  />
+                ) : null
+              },
             },
             {
               id: 'content',
@@ -417,20 +432,47 @@ export function AnnouncementsSection({
             {
               id: 'actions',
               header: t('Actions'),
-              cell: (announcement) => (
-                <StaticRowActions
-                  editLabel={t('Edit')}
-                  deleteLabel={t('Delete')}
-                  menuLabel={t('Open menu')}
-                  onEdit={() => handleEdit(announcement)}
-                  onDelete={() => handleDelete(announcement)}
-                />
-              ),
+              cell: (announcement) => {
+                if (typeof announcement.id === 'string') {
+                  return (
+                    <div className='flex justify-end'>
+                      <Button
+                        variant='ghost'
+                        size='sm'
+                        onClick={() =>
+                          setViewingAnnouncement(
+                            announcement as AutomaticAnnouncement
+                          )
+                        }
+                      >
+                        {t('View')}
+                      </Button>
+                    </div>
+                  )
+                }
+                const manual = announcement as Announcement
+                return (
+                  <StaticRowActions
+                    editLabel={t('Edit')}
+                    deleteLabel={t('Delete')}
+                    menuLabel={t('Open menu')}
+                    onEdit={() => handleEdit(manual)}
+                    onDelete={() => handleDelete(manual)}
+                  />
+                )
+              },
             },
           ]}
         />
       </div>
 
+      <AnnouncementDetailModal
+        open={viewingAnnouncement !== null}
+        onOpenChange={(open) => {
+          if (!open) setViewingAnnouncement(null)
+        }}
+        announcement={viewingAnnouncement}
+      />
       <Dialog
         open={showDialog}
         onOpenChange={setShowDialog}
