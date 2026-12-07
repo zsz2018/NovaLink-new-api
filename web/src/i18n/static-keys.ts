@@ -141,7 +141,7 @@ export const STATIC_I18N_KEYS = [
   'A channel can only be bound to one upstream account and group',
   'Invalid channel model synchronization policy',
   'Select an existing channel for model synchronization',
-  'Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel',
+  'Model synchronization requires a same-origin single-key channel without request header overrides',
   'Invalid channel model synchronization evidence',
   'Monitor configuration changed since collection',
   'Invalid minimum model margin',

@@ -70,10 +70,6 @@ type OllamaEmbeddingResponse struct {
 	PromptEvalCount int         `json:"prompt_eval_count,omitempty"`
 }
 
-type OllamaTagsResponse struct {
-	Models []OllamaModel `json:"models"`
-}
-
 type OllamaModel struct {
 	Name       string            `json:"name"`
 	Size       int64             `json:"size"`

@@ -62,7 +62,7 @@
     "Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.": "刪除站點也會移除其帳號、流程、管道繫結和模型同步政策。歷程記錄會保留。",
     "Invalid channel model synchronization policy": "管道模型同步政策無效",
     "Select an existing channel for model synchronization": "請選擇現有管道進行模型同步",
-    "Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel": "模型同步必須使用與上游同源的單金鑰管道，支援相容 OpenAI 的管道和 Gemini 管道",
+    "Model synchronization requires a same-origin single-key channel without request header overrides": "模型同步要求管道使用單一金鑰、API 位址與監控站點同源，且未設定請求標頭覆寫",
     "Invalid channel model synchronization evidence": "管道模型同步證據無效",
     "After": "變更後",
     "Updates the group in the cost binding when a change to the upstream token’s group is verified. Requires automatic channel updates. If this switch is off, group changes are reported for review.": "確認上游權杖的群組變更後，自動更新管道成本綁定的上游群組。須先開啟「自動更新管道模型與狀態」。關閉時，群組變更會記錄下來，供人工確認。",

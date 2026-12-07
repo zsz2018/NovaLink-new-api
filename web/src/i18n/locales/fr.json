@@ -62,7 +62,7 @@
     "Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.": "La suppression d’un site retire aussi ses comptes, flux, associations de canaux et règles de synchronisation des modèles. L’historique est conservé.",
     "Invalid channel model synchronization policy": "Règle de synchronisation des modèles du canal non valide",
     "Select an existing channel for model synchronization": "Sélectionnez un canal existant pour synchroniser les modèles",
-    "Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel": "La synchronisation exige un canal de même origine, à clé unique, compatible OpenAI ou Gemini",
+    "Model synchronization requires a same-origin single-key channel without request header overrides": "La synchronisation des modèles exige un canal de même origine, à clé unique, sans remplacement des en-têtes de requête",
     "Invalid channel model synchronization evidence": "Preuve de synchronisation des modèles du canal non valide",
     "After": "Après",
     "Updates the group in the cost binding when a change to the upstream token’s group is verified. Requires automatic channel updates. If this switch is off, group changes are reported for review.": "Met à jour le groupe dans la liaison de coût lorsqu’un changement de groupe du jeton en amont est vérifié. Nécessite la mise à jour automatique du canal. Si cette option est désactivée, les changements de groupe sont signalés pour examen.",

@@ -62,7 +62,7 @@
     "Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.": "При удалении сайта также удаляются его аккаунты, сценарии, привязки каналов и правила синхронизации моделей. История сохраняется.",
     "Invalid channel model synchronization policy": "Недопустимое правило синхронизации моделей канала",
     "Select an existing channel for model synchronization": "Выберите существующий канал для синхронизации моделей",
-    "Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel": "Для синхронизации моделей нужен канал с одним ключом и тем же источником: OpenAI-совместимый или Gemini",
+    "Model synchronization requires a same-origin single-key channel without request header overrides": "Для синхронизации моделей нужен канал того же источника с одним ключом и без переопределения заголовков запросов",
     "Invalid channel model synchronization evidence": "Недопустимые данные проверки для синхронизации моделей канала",
     "After": "После",
     "Updates the group in the cost binding when a change to the upstream token’s group is verified. Requires automatic channel updates. If this switch is off, group changes are reported for review.": "Обновляет группу в привязке затрат после подтверждения смены группы токена у поставщика. Требуется автоматическое обновление канала. Если переключатель выключен, изменения группы отмечаются для проверки.",

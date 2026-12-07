@@ -105,6 +105,89 @@ func TestMonitorModelProbeDistinguishesExplicitEmptyFromFailedOrPartialResponses
 	}
 }
 
+func TestMonitorAnthropicProbeUsesChannelDiscoveryAndRequiresAllPages(t *testing.T) {
+	for _, tc := range []struct {
+		name, next string
+		want       []string
+	}{
+		{"complete", `{"data":[{"id":"claude-haiku"}],"has_more":false}`, []string{"claude+sonnet", "claude-haiku"}},
+		{"missing array on later page", `{"has_more":false}`, nil},
+		{"missing completion flag on later page", `{"data":[{"id":"claude-haiku"}]}`, nil},
+		{"repeated cursor", `{"data":[{"id":"claude+sonnet"}],"has_more":true,"last_id":"claude+sonnet"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				assert.Equal(t, "/v1/models", req.URL.Path)
+				assert.Equal(t, "configured-key", req.Header.Get("x-api-key"))
+				assert.Equal(t, "2023-06-01", req.Header.Get("anthropic-version"))
+				switch req.URL.Query().Get("after_id") {
+				case "":
+					_, _ = w.Write([]byte(`{"data":[{"id":"claude+sonnet"}],"has_more":true,"last_id":"claude+sonnet"}`))
+				case "claude+sonnet":
+					_, _ = w.Write([]byte(tc.next))
+				default:
+					t.Error("unexpected Anthropic pagination cursor")
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			channel := &model.Channel{Type: constant.ChannelTypeAnthropic, Key: "configured-key", BaseURL: &upstream.URL}
+			manual, err := fetchChannelUpstreamModelIDs(channel)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"claude+sonnet"}, manual)
+			models, err := fetchMonitorChannelModels(t.Context(), channel)
+			if tc.want == nil {
+				require.Error(t, err)
+				assert.Nil(t, models)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, models)
+		})
+	}
+}
+
+func TestMonitorModelProbeSharesProviderEndpoint(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		assert.Equal(t, "/compatible-mode/v1/models", req.URL.Path)
+		assert.Equal(t, "Bearer configured-key", req.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen-plus"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{Type: constant.ChannelTypeAli, Key: "configured-key", BaseURL: &upstream.URL}
+	models, err := fetchMonitorChannelModels(t.Context(), channel)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"qwen-plus"}, models)
+}
+
+func TestMonitorModelProbeKeepsCredentialOnBoundOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		t.Error("monitor sent a request to an unbound origin")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(other.Close)
+	bound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/models" {
+			assert.Equal(t, "Bearer configured-key", req.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{"data":[{"id":"vendor-model"}]}`))
+			return
+		}
+		http.Redirect(w, req, other.URL+"/models", http.StatusFound)
+	}))
+	t.Cleanup(bound.Close)
+	custom := newAdvancedCustomModelListChannel(bound.URL, "configured-key", "/models", nil)
+	models, err := fetchMonitorChannelModels(t.Context(), custom)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"vendor-model"}, models)
+	for _, endpoint := range []string{other.URL + "/models", "/redirect"} {
+		channel := newAdvancedCustomModelListChannel(bound.URL, "configured-key", endpoint, nil)
+		models, err := fetchMonitorChannelModels(t.Context(), channel)
+		require.Error(t, err)
+		assert.Nil(t, models)
+		assert.NotContains(t, err.Error(), "configured-key")
+	}
+}
+
 func TestMonitorGeminiProbeRequiresCompletedPagination(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		assert.Equal(t, "/v1beta/models", req.URL.Path)

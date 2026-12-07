@@ -2041,7 +2041,7 @@ func TestMonitorChannelModelSync(t *testing.T) {
 		{ID: "pricing", Method: "GET", URL: origin + "/api/pricing", PageURLs: []string{origin + "/dashboard"}},
 		{ID: "tokens", Method: "GET", URL: origin + "/api/token/", PageURLs: []string{origin + "/tokens"}},
 	}}
-	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "Managed", Key: "local-channel-private-key", BaseURL: common.GetPointer(origin), Models: "old", Group: "local", Status: common.ChannelStatusEnabled}
+	channel := model.Channel{Type: constant.ChannelTypeAnthropic, Name: "Managed", Key: "local-channel-private-key", BaseURL: common.GetPointer(origin), Models: "old", Group: "local", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&channel).Error)
 	require.NoError(t, channel.UpdateAbilities(nil))
 	config.Accounts = append(config.Accounts, MonitorAccount{ID: "other-account", SiteID: "site", PurchaseFactor: 1, FeeBearer: "other"})

@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/google/uuid"
 )
@@ -207,11 +206,6 @@ func monitorSyncChannelFingerprint(channel model.Channel, policy *MonitorModelSy
 	if channel.ChannelInfo.IsMultiKey || len(channel.GetKeys()) != 1 || channel.Key == "" || strings.IndexFunc(channel.Key, unicode.IsSpace) >= 0 || strings.ContainsAny(channel.Key, "[]") || len(channel.GetHeaderOverride()) != 0 {
 		return ""
 	}
-	switch channel.Type {
-	case constant.ChannelTypeOpenAI, constant.ChannelTypeCustom, constant.ChannelTypeNewAPI, constant.ChannelTypeGemini:
-	default:
-		return ""
-	}
 	base := channel.GetBaseURL()
 	origin, err := monitorOrigin(base)
 	if err != nil || origin != site.Origin {
@@ -226,6 +220,19 @@ func monitorSyncChannelFingerprint(channel model.Channel, policy *MonitorModelSy
 		account.ID, account.ExternalID, site.ID, site.Origin, base, channel.Key,
 	})
 	return monitorHash(string(encoded))
+}
+
+// MonitorModelEndpointMatches checks the resolved model-list destination before sending the bound key.
+func MonitorModelEndpointMatches(base string, endpoint *url.URL) bool {
+	if endpoint.User != nil || endpoint.Opaque != "" || endpoint.Fragment != "" || strings.Contains(endpoint.Path, "\\") {
+		return false
+	}
+	baseOrigin, err := monitorOrigin(base)
+	if err != nil {
+		return false
+	}
+	origin, err := monitorOrigin(endpoint.Scheme + "://" + endpoint.Host)
+	return err == nil && origin == baseOrigin
 }
 
 // Report only whether the saved confirmation still matches the current key and
@@ -314,7 +321,7 @@ func retainMonitorSyncSecrets(config MonitorConfig, secrets, keep map[string]str
 		}
 		fingerprint := monitorSyncChannelFingerprint(*channel, policy, account, config.Sites[siteIndex])
 		if fingerprint == "" {
-			return errors.New("Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel")
+			return errors.New("Model synchronization requires a same-origin single-key channel without request header overrides")
 		}
 		if policy.Enabled && channel.GetOtherSettings().UpstreamModelUpdateAutoSyncEnabled && channel.GetOtherSettings().UpstreamModelUpdateCheckEnabled {
 			return errors.New("The channel uses the existing automatic model updater")

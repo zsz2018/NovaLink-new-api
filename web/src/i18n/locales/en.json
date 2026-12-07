@@ -62,7 +62,7 @@
     "Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.": "Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.",
     "Invalid channel model synchronization policy": "Invalid channel model synchronization policy",
     "Select an existing channel for model synchronization": "Select an existing channel for model synchronization",
-    "Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel": "Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel",
+    "Model synchronization requires a same-origin single-key channel without request header overrides": "Model synchronization requires a same-origin single-key channel without request header overrides",
     "Invalid channel model synchronization evidence": "Invalid channel model synchronization evidence",
     "After": "After",
     "Updates the group in the cost binding when a change to the upstream token’s group is verified. Requires automatic channel updates. If this switch is off, group changes are reported for review.": "Updates the group in the cost binding when a change to the upstream token’s group is verified. Requires automatic channel updates. If this switch is off, group changes are reported for review.",

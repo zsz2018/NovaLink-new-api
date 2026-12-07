@@ -62,7 +62,7 @@
     "Deleting a site also removes its accounts, flows, channel bindings and model sync policies. History is retained.": "Xóa trang web cũng xóa tài khoản, quy trình, liên kết kênh và chính sách đồng bộ mô hình. Lịch sử được giữ lại.",
     "Invalid channel model synchronization policy": "Chính sách đồng bộ mô hình kênh không hợp lệ",
     "Select an existing channel for model synchronization": "Chọn một kênh hiện có để đồng bộ mô hình",
-    "Model synchronization requires a same-origin single-key OpenAI-compatible or Gemini channel": "Đồng bộ mô hình cần một kênh dùng một khóa, cùng nguồn và tương thích OpenAI hoặc Gemini",
+    "Model synchronization requires a same-origin single-key channel without request header overrides": "Đồng bộ mô hình yêu cầu kênh cùng nguồn, chỉ dùng một khóa và không ghi đè tiêu đề yêu cầu",
     "Invalid channel model synchronization evidence": "Dữ liệu xác minh đồng bộ mô hình kênh không hợp lệ",
     "After": "Sau thay đổi",
     "Updates the group in the cost binding when a change to the upstream token’s group is verified. Requires automatic channel updates. If this switch is off, group changes are reported for review.": "Cập nhật nhóm trong liên kết chi phí khi xác minh mã thông báo thượng nguồn đã đổi nhóm. Yêu cầu bật tự động cập nhật kênh. Khi tắt công tắc này, thay đổi nhóm được ghi nhận để xem xét.",
