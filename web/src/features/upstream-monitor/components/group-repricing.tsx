@@ -326,7 +326,9 @@ function RepricingHistory(props: {
     blocked: t('Blocked'),
   }
   const ratio = (value?: number) =>
-    value == null ? '—' : formatNumber(value, locale, { fullPrecision: true })
+    value == null
+      ? '—'
+      : formatNumber(value, locale, { maximumFractionDigits: 6 })
   const percent = (value?: number) => formatProfitPercent(value, locale)
 
   return (

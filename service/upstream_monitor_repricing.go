@@ -11,10 +11,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
-const maxMonitorRepricingRatio = 1e15
+const (
+	maxMonitorRepricingRatio    = 1e15
+	monitorRepricingRatioPlaces = 6
+)
 
 type monitorRepricingQuote struct {
 	Quote      *MonitorModelPrice `json:"quote,omitempty"`
@@ -163,13 +167,27 @@ func evaluateMonitorRepricing(tx *gorm.DB, config MonitorConfig, jobs []model.Mo
 		event = monitorRepricingCandidate(event, currentRows, previousRows, len(changes) > 0, ambiguous)
 		if event.Action == "raised" || event.Action == "lowered" {
 			candidateRatios := maps.Clone(ratios)
-			candidateRatios[group] = event.NewRatio
-			verified, err := monitorProfitRowsWithRatios(tx, config, slices.Collect(maps.Values(current)), nil, nil, operating, candidateRatios)
-			if err != nil {
-				return nil, err
+			var verified []MonitorProfitRow
+			var margin float64
+			var floorErr error
+			for attempt := range 2 {
+				candidateRatios[group] = event.NewRatio
+				verified, err = monitorProfitRowsWithRatios(tx, config, slices.Collect(maps.Values(current)), nil, nil, operating, candidateRatios)
+				if err != nil {
+					return nil, err
+				}
+				_, margin, _, floorErr = monitorGroupFloor(verified, group, event.Threshold, event.IncludeOperating)
+				if floorErr != nil || margin >= event.Threshold || attempt == 1 {
+					break
+				}
+				// Try the next decimal step when rounding leaves a tier below the floor.
+				next := nextMonitorRepricingRatio(event.NewRatio)
+				if next <= event.NewRatio || next > maxMonitorRepricingRatio || (event.Action == "lowered" && next >= oldRatio) {
+					break
+				}
+				event.NewRatio = next
 			}
-			_, margin, _, err := monitorGroupFloor(verified, group, event.Threshold, event.IncludeOperating)
-			if err != nil || margin < event.Threshold {
+			if floorErr != nil || margin < event.Threshold {
 				event.Action, event.Reason, event.NewRatio, event.AfterMargin = "blocked", "Candidate group ratio did not pass the final per-model margin verification", oldRatio, event.BeforeMargin
 			} else {
 				event.AfterMargin = &margin
@@ -296,16 +314,16 @@ func monitorRepricingCandidate(event model.MonitorRepricingEvent, current, previ
 	} else {
 		return event
 	}
-	// Round upward to the supported precision rather than letting rounding
-	// put the limiting tier below the threshold after the value is stored.
-	candidate = math.Ceil(candidate*1e10) / 1e10
-	if event.Action == "raised" && candidate <= event.OldRatio {
-		candidate = (math.Floor(event.OldRatio*1e10) + 1) / 1e10
-	}
-	if candidate == floor {
-		candidate = math.Nextafter(candidate, math.Inf(1))
-	}
 	if !monitorFinite(candidate) || candidate <= 0 || candidate > maxMonitorRepricingRatio {
+		event.Action, event.Reason = "blocked", "Required group ratio is outside the supported range"
+		return event
+	}
+	// Snap to a decimal step before verifying and storing the new ratio.
+	candidate = decimal.NewFromFloat(candidate).RoundCeil(monitorRepricingRatioPlaces).InexactFloat64()
+	if event.Action == "raised" && candidate <= event.OldRatio {
+		candidate = nextMonitorRepricingRatio(event.OldRatio)
+	}
+	if candidate > maxMonitorRepricingRatio || (event.Action == "raised" && candidate <= event.OldRatio) {
 		event.Action, event.Reason = "blocked", "Required group ratio is outside the supported range"
 		return event
 	}
@@ -315,6 +333,11 @@ func monitorRepricingCandidate(event model.MonitorRepricingEvent, current, previ
 	}
 	event.NewRatio = candidate
 	return event
+}
+
+func nextMonitorRepricingRatio(ratio float64) float64 {
+	return decimal.NewFromFloat(ratio).RoundFloor(monitorRepricingRatioPlaces).
+		Add(decimal.New(1, -monitorRepricingRatioPlaces)).InexactFloat64()
 }
 
 type monitorLimitingTier struct {

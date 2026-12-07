@@ -34,6 +34,7 @@ export function formatNumber(
   locales?: Intl.LocalesArgument,
   options?: {
     fullPrecision?: boolean
+    maximumFractionDigits?: number
     style?: 'decimal' | 'percent'
     showSymbol?: boolean
   }
@@ -41,7 +42,7 @@ export function formatNumber(
   if (value == null || Number.isNaN(value)) return '-'
   const precision = options?.fullPrecision
     ? { maximumSignificantDigits: 21 }
-    : { maximumFractionDigits: 2 }
+    : { maximumFractionDigits: options?.maximumFractionDigits ?? 2 }
   const formatter = Intl.NumberFormat(locales, {
     ...precision,
     style: options?.style,

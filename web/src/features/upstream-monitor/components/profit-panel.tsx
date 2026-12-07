@@ -263,7 +263,7 @@ export function ProfitPanel(props: {
                             rows.find((row) => row.local_group === group)
                               ?.local_ratio ?? props.state.groups[group],
                             locale,
-                            { fullPrecision: true }
+                            { maximumFractionDigits: 6 }
                           ),
                           count: rows.filter((row) => row.local_group === group)
                             .length,

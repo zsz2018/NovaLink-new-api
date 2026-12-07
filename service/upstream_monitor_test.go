@@ -3708,22 +3708,32 @@ func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing
 	require.Len(t, history, 1)
 	assert.Equal(t, "lowered", history[0].Action)
 	assert.Equal(t, "long / context > 1000", history[0].LimitingTier)
-	assert.InDelta(t, 0.036, history[0].NewRatio, 1.1e-10)
+	assert.Equal(t, 0.036, history[0].NewRatio)
 	require.NotNil(t, history[0].AfterMargin)
 	assert.GreaterOrEqual(t, *history[0].AfterMargin, 0.08)
 	require.Len(t, history[0].QuoteChanges, 1)
 	assert.Equal(t, "old", history[0].QuoteChanges[0].PreviousSnapshotID)
 	assert.InDelta(t, history[0].NewRatio, ratio_setting.GetGroupRatio("repricing"), 1e-12)
 	assert.Equal(t, 0.25, ratio_setting.GetGroupRatio("unrelated"))
-	capture("raise", 4, new(0.046/1001), true)
+	// Six-place rounding to nearest would put the limiting tier below the floor.
+	capture("raise", 4, new(0.0500002*0.92/1001), true)
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	assert.Equal(t, 0.050001, ratio_setting.GetGroupRatio("repricing"))
+	// At the exact six-place floor, (revenue - cost) / revenue evaluates just below 8%.
+	capture("boundary", 5, new(0.050002*0.92/1001), true)
 	require.NoError(t, runMonitorRepricing(t.Context()))
 	restoredRatio := ratio_setting.GetGroupRatio("repricing")
-	assert.InDelta(t, 0.05, restoredRatio, 1.1e-10)
-	capture("missing", 5, nil, true)
+	assert.Equal(t, 0.050003, restoredRatio)
+	capture("missing", 6, nil, true)
 	require.NoError(t, runMonitorRepricing(t.Context()))
 	history, err = monitorRepricingHistory()
 	require.NoError(t, err)
-	require.Len(t, history, 3)
+	require.Len(t, history, 4)
+	boundary := slices.IndexFunc(history, func(event monitorRepricingHistoryRow) bool { return event.SnapshotID == "boundary" })
+	require.NotEqual(t, -1, boundary)
+	assert.Equal(t, restoredRatio, history[boundary].NewRatio)
+	require.NotNil(t, history[boundary].AfterMargin)
+	assert.GreaterOrEqual(t, *history[boundary].AfterMargin, 0.08)
 	blocked := slices.IndexFunc(history, func(event monitorRepricingHistoryRow) bool { return event.SnapshotID == "missing" })
 	require.NotEqual(t, -1, blocked)
 	assert.Equal(t, "blocked", history[blocked].Action)
@@ -3734,7 +3744,7 @@ func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing
 	assert.Equal(t, restoredRatio, ratio_setting.GetGroupRatio("repricing"))
 	var notices []model.MonitorAnnouncement
 	require.NoError(t, db.Find(&notices).Error)
-	require.Len(t, notices, 2)
+	require.Len(t, notices, 3)
 	for _, notice := range notices {
 		var groups []model.MonitorAnnouncedGroup
 		require.NoError(t, common.UnmarshalJsonStr(string(notice.Content), &groups))
@@ -3819,7 +3829,7 @@ func TestMonitorRepricingOperatingMarginAndNonLimitingPriceDecrease(t *testing.T
 	adjusted := monitorRepricingCandidate(input, current, previous, true, false)
 	assert.Equal(t, "raised", adjusted.Action)
 	assert.Equal(t, "limiting", adjusted.LimitingModel)
-	assert.InDelta(t, 7.5/(8*0.92), adjusted.NewRatio, 1.1e-10)
+	assert.Equal(t, 1.019022, adjusted.NewRatio)
 }
 
 func TestMonitorOperatingProfitUsesMatchedReceiptsAndNominalScenarioSale(t *testing.T) {

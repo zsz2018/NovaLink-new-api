@@ -425,8 +425,8 @@ describe('group repricing', () => {
         action: 'raised',
         reason:
           'Raised to keep every displayed model tier above the configured margin floor',
-        old_ratio: 1,
-        new_ratio: 1.25,
+        old_ratio: 1.0000000000000002,
+        new_ratio: 1.2500010000000001,
         threshold: 0.08,
         before_margin: -0.03,
         after_margin: 0.08,
@@ -492,7 +492,7 @@ describe('group repricing', () => {
     const event = history.getByRole('row', {
       name: /Raised to keep every displayed model tier/,
     })
-    expect(event).toHaveTextContent('1 → 1.25')
+    expect(event).toHaveTextContent('1 → 1.250001')
     expect(event).toHaveTextContent('-3% → 8%')
     expect(event).toHaveTextContent('limiting-model · long-context · #2')
     await user.click(
@@ -1765,10 +1765,10 @@ describe('profit comparisons', () => {
     )
   })
 
-  test('group ratios and small profit amounts keep their precision when the language changes', async () => {
+  test('local group ratios show at most six decimals without rounding upstream data or small amounts', async () => {
     const row = {
       ...baseRow,
-      local_ratio: 0.085,
+      local_ratio: 0.6063750000000001,
       upstream_ratio: 0.1234567890123456,
       revenue: 0.341275001,
       cost: 0.341275,
@@ -1780,7 +1780,7 @@ describe('profit comparisons', () => {
     }
     render(<ProfitPanel state={stateWithRows([row])} onSnapshot={vi.fn()} />)
     try {
-      expect(screen.getByText('Ratio 0.085 · 1 routes')).toBeVisible()
+      expect(screen.getByText('Ratio 0.606375 · 1 routes')).toBeVisible()
       expect(
         screen.getByText('Site A · Upstream ratio 0.1234567890123456')
       ).toBeVisible()
@@ -1793,7 +1793,7 @@ describe('profit comparisons', () => {
       expect(route.getByText('0.000000293%')).toBeVisible()
 
       await act(() => i18next.changeLanguage('fr'))
-      expect(screen.getByText('Ratio 0,085 · 1 routes')).toBeVisible()
+      expect(screen.getByText('Ratio 0,606375 · 1 routes')).toBeVisible()
       expect(
         screen.getByText('Site A · Upstream ratio 0,1234567890123456')
       ).toBeVisible()

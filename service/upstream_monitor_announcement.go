@@ -38,8 +38,8 @@ func MonitorAnnouncementEntries(ctx context.Context, lang string) ([]map[string]
 				}
 				body.WriteString("- ")
 				body.WriteString(i18n.Translate(lang, "monitor_announcement.repriced", map[string]any{
-					"Before": strconv.FormatFloat(*group.OldRatio, 'f', -1, 64),
-					"After":  strconv.FormatFloat(*group.NewRatio, 'f', -1, 64),
+					"Before": formatMonitorAnnouncementRatio(*group.OldRatio),
+					"After":  formatMonitorAnnouncementRatio(*group.NewRatio),
 					"Models": monitorAnnouncementNames(group.Repriced),
 				}))
 				body.WriteByte('\n')
@@ -60,6 +60,10 @@ func MonitorAnnouncementEntries(ctx context.Context, lang string) ([]map[string]
 		})
 	}
 	return entries, nil
+}
+
+func formatMonitorAnnouncementRatio(ratio float64) string {
+	return strings.TrimRight(strings.TrimRight(strconv.FormatFloat(ratio, 'f', monitorRepricingRatioPlaces, 64), "0"), ".")
 }
 
 func monitorAnnouncementNames(models []string) string {

@@ -63,6 +63,23 @@ test('full precision retains nonzero digits, omits trailing zeros and keeps unkn
   expect(formatLocalCurrencyAmount(undefined, precision)).toBe('-')
 })
 
+test.each([
+  ['en', '0.606376'],
+  ['zhCN', '0.606376'],
+  ['zhTW', '0.606376'],
+  ['fr', '0,606376'],
+  ['ru', '0,606376'],
+  ['ja', '0.606376'],
+  ['vi', '0,606376'],
+  ['not a language', '0.606376'],
+])('a six-decimal cap rounds ratios in %s', (language, expected) => {
+  expect(
+    formatNumber(0.6063759, toIntlLocale(language), {
+      maximumFractionDigits: 6,
+    })
+  ).toBe(expected)
+})
+
 test('full precision is opt-in and leaves existing number and currency rounding unchanged', () => {
   expect(formatNumber(0.085, 'en')).toBe('0.09')
   expect(
