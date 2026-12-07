@@ -3,6 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { StaticDataTable } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { formatTimestamp } from '@/lib/format'
 
 import { formatMonitorModelSyncReason } from '../lib/task-messages'
@@ -206,11 +211,12 @@ export function ModelSyncHistory(props: {
             id: 'models',
             header: t('Model changes'),
             cell: (event) => {
-              if (!event.added?.length && !event.removed?.length) {
-                return t('No changes')
-              }
+              const hasChanges = event.added?.length || event.removed?.length
+              const difference = event.inventory_difference
+              if (!hasChanges && !difference) return t('No changes')
               return (
                 <div className='max-w-80 min-w-36 space-y-2 break-all whitespace-normal'>
+                  {!hasChanges && <p>{t('No changes')}</p>}
                   {Boolean(event.added?.length) && (
                     <div>
                       <p className='font-medium'>
@@ -238,6 +244,47 @@ export function ModelSyncHistory(props: {
                         ))}
                       </ul>
                     </div>
+                  )}
+                  {difference && (
+                    <Collapsible>
+                      <CollapsibleTrigger
+                        render={<Button variant='outline' size='sm' />}
+                        className='h-auto whitespace-normal'
+                      >
+                        {t('Model list differences')}
+                      </CollapsibleTrigger>
+                      <CollapsibleContent
+                        role='region'
+                        aria-label={t('Model list differences')}
+                        tabIndex={0}
+                        className='mt-2 max-h-40 space-y-2 overflow-y-auto overscroll-contain'
+                      >
+                        {!!difference.captured_only?.length && (
+                          <div>
+                            <p className='font-medium'>
+                              {t('Only in the captured group')}
+                            </p>
+                            <ul>
+                              {difference.captured_only.map((name) => (
+                                <li key={name}>{name}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {!!difference.api_only?.length && (
+                          <div>
+                            <p className='font-medium'>
+                              {t('Only in the channel API')}
+                            </p>
+                            <ul>
+                              {difference.api_only.map((name) => (
+                                <li key={name}>{name}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </CollapsibleContent>
+                    </Collapsible>
                   )}
                 </div>
               )

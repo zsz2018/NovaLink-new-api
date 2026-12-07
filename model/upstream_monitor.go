@@ -25,22 +25,23 @@ func QueueMonitorChannelRefresh(tx *gorm.DB) error {
 }
 
 type MonitorModelSyncEvent struct {
-	ID            int      `json:"id"`
-	PolicyID      string   `json:"policy_id" gorm:"type:varchar(64);index"`
-	ChannelID     int      `json:"channel_id"`
-	AccountID     string   `json:"account_id" gorm:"type:varchar(64)"`
-	TokenID       string   `json:"token_id" gorm:"type:varchar(32)"`
-	SnapshotID    string   `json:"snapshot_id" gorm:"type:varchar(64)"`
-	JobID         string   `json:"job_id" gorm:"type:varchar(64)"`
-	PreviousGroup string   `json:"previous_group" gorm:"type:varchar(128)"`
-	ObservedGroup string   `json:"observed_group" gorm:"type:varchar(128)"`
-	StatusBefore  int      `json:"status_before"`
-	StatusAfter   int      `json:"status_after"`
-	Action        string   `json:"action" gorm:"type:varchar(16)"`
-	Reason        string   `json:"reason" gorm:"type:varchar(255)"`
-	Added         LongText `json:"-"`
-	Removed       LongText `json:"-"`
-	CreatedAt     int64    `json:"created_at"`
+	ID                  int      `json:"id"`
+	PolicyID            string   `json:"policy_id" gorm:"type:varchar(64);index"`
+	ChannelID           int      `json:"channel_id"`
+	AccountID           string   `json:"account_id" gorm:"type:varchar(64)"`
+	TokenID             string   `json:"token_id" gorm:"type:varchar(32)"`
+	SnapshotID          string   `json:"snapshot_id" gorm:"type:varchar(64)"`
+	JobID               string   `json:"job_id" gorm:"type:varchar(64)"`
+	PreviousGroup       string   `json:"previous_group" gorm:"type:varchar(128)"`
+	ObservedGroup       string   `json:"observed_group" gorm:"type:varchar(128)"`
+	StatusBefore        int      `json:"status_before"`
+	StatusAfter         int      `json:"status_after"`
+	Action              string   `json:"action" gorm:"type:varchar(16)"`
+	Reason              string   `json:"reason" gorm:"type:varchar(255)"`
+	Added               LongText `json:"-"`
+	Removed             LongText `json:"-"`
+	InventoryDifference LongText `json:"-"`
+	CreatedAt           int64    `json:"created_at"`
 }
 
 // Upstream monitor secrets and frozen execution inputs never appear in JSON.

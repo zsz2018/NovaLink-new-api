@@ -191,6 +191,10 @@ export interface MonitorModelSyncEvent {
   reason: string
   added: string[]
   removed: string[]
+  inventory_difference?: {
+    captured_only?: string[]
+    api_only?: string[]
+  }
   created_at: number
 }
 export interface MonitorScenario {

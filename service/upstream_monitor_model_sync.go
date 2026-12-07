@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -191,13 +190,30 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 		event.Action, event.Reason = "failed", "Could not verify the channel model list"
 		return plan
 	}
-	observed := map[string]bool{}
+	observed := make(map[string]bool, len(models))
 	for _, name := range models {
 		observed[name] = true
 	}
-	// Prevent destructive writes when the group catalogue and credential view
-	// disagree, including tokens with model restrictions or unrelated groups.
-	if !maps.Equal(observed, expected) {
+	var difference monitorModelInventoryDifference
+	for name := range observed {
+		if !expected[name] {
+			difference.APIOnly = append(difference.APIOnly, name)
+		}
+	}
+	for name := range expected {
+		if !observed[name] {
+			difference.CapturedOnly = append(difference.CapturedOnly, name)
+		}
+	}
+	if len(difference.APIOnly)+len(difference.CapturedOnly) > 0 {
+		slices.Sort(difference.APIOnly)
+		slices.Sort(difference.CapturedOnly)
+		encoded, _ := common.Marshal(difference)
+		event.InventoryDifference = model.LongText(encoded)
+	}
+	// A nonempty credential list can be narrower than its group catalogue.
+	// Pausing a channel still requires both sources to confirm an empty list.
+	if len(difference.APIOnly) > 0 || (len(models) == 0 && len(expected) > 0) {
 		event.Action, event.Reason = "attention", "The channel model list disagrees with the captured group"
 		return plan
 	}
@@ -269,6 +285,7 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 			if stored.Version != config.Version || newer {
 				event.Action, event.Reason = "skipped", "Monitor configuration changed since collection"
 				event.StatusAfter, event.Added, event.Removed, event.ObservedGroup = event.StatusBefore, "", "", ""
+				event.InventoryDifference = ""
 			} else if event.ObservedGroup != "" {
 				channel, readErr := model.LockMonitorSyncChannel(tx, event.ChannelID)
 				if readErr != nil && !errors.Is(readErr, gorm.ErrRecordNotFound) {
@@ -277,6 +294,7 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 				if readErr != nil || !sameMonitorSyncChannel(channel, plan.channel) {
 					event.Action, event.Reason = "skipped", "Reconfirm the channel and upstream token binding"
 					event.StatusAfter, event.Added, event.Removed, event.ObservedGroup = channel.Status, "", "", ""
+					event.InventoryDifference = ""
 				} else if plan.applyModels || plan.applyGroup || event.StatusBefore != event.StatusAfter {
 					if plan.applyGroup {
 						for i := range config.Bindings {
@@ -370,10 +388,16 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 	return err
 }
 
+type monitorModelInventoryDifference struct {
+	CapturedOnly []string `json:"captured_only,omitempty"`
+	APIOnly      []string `json:"api_only,omitempty"`
+}
+
 type monitorModelSyncHistoryRow struct {
 	model.MonitorModelSyncEvent
-	Added   []string `json:"added"`
-	Removed []string `json:"removed"`
+	Added               []string                         `json:"added"`
+	Removed             []string                         `json:"removed"`
+	InventoryDifference *monitorModelInventoryDifference `json:"inventory_difference,omitempty"`
 }
 
 func monitorModelSyncHistory() ([]monitorModelSyncHistoryRow, error) {
@@ -395,6 +419,11 @@ func monitorModelSyncHistory() ([]monitorModelSyncHistoryRow, error) {
 		}
 		if event.Removed != "" && event.Removed != "null" {
 			if err := common.UnmarshalJsonStr(string(event.Removed), &row.Removed); err != nil {
+				return nil, err
+			}
+		}
+		if event.InventoryDifference != "" {
+			if err := common.UnmarshalJsonStr(string(event.InventoryDifference), &row.InventoryDifference); err != nil {
 				return nil, err
 			}
 		}

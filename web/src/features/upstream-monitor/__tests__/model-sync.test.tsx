@@ -633,7 +633,8 @@ describe('channel model sync', () => {
     expect(screen.getByRole('cell', { name: 'new-group' })).toBeVisible()
   })
 
-  test('history shows only events with newest checks first and their routing changes', () => {
+  test('history orders checks by recency and shows source differences alongside routing changes', async () => {
+    const user = userEvent.setup()
     const state = monitorState()
     const event: MonitorModelSyncEvent = {
       id: 2,
@@ -651,6 +652,7 @@ describe('channel model sync', () => {
       reason: 'The upstream model list has recovered',
       added: ['chat-new'],
       removed: ['chat-old'],
+      inventory_difference: { captured_only: ['square-only-model'] },
       created_at: 1700000001,
     }
     render(
@@ -658,6 +660,19 @@ describe('channel model sync', () => {
         state={{
           ...state,
           model_sync_events: [
+            {
+              ...event,
+              id: 4,
+              created_at: 1699999999,
+              action: 'attention',
+              reason:
+                'The channel model list disagrees with the captured group',
+              previous_group: event.observed_group,
+              status_before: event.status_after,
+              added: [],
+              removed: [],
+              inventory_difference: { api_only: ['api-only-model'] },
+            },
             { ...event, id: 1, created_at: 1700000000, action: 'detected' },
             event,
             {
@@ -670,6 +685,7 @@ describe('channel model sync', () => {
               status_after: event.status_before,
               added: [],
               removed: [],
+              inventory_difference: undefined,
             },
           ],
         }}
@@ -681,7 +697,8 @@ describe('channel model sync', () => {
     expect(
       screen.queryByRole('button', { name: 'Edit' })
     ).not.toBeInTheDocument()
-    const [, unchanged, newest, previous] = within(history).getAllByRole('row')
+    const [, unchanged, newest, previous, blocked] =
+      within(history).getAllByRole('row')
     expect(within(unchanged).getByText('Unchanged')).toBeVisible()
     expect(
       within(unchanged).getAllByRole('cell', { name: 'No changes' })
@@ -693,6 +710,26 @@ describe('channel model sync', () => {
     expect(within(newest).getByText('After: group-a')).toBeVisible()
     expect(within(previous).getByText('Would add')).toBeVisible()
     expect(within(previous).getByText('Would remove')).toBeVisible()
+    const differences = within(newest).getByRole('button', {
+      name: 'Model list differences',
+    })
+    expect(differences).toHaveAttribute('aria-expanded', 'false')
+    differences.focus()
+    await user.keyboard('{Enter}')
+    expect(differences).toHaveAttribute('aria-expanded', 'true')
+    expect(within(newest).getByText('Only in the captured group')).toBeVisible()
+    expect(within(newest).getByText('square-only-model')).toBeVisible()
+    expect(within(blocked).getByText('Needs attention')).toBeVisible()
+    await user.click(
+      within(blocked).getByRole('button', { name: 'Model list differences' })
+    )
+    expect(within(blocked).getByText('Only in the channel API')).toBeVisible()
+    expect(within(blocked).getByText('api-only-model')).toBeVisible()
+    expect(
+      within(unchanged).queryByRole('button', {
+        name: 'Model list differences',
+      })
+    ).not.toBeInTheDocument()
     for (const text of [
       'Auto Disabled',
       'Enabled',
