@@ -81,6 +81,7 @@ export function MonitorField<T extends FieldValues>(props: {
   options?: MonitorOption[]
   searchable?: boolean
   onValueChange?: (value: string) => void
+  onCheckedChange?: (checked: boolean) => void
   min?: number
   max?: number
   step?: string
@@ -137,7 +138,10 @@ export function MonitorField<T extends FieldValues>(props: {
           input = (
             <Switch
               checked={Boolean(field.value)}
-              onCheckedChange={field.onChange}
+              onCheckedChange={(checked) => {
+                field.onChange(checked)
+                props.onCheckedChange?.(checked)
+              }}
               disabled={props.disabled}
               aria-label={props.label}
             />

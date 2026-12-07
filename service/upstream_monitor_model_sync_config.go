@@ -39,9 +39,35 @@ func validateMonitorSyncPolicies(bindings []MonitorBinding) error {
 		if len(ids) >= 500 || policy.ID == "" || len(policy.ID) > 64 || strings.TrimSpace(policy.ID) != policy.ID || strings.IndexFunc(policy.ID, unicode.IsControl) >= 0 || ids[policy.ID] || channels[binding.ChannelID] || !monitorSyncGroup(binding.UpstreamGroup) || !monitorSyncTokenID(policy.TokenID) {
 			return errors.New("Invalid channel model synchronization policy")
 		}
+		if err := validateMonitorAllowedModels(policy.AllowedModels); err != nil {
+			return err
+		}
 		ids[policy.ID], channels[binding.ChannelID] = true, true
 	}
 	return nil
+}
+
+func validateMonitorAllowedModels(models *[]string) error {
+	if models == nil {
+		return nil
+	}
+	invalid := errors.New("Invalid model synchronization allowlist")
+	if len(*models) > 20000 {
+		return invalid
+	}
+	seen := make(map[string]bool, len(*models))
+	for _, name := range *models {
+		if !validMonitorSyncModelName(name) || seen[name] {
+			return invalid
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+func validMonitorSyncModelName(name string) bool {
+	return name != "" && len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) == name &&
+		!strings.ContainsRune(name, ',') && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
 func monitorTokenListRequest(extraction *MonitorExtraction, request MonitorRequestRule) bool {

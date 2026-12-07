@@ -189,6 +189,8 @@ export const bindingSchema = z
 export const modelSyncSchema = z.object({
   enabled: z.boolean(),
   auto_rebind: z.boolean(),
+  model_scope: z.enum(['all', 'allowlist']),
+  allowed_models: z.array(z.string().min(1)),
 })
 
 export const repricingSchema = z

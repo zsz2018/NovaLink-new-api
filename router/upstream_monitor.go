@@ -20,6 +20,7 @@ func registerUpstreamMonitorRoutes(api *gin.RouterGroup) {
 	management.GET("/state", controller.GetUpstreamMonitorState)
 	management.GET("/browser_setup", controller.GetUpstreamMonitorBrowserSetup)
 	management.GET("/profit/detail", controller.GetUpstreamMonitorProfitDetail)
+	management.POST("/model_sync/preview", controller.PreviewUpstreamMonitorModelSync)
 	management.PUT("/config", controller.PutUpstreamMonitorConfig)
 	management.POST("/devices/pair", middleware.CriticalRateLimit(), controller.PairUpstreamMonitorDevice)
 	management.DELETE("/devices/:id", controller.DeleteUpstreamMonitorDevice)

@@ -44,6 +44,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/upstream_monitor/state":                 accessTokenSessionRule,
 	"GET /api/upstream_monitor/browser_setup":         accessTokenSessionRule,
 	"GET /api/upstream_monitor/profit/detail":         accessTokenSessionRule,
+	"POST /api/upstream_monitor/model_sync/preview":   accessTokenSessionRule,
 	"PUT /api/upstream_monitor/config":                accessTokenSessionRule,
 	"POST /api/upstream_monitor/devices/pair":         accessTokenSessionRule,
 	"DELETE /api/upstream_monitor/devices/:id":        accessTokenSessionRule,

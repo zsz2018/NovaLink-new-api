@@ -893,7 +893,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
 			return false
 		}
-		if status == common.ChannelStatusEnabled && reason == "" && channelCache.GetOtherInfo()["status_reason"] == ChannelStatusReasonMonitorModelSync {
+		if status == common.ChannelStatusEnabled && reason == "" && channelCache.PausedByMonitorModelSync() {
 			return false
 		}
 		if channelCache.ChannelInfo.IsMultiKey {
@@ -931,7 +931,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
 			return nil, nil
 		}
-		if status == common.ChannelStatusEnabled && reason == "" && channel.GetOtherInfo()["status_reason"] == ChannelStatusReasonMonitorModelSync {
+		if status == common.ChannelStatusEnabled && reason == "" && channel.PausedByMonitorModelSync() {
 			return nil, nil
 		}
 		// The master runs a plugin's scheduled hook when a key is disabled

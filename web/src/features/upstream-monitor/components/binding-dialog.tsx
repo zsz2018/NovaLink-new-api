@@ -240,6 +240,9 @@ export function BindingDialog(props: {
         token_id,
         enabled: savedPolicy?.enabled ?? false,
         auto_rebind: savedPolicy?.auto_rebind ?? false,
+        ...(savedPolicy?.allowed_models !== undefined && {
+          allowed_models: savedPolicy.allowed_models,
+        }),
       })
     } else if (!conflict && !token_id && savedPolicy) {
       bindings = setBindingModelSync(bindings, target, undefined)

@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"gorm.io/gorm"
 )
@@ -20,12 +22,17 @@ type MonitorChannelModelProbe func(context.Context, *model.Channel) ([]string, e
 type MonitorChannelModelDiff func(*model.Channel, []string) (added, removed []string)
 
 type monitorModelSyncPlan struct {
-	channel     model.Channel
-	event       model.MonitorModelSyncEvent
-	nextModels  string
-	applyModels bool
-	applyGroup  bool
+	channel      model.Channel
+	event        model.MonitorModelSyncEvent
+	nextModels   string
+	applyModels  bool
+	applyGroup   bool
+	available    []string // nil until the two inventory sources are corroborated
+	nextAliases  map[string]string
+	applyAliases bool
 }
+
+const monitorSyncAliasesKey = "monitor_model_sync_aliases"
 
 // RunMonitorModelSync consumes durable work queued when a collection commits.
 func RunMonitorModelSync(ctx context.Context, fetch MonitorChannelModelProbe, diff MonitorChannelModelDiff) error {
@@ -79,29 +86,10 @@ func runMonitorModelSyncJob(ctx context.Context, job model.MonitorJob, config Mo
 		return err
 	}
 	stale := job.ConfigVersion != config.Version || job.FlowID != account.FlowID || newer
-	verifiedCapture := snapshot.Complete && snapshot.Confirmed && snapshot.AccountID == job.AccountID &&
-		account.ExternalID != "" && data.AccountID == account.ExternalID && data.ExecutionOrigin != ""
-	primaryCapture := verifiedCapture && data.ExecutionOrigin == site.Origin
-	backupCapture := false
-	if !stale && verifiedCapture && !primaryCapture && data.ExecutionOrigin == site.BackupOrigin {
-		// Ingestion already verified the sources against the compiled backup flow.
-		// Require the saved origin to still identify the same frozen backup and account.
-		execution, err := monitorExecution(&job)
-		backupCapture = err == nil && job.Mode == "collect" && execution.Mode == "collect" &&
-			execution.Site.ID == site.ID && execution.Site.Origin == site.Origin && execution.Site.BackupOrigin == data.ExecutionOrigin &&
-			execution.Account.ID == account.ID && execution.Account.SiteID == site.ID && execution.Account.ExternalID == data.AccountID &&
-			execution.Flow.ID == job.FlowID && execution.Flow.Revision == job.FlowRevision
-	}
-	inventory := map[string]map[string]bool{}
-	if (primaryCapture || backupCapture) && data.ModelInventoryComplete {
-		for _, group := range data.Groups {
-			inventory[group.Name] = map[string]bool{}
-		}
-		for _, entry := range data.Models {
-			if members := inventory[entry.Group]; members != nil {
-				members[entry.Name] = true
-			}
-		}
+	verifiedCapture := !stale && verifiedMonitorModelCapture(job, snapshot, data, account, site)
+	var inventory map[string]map[string]bool
+	if verifiedCapture {
+		inventory = monitorCapturedModelInventory(data)
 	}
 	tokens := map[string]MonitorTokenGroup{}
 	for _, token := range data.TokenGroups {
@@ -121,7 +109,7 @@ func runMonitorModelSyncJob(ctx context.Context, job model.MonitorJob, config Mo
 			plan.event.Action, plan.event.Reason = "skipped", "Monitor configuration changed since collection"
 		case conflicts[binding.ChannelID]:
 			plan.event.Action, plan.event.Reason = "attention", monitorBindingConflictReason
-		case !primaryCapture && !backupCapture:
+		case !verifiedCapture:
 			plan.event.Action, plan.event.Reason = "attention", "Model synchronization requires a verified collection"
 		case !data.TokenGroupsComplete:
 			plan.event.Action, plan.event.Reason = "attention", "The upstream token list is incomplete"
@@ -137,6 +125,41 @@ func runMonitorModelSyncJob(ctx context.Context, job model.MonitorJob, config Mo
 	return commitMonitorModelSync(ctx, job, config, plans)
 }
 
+func verifiedMonitorModelCapture(job model.MonitorJob, snapshot model.MonitorSnapshot, data MonitorData, account MonitorAccount, site MonitorSite) bool {
+	if !snapshot.Complete || !snapshot.Confirmed || snapshot.AccountID != job.AccountID ||
+		account.ExternalID == "" || data.AccountID != account.ExternalID || data.ExecutionOrigin == "" {
+		return false
+	}
+	if data.ExecutionOrigin == site.Origin {
+		return true
+	}
+	if data.ExecutionOrigin != site.BackupOrigin {
+		return false
+	}
+	// Ingestion verified the backup sources against the frozen workflow.
+	execution, err := monitorExecution(&job)
+	return err == nil && job.Mode == "collect" && execution.Mode == "collect" &&
+		execution.Site.ID == site.ID && execution.Site.Origin == site.Origin && execution.Site.BackupOrigin == data.ExecutionOrigin &&
+		execution.Account.ID == account.ID && execution.Account.SiteID == site.ID && execution.Account.ExternalID == data.AccountID &&
+		execution.Flow.ID == job.FlowID && execution.Flow.Revision == job.FlowRevision
+}
+
+func monitorCapturedModelInventory(data MonitorData) map[string]map[string]bool {
+	if !data.ModelInventoryComplete {
+		return nil
+	}
+	inventory := make(map[string]map[string]bool, len(data.Groups))
+	for _, group := range data.Groups {
+		inventory[group.Name] = make(map[string]bool)
+	}
+	for _, entry := range data.Models {
+		if members := inventory[entry.Group]; members != nil {
+			members[entry.Name] = true
+		}
+	}
+	return inventory
+}
+
 func hasNewerMonitorModelCapture(tx *gorm.DB, job model.MonitorJob) (bool, error) {
 	var newer int64
 	err := tx.Model(&model.MonitorJob{}).Where("account_id = ? AND flow_id = ? AND mode = ? AND status = ? AND model_sync_started_at > ?", job.AccountID, job.FlowID, "collect", "completed", job.ModelSyncStartedAt).Count(&newer).Error
@@ -150,7 +173,7 @@ func planMonitorModelSync(ctx context.Context, plan monitorModelSyncPlan, policy
 	}
 	channel := &plan.channel
 	event.StatusBefore, event.StatusAfter = channel.Status, channel.Status
-	ownedPause := channel.Status == common.ChannelStatusAutoDisabled && channel.GetOtherInfo()["status_reason"] == model.ChannelStatusReasonMonitorModelSync
+	ownedPause := channel.PausedByMonitorModelSync()
 	var settings dto.ChannelOtherSettings
 	if channel.OtherSettings != "" && common.UnmarshalJsonStr(channel.OtherSettings, &settings) != nil {
 		fingerprint = ""
@@ -212,11 +235,14 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 		event.InventoryDifference = model.LongText(encoded)
 	}
 	// A nonempty credential list can be narrower than its group catalogue.
-	// Pausing a channel still requires both sources to confirm an empty list.
+	// An empty credential list still requires an empty catalogue. Apply an
+	// allowlist only after verifying the unfiltered lists.
 	if len(difference.APIOnly) > 0 || (len(models) == 0 && len(expected) > 0) {
 		event.Action, event.Reason = "attention", "The channel model list disagrees with the captured group"
 		return plan
 	}
+	plan.available = append([]string{}, models...)
+	slices.Sort(plan.available)
 	if len(models) == 0 {
 		switch {
 		case !policy.Enabled:
@@ -229,11 +255,64 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 		}
 		return plan
 	}
-	added, removed := diff(&plan.channel, models)
+	var added, removed []string
 	plan.nextModels = plan.channel.Models
-	if len(added)+len(removed) > 0 {
-		next := slices.DeleteFunc(plan.channel.GetModels(), func(name string) bool { return slices.Contains(removed, strings.TrimSpace(name)) })
-		plan.nextModels = strings.Join(append(next, added...), ",")
+	allowedEmpty := false
+	storedAliases, _ := plan.channel.GetOtherInfo()[monitorSyncAliasesKey].(map[string]any)
+	previousAliases, _ := storedAliases[policy.ID].(map[string]any)
+	var eligibleModels map[string]bool
+	if policy.AllowedModels != nil || len(previousAliases) > 0 {
+		allowed := models
+		if policy.AllowedModels != nil {
+			allowed = *policy.AllowedModels
+		}
+		var err error
+		eligibleModels, plan.nextAliases, err = allowedMonitorChannelModels(&plan.channel, allowed, observed, previousAliases)
+		if err != nil {
+			plan.available = nil
+			event.Action, event.Reason = "attention", "Invalid channel model mapping for model synchronization"
+			return plan
+		}
+		if policy.AllowedModels == nil {
+			// In full-list mode this policy tracks only aliases already suspended by it.
+			maps.DeleteFunc(plan.nextAliases, func(name, _ string) bool { return previousAliases[name] == nil })
+		}
+		plan.applyAliases = policy.Enabled && !maps.EqualFunc(plan.nextAliases, previousAliases, func(target string, previous any) bool {
+			return target == previous
+		})
+	}
+	if policy.AllowedModels != nil {
+		current := make(map[string]bool)
+		for _, name := range plan.channel.GetModels() {
+			current[name] = true
+			if !eligibleModels[name] {
+				removed = append(removed, name)
+			}
+		}
+		for name := range eligibleModels {
+			if !current[name] {
+				added = append(added, name)
+			}
+		}
+		slices.Sort(added)
+		slices.Sort(removed)
+		allowedEmpty = len(eligibleModels) == 0
+		if len(added)+len(removed) > 0 {
+			kept := slices.DeleteFunc(plan.channel.GetModels(), func(name string) bool { return !eligibleModels[name] })
+			plan.nextModels = strings.Join(append(kept, added...), ",")
+		}
+	} else {
+		added, removed = diff(&plan.channel, models)
+		current := plan.channel.GetModels()
+		for _, name := range slices.Sorted(maps.Keys(previousAliases)) {
+			if eligibleModels[name] && !slices.Contains(current, name) && !slices.Contains(added, name) {
+				added = append(added, name)
+			}
+		}
+		if len(added)+len(removed) > 0 {
+			next := slices.DeleteFunc(plan.channel.GetModels(), func(name string) bool { return slices.Contains(removed, strings.TrimSpace(name)) })
+			plan.nextModels = strings.Join(append(next, added...), ",")
+		}
 	}
 	encoded, _ := common.Marshal(added)
 	event.Added = model.LongText(encoded)
@@ -246,6 +325,15 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 	plan.applyModels = plan.nextModels != plan.channel.Models
 	plan.applyGroup = groupChanged
 	switch {
+	case allowedEmpty:
+		event.Reason = model.ChannelStatusReasonMonitorAllowlist
+		event.Action = "unchanged"
+		if !ownedPause {
+			event.Action = "paused"
+			event.StatusAfter = common.ChannelStatusAutoDisabled
+		} else if groupChanged {
+			event.Action = "rebound"
+		}
 	case ownedPause:
 		event.Action, event.Reason = "resumed", "The upstream model list has recovered"
 		event.StatusAfter = common.ChannelStatusEnabled
@@ -257,6 +345,52 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 		event.Action, event.Reason = "unchanged", "Channel models are current"
 	}
 	return plan
+}
+
+func allowedMonitorChannelModels(channel *model.Channel, allowed []string, observed map[string]bool, previousAliases map[string]any) (next map[string]bool, inactiveAliases map[string]string, err error) {
+	var mapping map[string]string
+	if raw := channel.GetModelMapping(); raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &mapping); err != nil {
+			return nil, nil, err
+		}
+	}
+	eligible := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		if observed[name] {
+			eligible[name] = true
+		}
+	}
+	next = make(map[string]bool)
+	inactiveAliases = make(map[string]string)
+	covered := make(map[string]bool)
+	current := make(map[string]bool)
+	for _, name := range channel.GetModels() {
+		current[name] = true
+	}
+	// Only restore aliases that were routed before this policy removed them.
+	for _, name := range append(channel.GetModels(), slices.Collect(maps.Keys(previousAliases))...) {
+		if next[name] || inactiveAliases[name] != "" || !validMonitorSyncModelName(name) {
+			continue
+		}
+		target, _, err := relaycommon.ResolveChannelModelMapping(mapping, name)
+		if err != nil || (!current[name] && (previousAliases[name] != target || name == target)) {
+			continue
+		}
+		if eligible[target] {
+			next[name], covered[target] = true, true
+		} else if name != target {
+			inactiveAliases[name] = target
+		}
+	}
+	for name := range eligible {
+		if !covered[name] {
+			target, _, err := relaycommon.ResolveChannelModelMapping(mapping, name)
+			if err == nil && target == name {
+				next[name] = true
+			}
+		}
+	}
+	return next, inactiveAliases, nil
 }
 
 func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config MonitorConfig, plans []monitorModelSyncPlan) error {
@@ -295,7 +429,7 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 					event.Action, event.Reason = "skipped", "Reconfirm the channel and upstream token binding"
 					event.StatusAfter, event.Added, event.Removed, event.ObservedGroup = channel.Status, "", "", ""
 					event.InventoryDifference = ""
-				} else if plan.applyModels || plan.applyGroup || event.StatusBefore != event.StatusAfter {
+				} else if plan.applyModels || plan.applyGroup || plan.applyAliases || event.StatusBefore != event.StatusAfter {
 					if plan.applyGroup {
 						for i := range config.Bindings {
 							if config.Bindings[i].ChannelID == event.ChannelID {
@@ -309,16 +443,27 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 						channel.Models = plan.nextModels
 						updates["models"] = channel.Models
 					}
-					if event.StatusBefore != event.StatusAfter {
-						channel.Status = event.StatusAfter
+					statusChanged := event.StatusBefore != event.StatusAfter
+					if statusChanged || plan.applyAliases {
 						info := channel.GetOtherInfo()
-						info["status_reason"] = ""
-						info["status_time"] = event.CreatedAt
-						if event.Action == "paused" {
-							info["status_reason"] = model.ChannelStatusReasonMonitorModelSync
+						if statusChanged {
+							channel.Status = event.StatusAfter
+							info["status_reason"] = ""
+							info["status_time"] = event.CreatedAt
+							if event.Action == "paused" {
+								info["status_reason"] = event.Reason
+							}
+							updates["status"] = channel.Status
+						}
+						if plan.applyAliases {
+							if len(plan.nextAliases) == 0 {
+								delete(info, monitorSyncAliasesKey)
+							} else {
+								info[monitorSyncAliasesKey] = map[string]map[string]string{event.PolicyID: plan.nextAliases}
+							}
 						}
 						channel.SetOtherInfo(info)
-						updates["status"], updates["other_info"] = channel.Status, channel.OtherInfo
+						updates["other_info"] = channel.OtherInfo
 					}
 					if len(updates) > 0 {
 						if before == nil {

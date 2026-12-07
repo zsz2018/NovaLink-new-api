@@ -375,10 +375,11 @@ type MonitorBinding struct {
 }
 
 type MonitorModelSyncPolicy struct {
-	ID         string `json:"id"`
-	TokenID    string `json:"token_id"`
-	Enabled    bool   `json:"enabled"`
-	AutoRebind bool   `json:"auto_rebind"`
+	ID            string    `json:"id"`
+	TokenID       string    `json:"token_id"`
+	Enabled       bool      `json:"enabled"`
+	AutoRebind    bool      `json:"auto_rebind"`
+	AllowedModels *[]string `json:"allowed_models,omitempty"` // nil follows the full verified list; empty allows none
 }
 
 type MonitorTokenGroup struct {

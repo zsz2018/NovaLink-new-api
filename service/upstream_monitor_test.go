@@ -2122,10 +2122,14 @@ func TestMonitorChannelModelSync(t *testing.T) {
 		require.NoError(t, db.First(&current, channel.Id).Error)
 		assert.Equal(t, status, current.Status)
 		assert.Equal(t, models, current.Models)
-		var ability model.Ability
-		require.NoError(t, db.First(&ability, "channel_id = ?", channel.Id).Error)
-		assert.Equal(t, status == common.ChannelStatusEnabled, ability.Enabled)
-		assert.Equal(t, models, ability.Model)
+		var abilities []model.Ability
+		require.NoError(t, db.Find(&abilities, "channel_id = ?", channel.Id).Error)
+		abilityModels := make([]string, 0, len(abilities))
+		for _, ability := range abilities {
+			assert.Equal(t, status == common.ChannelStatusEnabled, ability.Enabled)
+			abilityModels = append(abilityModels, ability.Model)
+		}
+		assert.ElementsMatch(t, (&model.Channel{Models: models}).GetModels(), abilityModels)
 		rows, err := monitorModelSyncHistory()
 		require.NoError(t, err)
 		matches := 0
@@ -2268,6 +2272,102 @@ func TestMonitorChannelModelSync(t *testing.T) {
 	require.NoError(t, err)
 	job = queue(t, "new-group", "other")
 	process(t, job, probe("other"), "detected", common.ChannelStatusEnabled, "back")
+
+	otherChannel := model.Channel{Type: channel.Type, Name: "Other route", Models: "back", Group: "local", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&otherChannel).Error)
+	require.NoError(t, otherChannel.UpdateAbilities(nil))
+	previewRequest := MonitorModelSyncPreviewRequest{
+		Version: current.Version, PolicyID: "reconfirmed", Enabled: true, AllowedModels: &[]string{"selected", "unavailable"},
+	}
+	job = queue(t, "new-group", "back", "selected", "extra", "catalogue-only")
+	probeAll := probe("back", "selected", "extra")
+	preview, err := PreviewMonitorModelSync(t.Context(), previewRequest, probeAll, nil)
+	require.NoError(t, err)
+	assert.Equal(t, MonitorModelSyncPreview{
+		Group: "new-group", Catalogue: []string{"back", "catalogue-only", "extra", "selected"},
+		Available: []string{"back", "extra", "selected"}, Added: []string{"selected"}, Removed: []string{"back"},
+		Action: "synced", Reason: "Channel models synchronized",
+	}, preview)
+	preview, err = PreviewMonitorModelSync(t.Context(), previewRequest, probe("selected", "unexpected"), nil)
+	require.NoError(t, err)
+	assert.Nil(t, preview.Available)
+	assert.Empty(t, preview.Added)
+	assert.Empty(t, preview.Removed)
+	process(t, job, probeAll, "detected", common.ChannelStatusEnabled, "back")
+
+	current.Bindings[0].ModelSync.Enabled = true
+	current.Bindings[0].ModelSync.AllowedModels = previewRequest.AllowedModels
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	_, err = PreviewMonitorModelSync(t.Context(), previewRequest, probeAll, nil)
+	require.ErrorIs(t, err, ErrMonitorConflict)
+	job = queue(t, "new-group", "back", "selected", "extra")
+	event = process(t, job, probeAll, "synced", common.ChannelStatusEnabled, "selected")
+	assert.Equal(t, []string{"selected"}, event.Added)
+	assert.Equal(t, []string{"back"}, event.Removed)
+	var appliedJob model.MonitorJob
+	require.NoError(t, db.First(&appliedJob, "id = ?", job.ID).Error)
+	var availability model.MonitorAvailabilityChanges
+	require.NoError(t, common.UnmarshalJsonStr(string(appliedJob.AvailabilityChanges), &availability))
+	assert.Empty(t, availability.Disabled, "another channel still provides back in the same local group")
+
+	job = queue(t, "new-group", "extra")
+	event = process(t, job, probe(), "attention", common.ChannelStatusEnabled, "selected")
+	assert.Empty(t, event.Removed)
+	job = queue(t, "new-group", "extra")
+	event = process(t, job, probe("extra"), "paused", common.ChannelStatusAutoDisabled, "")
+	assert.Equal(t, []string{"selected"}, event.Removed)
+	assert.Equal(t, "No allowed channel models are available", event.Reason)
+	assert.False(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusEnabled, ""), "a general channel recovery must not bypass the allowlist pause")
+	job = queue(t, "new-group", "extra")
+	process(t, job, probe("extra"), "unchanged", common.ChannelStatusAutoDisabled, "")
+	stored, err := GetMonitorConfig()
+	require.NoError(t, err)
+	require.NotNil(t, stored.Bindings[0].ModelSync.AllowedModels)
+	assert.Equal(t, []string{"selected", "unavailable"}, *stored.Bindings[0].ModelSync.AllowedModels)
+	job = queue(t, "new-group", "selected", "extra")
+	process(t, job, probe("selected", "extra"), "resumed", common.ChannelStatusEnabled, "selected")
+
+	mapping := `{"local-alias":"alias-target","internal-alias":"alias-target"}`
+	require.NoError(t, db.Model(&channel).Updates(map[string]any{"models": "local-alias", "model_mapping": mapping}).Error)
+	localChannel := channel
+	localChannel.Models = "local-alias"
+	require.NoError(t, localChannel.UpdateAbilities(nil))
+	current.Bindings[0].ModelSync.AllowedModels = &[]string{"alias-target"}
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	job = queue(t, "new-group", "alias-target", "extra")
+	process(t, job, probe("alias-target", "extra"), "unchanged", common.ChannelStatusEnabled, "local-alias")
+	job = queue(t, "new-group", "extra")
+	process(t, job, probe("extra"), "paused", common.ChannelStatusAutoDisabled, "")
+	job = queue(t, "new-group", "alias-target", "extra")
+	process(t, job, probe("alias-target", "extra"), "resumed", common.ChannelStatusEnabled, "local-alias")
+	job = queue(t, "new-group", "extra")
+	process(t, job, probe("extra"), "paused", common.ChannelStatusAutoDisabled, "")
+	current.Bindings[0].ModelSync.AllowedModels = nil
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	job = queue(t, "new-group", "alias-target")
+	require.NoError(t, RunMonitorModelSync(t.Context(), probe("alias-target"), func(_ *model.Channel, _ []string) ([]string, []string) {
+		return nil, nil // The existing diff suppresses a raw ID covered by a mapping.
+	}))
+	var restored model.Channel
+	require.NoError(t, db.First(&restored, channel.Id).Error)
+	assert.Equal(t, "local-alias", restored.Models)
+	assert.Equal(t, common.ChannelStatusEnabled, restored.Status)
+
+	current.Bindings[0].ModelSync.AllowedModels = &[]string{"selected", "selected"}
+	_, err = SaveMonitorConfig(current)
+	require.ErrorContains(t, err, "Invalid model synchronization allowlist")
+	current.Bindings[0].ModelSync.AllowedModels = &[]string{}
+	current, err = SaveMonitorConfig(current)
+	require.NoError(t, err)
+	stored, err = GetMonitorConfig()
+	require.NoError(t, err)
+	require.NotNil(t, stored.Bindings[0].ModelSync.AllowedModels)
+	assert.Empty(t, *stored.Bindings[0].ModelSync.AllowedModels)
+	job = queue(t, "new-group", "selected", "extra")
+	process(t, job, probe("selected", "extra"), "paused", common.ChannelStatusAutoDisabled, "")
 
 	current.Bindings[0].ModelSync = nil
 	_, err = SaveMonitorConfig(current)

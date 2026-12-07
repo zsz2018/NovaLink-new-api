@@ -1,10 +1,12 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
+import { api } from '@/lib/api'
 
 import { BindingsPanel } from '../components/bindings-panel'
 import { ModelSyncHistory } from '../components/model-sync-history'
@@ -13,6 +15,7 @@ import type {
   MonitorBinding,
   MonitorModelSyncEvent,
   MonitorModelSyncPolicy,
+  MonitorModelSyncPreview,
   MonitorState,
 } from '../types'
 
@@ -158,14 +161,55 @@ function monitorState(bindings: MonitorBinding[] = [selected]): MonitorState {
 
 function renderPanel(state: MonitorState) {
   const onSave = vi.fn().mockResolvedValue(undefined)
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { gcTime: Infinity },
+      mutations: { gcTime: Infinity },
+    },
+  })
   const panel = (next: MonitorState) => (
-    <BindingsPanel state={next} onSave={onSave} />
+    <QueryClientProvider client={client}>
+      <BindingsPanel state={next} onSave={onSave} />
+    </QueryClientProvider>
   )
   const rendered = render(panel(state))
   return {
     onSave,
     update: (next: MonitorState) => rendered.rerender(panel(next)),
   }
+}
+
+const availableModel = 'vendor/Model:2026-12'
+const unavailableModel = 'vendor/Retired:2025-09'
+const previewRequest = {
+  version: 7,
+  policy_id: policy.id,
+  enabled: false,
+  auto_rebind: false,
+}
+const previewURL = '/api/upstream_monitor/model_sync/preview'
+
+function modelSyncPreview(data: Partial<MonitorModelSyncPreview> = {}) {
+  return {
+    data: {
+      success: true,
+      data: {
+        group: 'group-a',
+        catalogue: [availableModel, 'other/Model:2026-12'],
+        available: [availableModel],
+        action: 'detected',
+        reason: 'Model synchronization is in detection mode',
+        added: [],
+        removed: [],
+        ...data,
+      },
+    },
+  }
+}
+
+async function openModelSync(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: 'Model sync policy' }))
+  return within(screen.getByRole('dialog', { name: 'Model sync policy' }))
 }
 
 afterEach(() => vi.restoreAllMocks())
@@ -310,7 +354,12 @@ describe('channel model sync', () => {
 
   test('editing a token requires fresh confirmation and keeps the write settings', async () => {
     const user = userEvent.setup()
-    const active = { ...policy, enabled: true, auto_rebind: true }
+    const active = {
+      ...policy,
+      enabled: true,
+      auto_rebind: true,
+      allowed_models: ['vendor/Model:2026-12'],
+    }
     const { onSave } = renderPanel(
       monitorState([{ ...relation, model_sync: active }])
     )
@@ -609,6 +658,269 @@ describe('channel model sync', () => {
             },
           ],
         })
+      )
+    )
+  })
+
+  test('entering allowlist mode requires an explicit preview of exact IDs before saving', async () => {
+    const user = userEvent.setup()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce(modelSyncPreview())
+      .mockResolvedValueOnce(
+        modelSyncPreview({ added: ['public-alias'], removed: ['local'] })
+      )
+    const { onSave } = renderPanel(monitorState())
+    const dialog = await openModelSync(user)
+    const scope = dialog.getByRole('combobox', { name: 'Model scope' })
+    const save = dialog.getByRole('button', { name: 'Save' })
+    expect(scope).toHaveTextContent('All verified upstream models')
+    expect(save).toBeEnabled()
+    expect(post).not.toHaveBeenCalled()
+
+    scope.focus()
+    await user.keyboard('{Enter}')
+    await user.click(
+      screen.getByRole('option', { name: 'Only allowlisted models' })
+    )
+    await waitFor(() =>
+      expect(
+        dialog.getByRole('button', { name: 'Select all captured models' })
+      ).toBeEnabled()
+    )
+    expect(save).toBeDisabled()
+    const models = dialog.getByRole('combobox', { name: 'Allowed models' })
+    await user.type(models, 'vendor/')
+    expect(models).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.queryByRole('option', { name: 'other/Model:2026-12' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: availableModel }))
+    expect(dialog.getByText(availableModel)).toBeVisible()
+
+    await user.click(dialog.getByRole('button', { name: 'Preview changes' }))
+    expect(await dialog.findByText('public-alias')).toBeVisible()
+    expect(dialog.getByText('local')).toBeVisible()
+    expect(post.mock.calls.map(([url, body]) => [url, body])).toEqual([
+      [previewURL, previewRequest],
+      [previewURL, { ...previewRequest, allowed_models: [availableModel] }],
+    ])
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(save)
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bindings: [
+            {
+              ...relation,
+              model_sync: { ...policy, allowed_models: [availableModel] },
+            },
+          ],
+        })
+      )
+    )
+  })
+
+  test('retrying catalogue loading shows the candidate group and channel availability', async () => {
+    const user = userEvent.setup()
+    const active = {
+      ...policy,
+      enabled: true,
+      auto_rebind: true,
+      allowed_models: [availableModel],
+    }
+    const post = vi
+      .spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('Catalogue request failed'))
+      .mockResolvedValueOnce(modelSyncPreview({ group: 'candidate-group' }))
+    renderPanel(monitorState([{ ...relation, model_sync: active }]))
+    const dialog = await openModelSync(user)
+    const picker = dialog.getByRole('combobox', { name: 'Allowed models' })
+    expect(await dialog.findByRole('alert')).toHaveTextContent(
+      'Catalogue request failed'
+    )
+    expect(dialog.getByText(availableModel)).toBeVisible()
+    await user.click(dialog.getByRole('button', { name: 'Retry' }))
+    expect(await dialog.findByText('candidate-group')).toBeVisible()
+    expect(post.mock.lastCall?.[1]).toEqual({
+      ...previewRequest,
+      enabled: true,
+      auto_rebind: true,
+    })
+    await user.click(picker)
+    expect(
+      screen.getByRole('option', { name: availableModel })
+    ).toHaveAccessibleDescription('Available to this channel')
+    expect(
+      screen.getByRole('option', { name: 'other/Model:2026-12' })
+    ).toHaveAccessibleDescription('Temporarily unavailable')
+  })
+
+  test('bulk selection keeps uncaptured choices and invalidates an in-flight preview', async () => {
+    const user = userEvent.setup()
+    let resolvePreview!: (value: ReturnType<typeof modelSyncPreview>) => void
+    const pendingPreview = new Promise<ReturnType<typeof modelSyncPreview>>(
+      (resolve) => {
+        resolvePreview = resolve
+      }
+    )
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce(modelSyncPreview())
+      .mockReturnValueOnce(pendingPreview)
+      .mockResolvedValueOnce(modelSyncPreview({ added: ['current-result'] }))
+    const { onSave } = renderPanel(
+      monitorState([
+        {
+          ...relation,
+          model_sync: { ...policy, allowed_models: [unavailableModel] },
+        },
+      ])
+    )
+    const dialog = await openModelSync(user)
+    const selectAll = dialog.getByRole('button', {
+      name: 'Select all captured models',
+    })
+    await waitFor(() => expect(selectAll).toBeEnabled())
+    await user.click(dialog.getByRole('combobox', { name: 'Allowed models' }))
+    const missing = screen.getByRole('option', {
+      name: unavailableModel,
+      selected: true,
+    })
+    expect(missing).toHaveAccessibleDescription('Temporarily unavailable')
+    await user.keyboard('{Escape}')
+    await user.click(selectAll)
+    const save = dialog.getByRole('button', { name: 'Save' })
+    const preview = dialog.getByRole('button', { name: 'Preview changes' })
+    await user.click(preview)
+    await waitFor(() => expect(preview).toBeDisabled())
+    expect(post.mock.lastCall?.[1]).toEqual({
+      ...previewRequest,
+      allowed_models: [unavailableModel, availableModel, 'other/Model:2026-12'],
+    })
+
+    await user.click(dialog.getByRole('button', { name: 'Clear selection' }))
+    await act(async () =>
+      resolvePreview(modelSyncPreview({ added: ['stale-result'] }))
+    )
+    expect(dialog.queryByText('stale-result')).not.toBeInTheDocument()
+    expect(save).toBeDisabled()
+    await user.click(preview)
+    expect(await dialog.findByText('current-result')).toBeVisible()
+    expect(post.mock.lastCall?.[1]).toEqual({
+      ...previewRequest,
+      allowed_models: [],
+    })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  test('clearing the allowlist can preview a pause and saves an explicit empty array', async () => {
+    const user = userEvent.setup()
+    const active = {
+      ...policy,
+      enabled: true,
+      allowed_models: [availableModel],
+    }
+    vi.spyOn(api, 'post')
+      .mockResolvedValueOnce(modelSyncPreview())
+      .mockResolvedValueOnce(
+        modelSyncPreview({
+          catalogue: [],
+          available: [],
+          action: 'paused',
+          reason: 'No allowed channel models are available',
+        })
+      )
+    const { onSave } = renderPanel(
+      monitorState([{ ...relation, model_sync: active }])
+    )
+    const dialog = await openModelSync(user)
+    await user.click(dialog.getByRole('button', { name: 'Clear selection' }))
+    expect(
+      dialog.getByText(/An empty allowlist can pause the channel/)
+    ).toBeVisible()
+    await user.click(dialog.getByRole('button', { name: 'Preview changes' }))
+    expect(await dialog.findByText('Paused')).toBeVisible()
+    expect(dialog.getByText('No models to remove')).toBeVisible()
+    expect(
+      dialog.queryByText('Model changes could not be verified.')
+    ).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bindings: [
+            { ...relation, model_sync: { ...active, allowed_models: [] } },
+          ],
+        })
+      )
+    )
+  })
+
+  test('leaving allowlist mode can retry a failed preview and acknowledge unverified changes', async () => {
+    const user = userEvent.setup()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce(
+        modelSyncPreview({ catalogue: [], available: null })
+      )
+      .mockResolvedValueOnce({
+        data: {
+          success: false,
+          message: 'The model synchronization policy was not found',
+        },
+      })
+      .mockResolvedValueOnce(
+        modelSyncPreview({
+          catalogue: [],
+          available: null,
+          action: 'attention',
+          reason: 'Model synchronization requires a verified collection',
+        })
+      )
+    const { onSave } = renderPanel(
+      monitorState([
+        {
+          ...relation,
+          model_sync: { ...policy, allowed_models: [unavailableModel] },
+        },
+      ])
+    )
+    const dialog = await openModelSync(user)
+    expect(
+      await dialog.findByText('No group models were captured.')
+    ).toBeVisible()
+    expect(dialog.getByText(unavailableModel)).toBeVisible()
+    expect(
+      dialog.queryByTitle('Temporarily unavailable')
+    ).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('combobox', { name: 'Model scope' }))
+    await user.click(
+      screen.getByRole('option', { name: 'All verified upstream models' })
+    )
+    const save = dialog.getByRole('button', { name: 'Save' })
+    await user.click(dialog.getByRole('button', { name: 'Preview changes' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent(
+      'The model synchronization policy was not found'
+    )
+    expect(save).toBeDisabled()
+    await user.click(dialog.getByRole('button', { name: 'Retry preview' }))
+    expect(
+      await dialog.findByText('Model changes could not be verified.')
+    ).toBeVisible()
+    expect(dialog.queryByText('Would remove')).not.toBeInTheDocument()
+    expect(save).toBeDisabled()
+    const acknowledge = dialog.getByRole('checkbox', {
+      name: 'Save this scope with model changes still unverified.',
+    })
+    acknowledge.focus()
+    await user.keyboard(' ')
+    expect(acknowledge).toBeChecked()
+    expect(post.mock.lastCall?.[1]).toEqual(previewRequest)
+    await user.click(save)
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ bindings: [selected] })
       )
     )
   })

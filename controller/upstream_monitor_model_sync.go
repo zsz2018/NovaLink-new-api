@@ -4,8 +4,10 @@ import (
 	"context"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
 )
 
 // This task is independent of the channel page's existing update checks.
@@ -18,14 +20,29 @@ func (monitorModelSyncHandler) Enabled() bool {
 func (monitorModelSyncHandler) Interval() time.Duration { return 15 * time.Second }
 func (monitorModelSyncHandler) NewPayload() any         { return nil }
 func (monitorModelSyncHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	err := service.RunMonitorModelSync(ctx, fetchMonitorChannelModels, func(channel *model.Channel, upstream []string) ([]string, []string) {
-		return collectPendingUpstreamModelChangesFromModels(channel.GetModels(), upstream, channel.GetOtherSettings().UpstreamModelUpdateIgnoredModels, normalizeChannelModelMapping(channel))
-	})
+	err := service.RunMonitorModelSync(ctx, fetchMonitorChannelModels, diffMonitorChannelModels)
 	status := model.SystemTaskStatusSucceeded
 	if err != nil {
 		status = model.SystemTaskStatusFailed
 	}
 	finishSystemTaskHandler(task, runnerID, status, nil, err)
+}
+
+func PreviewUpstreamMonitorModelSync(c *gin.Context) {
+	var request service.MonitorModelSyncPreviewRequest
+	if !monitorBind(c, &request) {
+		return
+	}
+	preview, err := service.PreviewMonitorModelSync(c.Request.Context(), request, fetchMonitorChannelModels, diffMonitorChannelModels)
+	if err != nil {
+		monitorError(c, err)
+		return
+	}
+	common.ApiSuccess(c, preview)
+}
+
+func diffMonitorChannelModels(channel *model.Channel, upstream []string) ([]string, []string) {
+	return collectPendingUpstreamModelChangesFromModels(channel.GetModels(), upstream, channel.GetOtherSettings().UpstreamModelUpdateIgnoredModels, normalizeChannelModelMapping(channel))
 }
 
 func fetchMonitorChannelModels(ctx context.Context, channel *model.Channel) ([]string, error) {

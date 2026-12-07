@@ -37,7 +37,7 @@ func MonitorState() (map[string]any, error) {
 		channelRows = append(channelRows, map[string]any{
 			"id": channel.Id, "name": channel.Name, "group": channel.Group, "models": channel.Models,
 			"model_mapping": channel.ModelMapping, "status": channel.Status, "model_sync_single_key": !channel.ChannelInfo.IsMultiKey,
-			"model_sync_paused": channel.Status == common.ChannelStatusAutoDisabled && channel.GetOtherInfo()["status_reason"] == model.ChannelStatusReasonMonitorModelSync,
+			"model_sync_paused": channel.PausedByMonitorModelSync(),
 		})
 	}
 	snapshotRows := make([]map[string]any, 0, len(snapshots))

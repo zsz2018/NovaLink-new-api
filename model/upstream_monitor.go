@@ -1,8 +1,22 @@
 package model
 
-import "gorm.io/gorm"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
 
-const ChannelStatusReasonMonitorModelSync = "Upstream monitor confirmed an empty model list"
+const (
+	ChannelStatusReasonMonitorModelSync = "Upstream monitor confirmed an empty model list"
+	ChannelStatusReasonMonitorAllowlist = "No allowed channel models are available"
+)
+
+func (channel *Channel) PausedByMonitorModelSync() bool {
+	if channel.Status != common.ChannelStatusAutoDisabled {
+		return false
+	}
+	reason := channel.GetOtherInfo()["status_reason"]
+	return reason == ChannelStatusReasonMonitorModelSync || reason == ChannelStatusReasonMonitorAllowlist
+}
 
 // LockMonitorSyncChannel holds the channel row through the routing and audit writes.
 // The monitor transaction acquires SQLite's writer lock by claiming the job first.

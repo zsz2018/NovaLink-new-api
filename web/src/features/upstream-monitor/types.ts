@@ -174,6 +174,24 @@ export interface MonitorModelSyncPolicy {
   token_id: string
   enabled: boolean
   auto_rebind: boolean
+  allowed_models?: string[]
+}
+export type MonitorModelSyncSettings = Pick<
+  MonitorModelSyncPolicy,
+  'enabled' | 'auto_rebind' | 'allowed_models'
+>
+export type MonitorModelSyncPreviewRequest = MonitorModelSyncSettings & {
+  version: number
+  policy_id: string
+}
+export interface MonitorModelSyncPreview {
+  group: string
+  catalogue: string[]
+  available: string[] | null
+  added: string[]
+  removed: string[]
+  action: string
+  reason: string
 }
 export interface MonitorModelSyncEvent {
   id: number

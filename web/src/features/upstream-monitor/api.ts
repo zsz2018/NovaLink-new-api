@@ -6,6 +6,8 @@ import type {
   MonitorConfig,
   MonitorJob,
   MonitorJobDetail,
+  MonitorModelSyncPreview,
+  MonitorModelSyncPreviewRequest,
   MonitorProfitDetail,
   MonitorProfitDetailRequest,
   MonitorState,
@@ -38,6 +40,17 @@ export async function getMonitorProfitDetail(
     success: boolean
     data: MonitorProfitDetail
   }>(`${base}/profit/detail`, { params: request })
+  return requireServerSuccess(response.data).data
+}
+
+export async function previewMonitorModelSync(
+  request: MonitorModelSyncPreviewRequest,
+  signal?: AbortSignal
+): Promise<MonitorModelSyncPreview> {
+  const response = await api.post<{
+    success: boolean
+    data: MonitorModelSyncPreview
+  }>(`${base}/model_sync/preview`, request, { signal })
   return requireServerSuccess(response.data).data
 }
 
