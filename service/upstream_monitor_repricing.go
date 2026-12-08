@@ -20,6 +20,12 @@ const (
 	monitorRepricingRatioPlaces = 6
 )
 
+var monitorMissingLocalPriceReasons = []string{
+	"Local model pricing is not configured",
+	"Configure an input price before converting this model.",
+	"Local model expression is missing",
+}
+
 type monitorRepricingQuote struct {
 	Quote      *MonitorModelPrice `json:"quote,omitempty"`
 	GroupRatio *float64           `json:"group_ratio,omitempty"`
@@ -157,6 +163,11 @@ func evaluateMonitorRepricing(tx *gorm.DB, config MonitorConfig, jobs []model.Mo
 			IncludeOperating: config.Scenario.IncludeOperatingCosts, CreatedAt: common.GetTimestamp(),
 		}
 		changes := monitorQuoteChanges(currentRows, group, current, previous, currentData, previousData)
+		event = monitorRepricingCandidate(event, currentRows, previousRows, len(changes) > 0, ambiguous)
+		// The live pricing warning already shows local configuration gaps.
+		if event.Action == "blocked" && slices.Contains(monitorMissingLocalPriceReasons, event.Reason) {
+			continue
+		}
 		if len(changes) > 0 {
 			encoded, err := common.Marshal(changes)
 			if err != nil {
@@ -164,7 +175,6 @@ func evaluateMonitorRepricing(tx *gorm.DB, config MonitorConfig, jobs []model.Mo
 			}
 			event.QuoteChanges = model.LongText(encoded)
 		}
-		event = monitorRepricingCandidate(event, currentRows, previousRows, len(changes) > 0, ambiguous)
 		if event.Action == "raised" || event.Action == "lowered" {
 			candidateRatios := maps.Clone(ratios)
 			var verified []MonitorProfitRow
@@ -368,10 +378,12 @@ func monitorGroupFloor(rows []MonitorProfitRow, group string, threshold float64,
 			}
 			location := monitorLimitingTier{row.LocalModel, tier, row.ChannelID}
 			if !row.Estimated && sample.Status != "ready" {
-				// Only persist known pricing diagnostics, not arbitrary comparison errors.
+				// Only surface known pricing diagnostics, not arbitrary comparison errors.
+				if slices.Contains(monitorMissingLocalPriceReasons, sample.Reason) {
+					return 0, 0, location, errors.New(sample.Reason)
+				}
 				switch sample.Reason {
-				case "Upstream model price is missing", "Upstream request price is unknown", "A required upstream unit price is unknown",
-					"Local model pricing is not configured", "Configure an input price before converting this model.", "Local model expression is missing":
+				case "Upstream model price is missing", "Upstream request price is unknown", "A required upstream unit price is unknown":
 					return 0, 0, location, errors.New(sample.Reason)
 				}
 			}
@@ -409,7 +421,8 @@ func monitorGroupFloor(rows []MonitorProfitRow, group string, threshold float64,
 
 func monitorRepricingHistory() ([]monitorRepricingHistoryRow, error) {
 	var events []model.MonitorRepricingEvent
-	if err := model.DB.Order("created_at desc, id desc").Limit(200).Find(&events).Error; err != nil {
+	if err := model.DB.Where("NOT (action = ? AND reason IN ?)", "blocked", monitorMissingLocalPriceReasons).
+		Order("created_at desc, id desc").Limit(200).Find(&events).Error; err != nil {
 		return nil, err
 	}
 	rows := make([]monitorRepricingHistoryRow, 0, len(events))

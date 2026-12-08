@@ -4076,11 +4076,14 @@ func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing
 		t.Helper()
 		job := model.MonitorJob{ID: id, AccountID: "account", FlowID: "flow", FlowRevision: 1, Mode: "collect", Status: "completed", RepricingPending: pending}
 		require.NoError(t, db.Create(&job).Error)
-		data := MonitorData{AccountID: "42", ExecutionOrigin: "https://upstream.example", Groups: []MonitorGroup{{Name: "standard", Ratio: new(1.0)}}, Models: []MonitorModelPrice{{
-			Name: "repriced", Group: "standard", Currency: "CNY", BillingUnit: "token", IncludesGroup: new(true),
-			TokenUnit: new(1.0), Input: new(0.00001), Output: new(0.0), TierBasis: "context", TierMode: "whole_request",
-			Tiers: []MonitorPriceTier{{InputThreshold: new(int64(1000)), Input: longCost, Output: new(0.0)}},
-		}}}
+		data := MonitorData{AccountID: "42", ExecutionOrigin: "https://upstream.example", Groups: []MonitorGroup{{Name: "standard", Ratio: new(1.0)}}, Models: []MonitorModelPrice{
+			{
+				Name: "repriced", Group: "standard", Currency: "CNY", BillingUnit: "token", IncludesGroup: new(true),
+				TokenUnit: new(1.0), Input: new(0.00001), Output: new(0.0), TierBasis: "context", TierMode: "whole_request",
+				Tiers: []MonitorPriceTier{{InputThreshold: new(int64(1000)), Input: longCost, Output: new(0.0)}},
+			},
+			{Name: "unpriced", Group: "standard", Currency: "CNY", BillingUnit: "token", IncludesGroup: new(true), TokenUnit: new(1.0), Input: new(0.00001), Output: new(0.0)},
+		}}
 		encoded, err := common.Marshal(data)
 		require.NoError(t, err)
 		require.NoError(t, db.Create(&model.MonitorSnapshot{ID: id, JobID: id, AccountID: "account", Confirmed: true, Complete: true, CreatedAt: at, Data: model.LongText(encoded)}).Error)
@@ -4129,6 +4132,33 @@ func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing
 	assert.Equal(t, "long / context > 1000", history[blocked].LimitingTier)
 	assert.Equal(t, restoredRatio, history[blocked].NewRatio)
 	assert.Equal(t, restoredRatio, ratio_setting.GetGroupRatio("repricing"))
+
+	// Local pricing gaps belong to the live warning even when an upstream quote changes.
+	const missingInputPrice = "Configure an input price before converting this model."
+	require.NoError(t, db.Create(&model.Ability{Group: channel.Group, Model: "unpriced", ChannelId: channel.Id, Enabled: true}).Error)
+	require.NoError(t, db.Create(&model.MonitorRepricingEvent{
+		ID: "old-local-gap", DecisionKey: "old-local-gap", Group: channel.Group,
+		Action: "blocked", Reason: missingInputPrice, OldRatio: restoredRatio, NewRatio: restoredRatio,
+	}).Error)
+	capture("local-gap", 7, new(0.06*0.92/1001), true)
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	capture("local-gap-repeat", 8, new(0.06*0.92/1001), true)
+	require.NoError(t, runMonitorRepricing(t.Context()))
+	state, err := MonitorState()
+	require.NoError(t, err)
+	require.Len(t, state["repricing_history"], 4)
+	var eventCount int64
+	require.NoError(t, db.Model(&model.MonitorRepricingEvent{}).Count(&eventCount).Error)
+	assert.EqualValues(t, 5, eventCount, "new captures do not persist a local pricing warning")
+	rows := state["profit_rows"].([]MonitorProfitRow)
+	unpriced := slices.IndexFunc(rows, func(row MonitorProfitRow) bool { return row.LocalModel == "unpriced" })
+	require.NotEqual(t, -1, unpriced)
+	assert.Equal(t, "pending", rows[unpriced].Status)
+	assert.Equal(t, missingInputPrice, rows[unpriced].Reason)
+	assert.Equal(t, restoredRatio, ratio_setting.GetGroupRatio("repricing"))
+	var pendingCount int64
+	require.NoError(t, db.Model(&model.MonitorJob{}).Where("repricing_pending = ?", true).Count(&pendingCount).Error)
+	assert.Zero(t, pendingCount)
 	var notices []model.MonitorAnnouncement
 	require.NoError(t, db.Find(&notices).Error)
 	require.Len(t, notices, 3)
