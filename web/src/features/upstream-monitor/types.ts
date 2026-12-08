@@ -560,14 +560,30 @@ interface MonitorRepricingQuote {
   group_ratio?: number
 }
 
+export interface MonitorSyncRetentionRule {
+  mode: 'age' | 'count'
+  value: number
+}
+
+export interface MonitorSyncRetention extends MonitorSyncRetentionRule {
+  automatic: boolean
+}
+
+export interface MonitorHistoryPage<T> {
+  page: number
+  page_size: number
+  total: number
+  items: T[]
+}
+
 export interface MonitorState {
   official_catalogs?: MonitorOfficialCatalog[]
   official_catalog_latest_version?: string
   config: MonitorConfig
   devices: MonitorDevice[]
-  jobs: MonitorJob[]
+  has_active_jobs: boolean
   snapshots: MonitorSnapshot[]
-  model_sync_events?: MonitorModelSyncEvent[]
+  model_sync_latest?: MonitorModelSyncEvent[]
   repricing_history?: MonitorRepricingEvent[]
   model_sync_confirmations?: Record<string, boolean>
   channels: {

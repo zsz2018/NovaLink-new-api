@@ -1535,4 +1535,8 @@ export const STATIC_I18N_KEYS = [
   'invalid reward action',
   'reward participant is disabled or unavailable',
   'reward participant is risk blocked',
+  // Model sync retention API and form validation.
+  'Invalid model sync history retention rule',
+  'Enter a whole number',
+  'Value is outside the allowed range',
 ] as const

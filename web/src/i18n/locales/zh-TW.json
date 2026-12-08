@@ -9947,6 +9947,22 @@
     "Near daily limit": "接近每日限額",
     "Daily limit remaining": "今日剩餘額度",
     "Subscription plan is not available": "訂閱方案無法使用",
-    "Continue payment": "繼續付款"
+    "Continue payment": "繼續付款",
+    "History cleanup": "歷史清理",
+    "Model sync history cleanup": "清理模型同步歷史",
+    "The latest record for each configured sync policy is always kept.": "每個已設定的同步策略一律保留最新一筆記錄。",
+    "{{total}} model sync records deleted": "已清理 {{total}} 筆模型同步記錄",
+    "Delete model sync records older than {{total}} days.": "刪除超過 {{total}} 天的模型同步記錄",
+    "Keep the newest {{total}} model sync records.": "保留最新 {{total}} 筆模型同步記錄",
+    "Automatic history cleanup": "自動清理歷史",
+    "Retention rule": "保留規則",
+    "By age": "按保留天數",
+    "By record count": "按記錄筆數",
+    "Records to keep": "保留筆數",
+    "Clean up now": "立即清理",
+    "Save the automatic history cleanup rule?": "儲存自動清理規則？",
+    "Clean up model sync history?": "確認清理模型同步歷史？",
+    "Value is outside the allowed range": "數值超出允許範圍",
+    "Invalid model sync history retention rule": "模型同步歷史保留規則無效"
   }
 }

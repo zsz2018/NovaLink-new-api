@@ -3,6 +3,7 @@ package model
 import (
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -31,6 +32,42 @@ func LockMonitorConfiguration(tx *gorm.DB) (MonitorConfiguration, error) {
 	var stored MonitorConfiguration
 	err := lockForUpdate(tx).First(&stored, 1).Error
 	return stored, err
+}
+
+// The retention singleton shares the table with the monitor configuration
+// (ID 1), which owns the version used by browser executions and model sync.
+const monitorModelSyncRetentionID = 2
+
+func ReadMonitorModelSyncRetention(db *gorm.DB) (string, error) {
+	var row MonitorConfiguration
+	err := db.Where("id = ?", monitorModelSyncRetentionID).Select("content").Limit(1).Find(&row).Error
+	return string(row.Content), err
+}
+
+func SaveMonitorModelSyncRetention(db *gorm.DB, value string) error {
+	return db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"content"}),
+	}).Create(&MonitorConfiguration{ID: monitorModelSyncRetentionID, Content: LongText(value)}).Error
+}
+
+// LockMonitorModelSyncRetention serializes settings writes and cleanup. The
+// insert also acquires SQLite's writer lock before cleanup reads configuration.
+func LockMonitorModelSyncRetention(tx *gorm.DB) (string, error) {
+	row := MonitorConfiguration{ID: monitorModelSyncRetentionID}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return "", err
+	}
+	return ReadMonitorModelSyncRetention(lockForUpdate(tx))
+}
+
+// CreateMonitorConfiguration shares the retention lock with cleanup because a
+// first configuration has no existing row for cleanup to lock yet.
+func CreateMonitorConfiguration(tx *gorm.DB, config *MonitorConfiguration) error {
+	if _, err := LockMonitorModelSyncRetention(tx); err != nil {
+		return err
+	}
+	return tx.Create(config).Error
 }
 
 // QueueMonitorChannelRefresh publishes routing changes in the same transaction.

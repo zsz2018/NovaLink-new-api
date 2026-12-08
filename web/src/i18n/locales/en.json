@@ -9947,6 +9947,22 @@
     "Near daily limit": "Near daily limit",
     "Daily limit remaining": "Daily limit remaining",
     "Subscription plan is not available": "Subscription plan is not available",
-    "Continue payment": "Continue payment"
+    "Continue payment": "Continue payment",
+    "History cleanup": "History cleanup",
+    "Model sync history cleanup": "Model sync history cleanup",
+    "The latest record for each configured sync policy is always kept.": "The latest record for each configured sync policy is always kept.",
+    "{{total}} model sync records deleted": "{{total}} model sync records deleted",
+    "Delete model sync records older than {{total}} days.": "Delete model sync records older than {{total}} days.",
+    "Keep the newest {{total}} model sync records.": "Keep the newest {{total}} model sync records.",
+    "Automatic history cleanup": "Automatic history cleanup",
+    "Retention rule": "Retention rule",
+    "By age": "By age",
+    "By record count": "By record count",
+    "Records to keep": "Records to keep",
+    "Clean up now": "Clean up now",
+    "Save the automatic history cleanup rule?": "Save the automatic history cleanup rule?",
+    "Clean up model sync history?": "Clean up model sync history?",
+    "Value is outside the allowed range": "Value is outside the allowed range",
+    "Invalid model sync history retention rule": "Invalid model sync history retention rule"
   }
 }

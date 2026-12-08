@@ -82,7 +82,7 @@ export function BindingsPanel(props: {
   const relationships = monitorBindingRelationships(config.bindings)
   const conflicts = monitorBindingConflicts(config.bindings)
   const latestChecks = new Map<string, MonitorModelSyncEvent>()
-  for (const event of props.state.model_sync_events ?? []) {
+  for (const event of props.state.model_sync_latest ?? []) {
     const last = latestChecks.get(event.policy_id)
     if (
       !last ||

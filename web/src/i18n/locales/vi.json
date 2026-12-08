@@ -9947,6 +9947,22 @@
     "Near daily limit": "Gần đạt hạn mức ngày",
     "Daily limit remaining": "Hạn mức còn lại hôm nay",
     "Subscription plan is not available": "Gói đăng ký không khả dụng",
-    "Continue payment": "Tiếp tục thanh toán"
+    "Continue payment": "Tiếp tục thanh toán",
+    "History cleanup": "Dọn dẹp lịch sử",
+    "Model sync history cleanup": "Dọn dẹp lịch sử đồng bộ mô hình",
+    "The latest record for each configured sync policy is always kept.": "Luôn giữ lại bản ghi mới nhất của mỗi quy tắc đồng bộ đã cấu hình.",
+    "{{total}} model sync records deleted": "Đã xóa {{total}} bản ghi đồng bộ mô hình",
+    "Delete model sync records older than {{total}} days.": "Xóa bản ghi đồng bộ mô hình cũ hơn {{total}} ngày",
+    "Keep the newest {{total}} model sync records.": "Giữ {{total}} bản ghi đồng bộ mô hình mới nhất",
+    "Automatic history cleanup": "Tự động dọn dẹp lịch sử",
+    "Retention rule": "Quy tắc lưu giữ",
+    "By age": "Theo số ngày lưu giữ",
+    "By record count": "Theo số lượng bản ghi",
+    "Records to keep": "Số bản ghi cần giữ",
+    "Clean up now": "Dọn dẹp ngay",
+    "Save the automatic history cleanup rule?": "Lưu quy tắc dọn dẹp tự động?",
+    "Clean up model sync history?": "Dọn dẹp lịch sử đồng bộ mô hình?",
+    "Value is outside the allowed range": "Giá trị nằm ngoài phạm vi cho phép",
+    "Invalid model sync history retention rule": "Quy tắc lưu giữ lịch sử đồng bộ mô hình không hợp lệ"
   }
 }

@@ -93,7 +93,7 @@ const state: MonitorState = {
       revoked_at: 0,
     },
   ],
-  jobs: [],
+  has_active_jobs: false,
   snapshots: [],
   channels: [],
   groups: {},

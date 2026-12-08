@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createInstance } from 'i18next'
+import i18next, { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -18,6 +18,29 @@ import type {
   MonitorModelSyncPreview,
   MonitorState,
 } from '../types'
+
+function renderHistory(
+  state: MonitorState,
+  items: MonitorModelSyncEvent[],
+  translations = i18next
+) {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { page: 1, page_size: 20, total: items.length, items },
+    },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={client}>
+      <I18nextProvider i18n={translations}>
+        <ModelSyncHistory state={state} onJob={vi.fn()} onSnapshot={vi.fn()} />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+}
 
 const policy: MonitorModelSyncPolicy = {
   id: 'original-policy',
@@ -151,7 +174,7 @@ function monitorState(bindings: MonitorBinding[] = [selected]): MonitorState {
         expires_at: 9999999999,
       },
     ],
-    jobs: [],
+    has_active_jobs: false,
     groups: {},
     profit_rows: [],
     model_sync_confirmations: { [policy.id]: true },
@@ -513,10 +536,10 @@ describe('channel model sync', () => {
     }
     update({
       ...state,
-      model_sync_events: [{ ...event, policy_id: 'old-policy' }],
+      model_sync_latest: [{ ...event, policy_id: 'old-policy' }],
     })
     expect(empty).toBeVisible()
-    update({ ...state, model_sync_events: [event] })
+    update({ ...state, model_sync_latest: [event] })
     expect(empty).not.toBeInTheDocument()
     expect(
       screen.queryByText(/Unchanged|Channel models are current/)
@@ -525,7 +548,7 @@ describe('channel model sync', () => {
 
     update({
       ...state,
-      model_sync_events: [
+      model_sync_latest: [
         { ...event, reason: 'Backup collection is detection-only' },
       ],
     })
@@ -945,7 +968,7 @@ describe('channel model sync', () => {
     expect(screen.getByRole('cell', { name: 'new-group' })).toBeVisible()
   })
 
-  test('history orders checks by recency and shows source differences alongside routing changes', async () => {
+  test('history shows captured-source differences alongside routing changes', async () => {
     const user = userEvent.setup()
     const state = monitorState()
     const event: MonitorModelSyncEvent = {
@@ -967,45 +990,35 @@ describe('channel model sync', () => {
       inventory_difference: { captured_only: ['square-only-model'] },
       created_at: 1700000001,
     }
-    render(
-      <ModelSyncHistory
-        state={{
-          ...state,
-          model_sync_events: [
-            {
-              ...event,
-              id: 4,
-              created_at: 1699999999,
-              action: 'attention',
-              reason:
-                'The channel model list disagrees with the captured group',
-              previous_group: event.observed_group,
-              status_before: event.status_after,
-              added: [],
-              removed: [],
-              inventory_difference: { api_only: ['api-only-model'] },
-            },
-            { ...event, id: 1, created_at: 1700000000, action: 'detected' },
-            event,
-            {
-              ...event,
-              id: 3,
-              created_at: 1700000002,
-              action: 'unchanged',
-              reason: 'Backup collection is detection-only',
-              observed_group: event.previous_group,
-              status_after: event.status_before,
-              added: [],
-              removed: [],
-              inventory_difference: undefined,
-            },
-          ],
-        }}
-        onJob={vi.fn()}
-        onSnapshot={vi.fn()}
-      />
-    )
-    const history = screen.getByRole('table')
+    renderHistory(state, [
+      {
+        ...event,
+        id: 3,
+        created_at: 1700000002,
+        action: 'unchanged',
+        reason: 'Backup collection is detection-only',
+        observed_group: event.previous_group,
+        status_after: event.status_before,
+        added: [],
+        removed: [],
+        inventory_difference: undefined,
+      },
+      event,
+      { ...event, id: 1, created_at: 1700000000, action: 'detected' },
+      {
+        ...event,
+        id: 4,
+        created_at: 1699999999,
+        action: 'attention',
+        reason: 'The channel model list disagrees with the captured group',
+        previous_group: event.observed_group,
+        status_before: event.status_after,
+        added: [],
+        removed: [],
+        inventory_difference: { api_only: ['api-only-model'] },
+      },
+    ])
+    const history = await screen.findByRole('table')
     expect(
       screen.queryByRole('button', { name: 'Edit' })
     ).not.toBeInTheDocument()
@@ -1055,7 +1068,7 @@ describe('channel model sync', () => {
     }
   })
 
-  test('history keeps the full account and policy IDs on separate unwrapped lines', () => {
+  test('history keeps the full account and policy IDs on separate unwrapped lines', async () => {
     const state = monitorState()
     const accountID = '95c94ea2-ae50-4336-9419-cf833f60f7a7'
     const policyID = '02b68183-81d9-4bf9-8c81-a4dad4b5208a'
@@ -1063,7 +1076,7 @@ describe('channel model sync', () => {
       ...account,
       id: accountID,
     }))
-    state.model_sync_events = [
+    renderHistory(state, [
       {
         id: 1,
         policy_id: policyID,
@@ -1082,11 +1095,10 @@ describe('channel model sync', () => {
         removed: [],
         created_at: 1700000000,
       },
-    ]
-    render(
-      <ModelSyncHistory state={state} onJob={vi.fn()} onSnapshot={vi.fn()} />
-    )
-    const cell = screen.getByRole('cell', { name: /Dedicated.*Shop account/ })
+    ])
+    const cell = await screen.findByRole('cell', {
+      name: /Dedicated.*Shop account/,
+    })
     expect(within(cell).getByText(`Shop account (${accountID})`)).toBeVisible()
     const policyLine = within(cell).getByText(`Policy ID: ${policyID}`)
     expect(policyLine).toBeVisible()
@@ -1101,40 +1113,33 @@ describe('channel model sync', () => {
       nsSeparator: false,
       resources: { zhCN: zh },
     })
-    render(
-      <I18nextProvider i18n={translations}>
-        <ModelSyncHistory
-          state={{
-            ...monitorState([selected, alternative]),
-            model_sync_events: [
-              {
-                id: 1,
-                policy_id: policy.id,
-                channel_id: 1,
-                account_id: 'account',
-                token_id: '42',
-                snapshot_id: 'snapshot',
-                job_id: 'job',
-                previous_group: 'group-a',
-                observed_group: '',
-                status_before: 1,
-                status_after: 1,
-                action: 'attention',
-                reason:
-                  'A channel can only be bound to one upstream account and group',
-                added: [],
-                removed: [],
-                created_at: 1700000000,
-              },
-            ],
-          }}
-          onJob={vi.fn()}
-          onSnapshot={vi.fn()}
-        />
-      </I18nextProvider>
+    renderHistory(
+      monitorState([selected, alternative]),
+      [
+        {
+          id: 1,
+          policy_id: policy.id,
+          channel_id: 1,
+          account_id: 'account',
+          token_id: '42',
+          snapshot_id: 'snapshot',
+          job_id: 'job',
+          previous_group: 'group-a',
+          observed_group: '',
+          status_before: 1,
+          status_after: 1,
+          action: 'attention',
+          reason:
+            'A channel can only be bound to one upstream account and group',
+          added: [],
+          removed: [],
+          created_at: 1700000000,
+        },
+      ],
+      translations
     )
     expect(
-      screen.getByText('一个渠道只能绑定一个上游账号及其分组')
+      await screen.findByText('一个渠道只能绑定一个上游账号及其分组')
     ).toBeVisible()
   })
 

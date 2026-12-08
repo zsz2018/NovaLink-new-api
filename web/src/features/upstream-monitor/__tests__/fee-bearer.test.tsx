@@ -53,7 +53,7 @@ const config: MonitorConfig = {
 const state: MonitorState = {
   config,
   devices: [],
-  jobs: [],
+  has_active_jobs: false,
   snapshots: [],
   channels: [],
   groups: {},

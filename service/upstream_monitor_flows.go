@@ -428,7 +428,7 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 			return err
 		}
 		if expectedVersion == 0 {
-			if err := tx.Create(&model.MonitorConfiguration{ID: 1, Version: config.Version, Content: model.LongText(encoded)}).Error; err != nil {
+			if err := model.CreateMonitorConfiguration(tx, &model.MonitorConfiguration{ID: 1, Version: config.Version, Content: model.LongText(encoded)}); err != nil {
 				return ErrMonitorConflict
 			}
 		} else {

@@ -315,9 +315,6 @@ function RepricingHistory(props: {
   const events = (props.state.repricing_history ?? [])
     .filter((event) => event.group === props.group)
     .sort((left, right) => right.created_at - left.created_at)
-  const snapshots = new Set(
-    props.state.snapshots.map((snapshot) => snapshot.id)
-  )
   const title = t('Group repricing history')
   const actions = {
     raised: t('Raised'),
@@ -493,7 +490,7 @@ function RepricingHistory(props: {
                         variant='outline'
                         size='sm'
                         className='block h-auto whitespace-normal'
-                        disabled={props.disabled || !snapshots.has(id)}
+                        disabled={props.disabled}
                         onClick={() => props.onSnapshot(id)}
                       >
                         {label}

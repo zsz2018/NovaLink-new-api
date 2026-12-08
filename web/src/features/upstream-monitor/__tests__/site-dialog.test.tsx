@@ -251,7 +251,7 @@ test('site rows display a configured backup below its primary and omit the label
           ],
         },
         devices: [],
-        jobs: [],
+        has_active_jobs: false,
         snapshots: [],
         channels: [],
         groups: {},

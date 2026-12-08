@@ -1,8 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import en from '@/i18n/locales/en.json'
 import fr from '@/i18n/locales/fr.json'
@@ -12,11 +13,14 @@ import viLocale from '@/i18n/locales/vi.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 import zh from '@/i18n/locales/zh.json'
 import { STATIC_I18N_KEYS } from '@/i18n/static-keys'
+import { api } from '@/lib/api'
 
 import { JobsPanel } from '../components/jobs-panel'
 import { SnapshotReview } from '../components/snapshot-review'
 import { formatMonitorMessage } from '../lib/task-messages'
 import type { MonitorSnapshot } from '../types'
+
+afterEach(() => vi.restoreAllMocks())
 
 const snapshot: MonitorSnapshot = {
   id: 'snapshot',
@@ -294,46 +298,35 @@ describe('structured collection result', () => {
 
   test.each(['available', 'partial', 'unavailable'] as const)(
     'snapshot list shows factual pricing status %s without estimate badges',
-    (pricingStatus) => {
-      render(
-        <JobsPanel
-          state={{
-            config: {
-              version: 1,
-              sites: [],
-              accounts: [],
-              flows: [],
-              bindings: [],
-              scenario: {
-                currency: 'USD',
-                usd_exchange: 1,
-                input_tokens: 1000,
-                output_tokens: 100,
-                cache_read: 0,
-                cache_write: 0,
-                requests: 1,
-                revenue_factor: 1,
-                fee_rate: 0,
-                fee_bearer: 'self',
-                user_group: '',
-              },
-            },
-            devices: [],
-            jobs: [],
-            channels: [],
-            groups: {},
-            profit_rows: [],
-            key_ready: true,
-            snapshots: [
+    async (pricingStatus) => {
+      vi.spyOn(api, 'get').mockImplementation(async (url) => {
+        const items = url.endsWith('/snapshots')
+          ? [
               {
                 ...snapshot,
                 data: { ...snapshot.data, pricing_status: pricingStatus },
               },
-            ],
-          }}
-          onJob={vi.fn()}
-          onSnapshot={vi.fn()}
-        />
+            ]
+          : []
+        return {
+          data: {
+            success: true,
+            data: { page: 1, page_size: 20, total: items.length, items },
+          },
+        }
+      })
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      const { unmount } = render(
+        <QueryClientProvider client={client}>
+          <JobsPanel
+            accounts={[]}
+            hasActiveJobs={false}
+            onJob={vi.fn()}
+            onSnapshot={vi.fn()}
+          />
+        </QueryClientProvider>
       )
       const labels = {
         available: 'Captured quotes available',
@@ -341,10 +334,12 @@ describe('structured collection result', () => {
         unavailable:
           'Account, balance and ratios collected; no quotes captured.',
       }
-      expect(screen.getByText(labels[pricingStatus])).toBeVisible()
+      expect(await screen.findByText(labels[pricingStatus])).toBeVisible()
       expect(
         screen.queryByText(/Official price estimate/)
       ).not.toBeInTheDocument()
+      unmount()
+      client.clear()
     }
   )
 

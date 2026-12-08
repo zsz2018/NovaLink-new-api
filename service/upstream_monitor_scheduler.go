@@ -25,7 +25,30 @@ func (monitorSystemHandler) Run(ctx context.Context, task *model.SystemTask, run
 	_ = model.FinishSystemTask(task.TaskID, runnerID, status, nil, message)
 }
 
-func init() { RegisterSystemTaskHandler(monitorSystemHandler{}) }
+type monitorModelSyncRetentionHandler struct{}
+
+func (monitorModelSyncRetentionHandler) Type() string            { return "upstream_monitor_model_sync_retention" }
+func (monitorModelSyncRetentionHandler) Interval() time.Duration { return time.Hour }
+func (monitorModelSyncRetentionHandler) NewPayload() any         { return nil }
+
+func (monitorModelSyncRetentionHandler) Enabled() bool {
+	settings, err := GetMonitorModelSyncRetention(context.Background())
+	return err == nil && settings.Automatic
+}
+
+func (monitorModelSyncRetentionHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	deleted, err := cleanupMonitorModelSyncHistory(ctx, nil, time.Now())
+	if err != nil {
+		_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusFailed, nil, err.Error())
+		return
+	}
+	_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, map[string]int64{"deleted": deleted}, "")
+}
+
+func init() {
+	RegisterSystemTaskHandler(monitorSystemHandler{})
+	RegisterSystemTaskHandler(monitorModelSyncRetentionHandler{})
+}
 
 func runMonitorScheduler(ctx context.Context) error {
 	if err := model.DB.Model(&model.MonitorJob{}).Where("status IN ? AND lease_until > 0 AND lease_until < ?", []string{"running", "awaiting_user"}, common.GetTimestamp()).Updates(map[string]any{"status": "failed", "message": "Browser lease expired", "lease_hash": "", "updated_at": common.GetTimestamp()}).Error; err != nil {

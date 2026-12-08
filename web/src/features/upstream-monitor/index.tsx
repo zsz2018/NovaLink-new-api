@@ -23,7 +23,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 
-import { getMonitorState, monitorQueryKey, saveMonitorConfig } from './api'
+import {
+  getMonitorState,
+  monitorHistoryQueryKey,
+  monitorQueryKey,
+  saveMonitorConfig,
+} from './api'
 import { BindingDialog } from './components/binding-dialog'
 import { BindingsPanel } from './components/bindings-panel'
 import { DevicesPanel } from './components/devices-panel'
@@ -36,8 +41,7 @@ import { ProfitPanel } from './components/profit-panel'
 import { RunDialog } from './components/run-dialog'
 import { SettingsPanel } from './components/settings-panel'
 import { SitesPanel } from './components/sites-panel'
-import { SnapshotReview } from './components/snapshot-review'
-import { monitorJobActive } from './lib/jobs'
+import { SnapshotDetail } from './components/snapshot-review'
 import type { MonitorAccount, MonitorConfig, MonitorFlow } from './types'
 
 export function UpstreamMonitor() {
@@ -55,7 +59,7 @@ export function UpstreamMonitor() {
     queryKey: monitorQueryKey,
     queryFn: getMonitorState,
     refetchInterval: (current) =>
-      current.state.data?.jobs.some(monitorJobActive) ? 4000 : 15000,
+      current.state.data?.has_active_jobs ? 4000 : 15000,
   })
   const state = query.data
   const save = async (config: MonitorConfig) => {
@@ -70,7 +74,15 @@ export function UpstreamMonitor() {
     await client.invalidateQueries({ queryKey: monitorQueryKey })
     toast.success(t('Upstream monitor configuration saved'))
   }
-  const snapshot = state?.snapshots.find((item) => item.id === snapshotID)
+  const refresh = async () => {
+    await Promise.all([
+      query.refetch(),
+      client.refetchQueries({
+        queryKey: monitorHistoryQueryKey,
+        type: 'active',
+      }),
+    ])
+  }
   return (
     <>
       <SectionPageLayout fixedContent>
@@ -81,7 +93,7 @@ export function UpstreamMonitor() {
           <Button
             variant='outline'
             disabled={query.isFetching}
-            onClick={() => void query.refetch()}
+            onClick={() => void refresh()}
           >
             <RefreshCw className={query.isFetching ? 'animate-spin' : ''} />
             {t('Refresh')}
@@ -188,7 +200,8 @@ export function UpstreamMonitor() {
                   className='min-h-0 flex-1 overflow-y-auto pt-3'
                 >
                   <JobsPanel
-                    state={state}
+                    accounts={state.config.accounts}
+                    hasActiveJobs={state.has_active_jobs}
                     onJob={setJobID}
                     onSnapshot={setSnapshotID}
                   />
@@ -259,10 +272,10 @@ export function UpstreamMonitor() {
           onJobCreated={setJobID}
         />
       )}
-      {snapshot && (
-        <SnapshotReview
-          key={snapshot.id}
-          snapshot={snapshot}
+      {snapshotID && (
+        <SnapshotDetail
+          key={snapshotID}
+          id={snapshotID}
           onClose={() => setSnapshotID('')}
         />
       )}

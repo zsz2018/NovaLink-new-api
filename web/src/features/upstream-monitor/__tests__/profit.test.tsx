@@ -83,7 +83,7 @@ function stateWithRows(rows: MonitorProfitRow[]): MonitorState {
       },
     },
     devices: [],
-    jobs: [],
+    has_active_jobs: false,
     snapshots: [],
     channels: [],
     groups: {},
@@ -505,11 +505,8 @@ describe('group repricing', () => {
       '"group_ratio": 0.6'
     )
     expect(history.queryByText('Other group decision')).not.toBeInTheDocument()
-    expect(
-      history.getByRole('button', { name: 'Previous snapshot' })
-    ).toBeDisabled()
-    await user.click(history.getByRole('button', { name: 'View snapshot' }))
-    expect(onSnapshot).toHaveBeenCalledExactlyOnceWith('current')
+    await user.click(history.getByRole('button', { name: 'Previous snapshot' }))
+    expect(onSnapshot).toHaveBeenCalledExactlyOnceWith('previous')
   })
 })
 
@@ -1023,9 +1020,14 @@ describe('profit comparisons', () => {
 
   test('the model sync tab shows history and opens cost bindings on demand', async () => {
     const user = userEvent.setup()
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: stateWithRows([baseRow]) },
-    })
+    vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data: url.endsWith('/model_sync/history')
+          ? { page: 1, page_size: 20, items: [], total: 0 }
+          : stateWithRows([baseRow]),
+      },
+    }))
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -1039,7 +1041,7 @@ describe('profit comparisons', () => {
         await screen.findByRole('tab', { name: 'Channel model sync' })
       )
       const history = within(screen.getByRole('tabpanel'))
-      expect(history.getByRole('table')).toBeVisible()
+      expect(await history.findByRole('table')).toBeVisible()
       expect(history.getByText('No model sync records yet.')).toBeVisible()
       expect(
         history.queryByRole('columnheader', { name: 'Upstream token ID' })

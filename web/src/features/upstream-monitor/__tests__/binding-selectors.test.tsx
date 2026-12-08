@@ -141,7 +141,7 @@ function state(): MonitorState {
       ]),
     ],
     devices: [],
-    jobs: [],
+    has_active_jobs: false,
     groups: {},
     profit_rows: [],
     key_ready: true,

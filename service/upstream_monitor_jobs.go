@@ -1,7 +1,9 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -380,6 +382,36 @@ func ControlMonitorJob(id, action string) (*model.MonitorJob, error) {
 	return &job, nil
 }
 
+func monitorHistoryPage[T any](page, pageSize int) (common.PageInfo, []T, error) {
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	info := common.PageInfo{Page: max(1, page), PageSize: min(100, pageSize)}
+	items := []T{}
+	// Keep the count and page on the same database snapshot during collection.
+	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		var total int64
+		if err := tx.Model(new(T)).Count(&total).Error; err != nil {
+			return err
+		}
+		info.Total = int(min(total, int64(math.MaxInt)))
+		if info.Total == 0 {
+			info.Page = 1
+			return nil
+		}
+		info.Page = min(info.Page, (info.Total-1)/info.PageSize+1)
+		return tx.Order("created_at desc, id desc").Offset(info.GetStartIdx()).Limit(info.PageSize).Find(&items).Error
+	}, options)
+	return info, items, err
+}
+
+func MonitorJobs(page, pageSize int) (common.PageInfo, error) {
+	info, jobs, err := monitorHistoryPage[model.MonitorJob](page, pageSize)
+	info.Items = jobs
+	return info, err
+}
+
 func MonitorJobDetail(id string) (map[string]any, error) {
 	var job model.MonitorJob
 	if err := model.DB.First(&job, "id = ?", id).Error; err != nil {
@@ -477,6 +509,31 @@ func MonitorRecordEvent(device *model.MonitorDevice, id string, event MonitorJob
 		}
 		return nil
 	})
+}
+
+func MonitorSnapshots(page, pageSize int) (common.PageInfo, error) {
+	info, snapshots, err := monitorHistoryPage[model.MonitorSnapshot](page, pageSize)
+	if err != nil {
+		return common.PageInfo{}, err
+	}
+	info.Items = monitorSnapshotRows(snapshots)
+	return info, nil
+}
+
+func MonitorSnapshotDetail(id string) (map[string]any, error) {
+	var snapshot model.MonitorSnapshot
+	if err := model.DB.First(&snapshot, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return monitorSnapshotResponse(snapshot), nil
+}
+
+func monitorSnapshotRows(snapshots []model.MonitorSnapshot) []map[string]any {
+	rows := make([]map[string]any, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		rows = append(rows, monitorSnapshotResponse(snapshot))
+	}
+	return rows
 }
 
 func monitorSnapshotResponse(snapshot model.MonitorSnapshot) map[string]any {

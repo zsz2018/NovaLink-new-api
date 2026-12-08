@@ -149,6 +149,285 @@ func monitorTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestMonitorHistoryPagination(t *testing.T) {
+	runMonitorDatabaseMatrix(t, verifyMonitorHistoryPagination)
+}
+
+func TestMonitorModelSyncHistoryRetention(t *testing.T) {
+	runMonitorDatabaseMatrix(t, verifyMonitorModelSyncHistoryRetention)
+}
+
+func runMonitorDatabaseMatrix(t *testing.T, verify func(*testing.T, *gorm.DB)) {
+	t.Helper()
+	for _, dialect := range []struct{ name, env string }{
+		{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(dialect.name, func(t *testing.T) {
+			if dialect.env != "" {
+				dsn := os.Getenv(dialect.env)
+				if dsn == "" {
+					t.Skip(dialect.env + " is not configured")
+				}
+				t.Setenv("MONITOR_TEST_DSN", dsn)
+			}
+			t.Setenv("MONITOR_TEST_DIALECT", dialect.name)
+			verify(t, monitorTestDB(t))
+		})
+	}
+}
+
+func verifyMonitorHistoryPagination(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	for _, load := range []func(int, int) (common.PageInfo, error){MonitorJobs, MonitorSnapshots, MonitorModelSyncHistory} {
+		page, err := load(math.MaxInt, -1)
+		require.NoError(t, err)
+		encoded, err := common.Marshal(page)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"page":1,"page_size":20,"total":0,"items":[]}`, string(encoded))
+	}
+
+	config := monitorTestConfig()
+	config.Accounts[0].Password = ""
+	config.Accounts = append(config.Accounts, MonitorAccount{ID: "account-b", SiteID: "site"})
+	config.Bindings = []MonitorBinding{
+		{ID: "a", AccountID: "account", ChannelID: 1, ModelSync: &MonitorModelSyncPolicy{ID: "policy-a"}},
+		{ID: "b", AccountID: "account-b", ChannelID: 2, ModelSync: &MonitorModelSyncPolicy{ID: "policy-b"}},
+	}
+	encodedConfig, err := common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.MonitorConfiguration{ID: 1, Version: 1, Content: model.LongText(encodedConfig)}).Error)
+
+	jobs := []model.MonitorJob{
+		{ID: "job-z-old", CreatedAt: 1, Status: "queued", RecordedSteps: `[{"action":"navigate","url":"https://upstream.example/dashboard"}]`},
+		{ID: "job-a", CreatedAt: 10, Status: "completed"},
+		{ID: "job-b", CreatedAt: 10, Status: "completed"},
+	}
+	require.NoError(t, db.Create(&jobs).Error)
+	const snapshotData = `{"account_id":"42","models":[],"groups":[],"balances":[],"topups":[],"warnings":["missing price"],"pricing_status":"partial"}`
+	snapshots := []model.MonitorSnapshot{
+		{ID: "snap-old", AccountID: "account-b", JobID: "job-z-old", CreatedAt: 1, ConfirmedAt: 2, Confirmed: true, Complete: true, Data: snapshotData},
+		{ID: "snap-a", AccountID: "account", CreatedAt: 10, Confirmed: true, Complete: true, Data: snapshotData},
+		{ID: "snap-b", AccountID: "account", CreatedAt: 10, Confirmed: true, Complete: true, Data: snapshotData},
+		{ID: "snap-pending", AccountID: "account", CreatedAt: 20, Complete: true, Data: snapshotData},
+		{ID: "snap-incomplete", AccountID: "account", CreatedAt: 25, Confirmed: true, Data: snapshotData},
+		{ID: "snap-removed", AccountID: "retired", CreatedAt: 30, Confirmed: true, Complete: true, Data: snapshotData},
+	}
+	require.NoError(t, db.Create(&snapshots).Error)
+	events := []model.MonitorModelSyncEvent{
+		{ID: 1, PolicyID: "policy-b", CreatedAt: 1},
+		{ID: 2, PolicyID: "policy-a", CreatedAt: 10},
+		{ID: 3, PolicyID: "policy-a", CreatedAt: 10, TokenID: "123e4567e89b12d3a456426614174000", Added: `["new"]`, Removed: `["old"]`, InventoryDifference: `{"captured_only":["extra"]}`},
+		{ID: 4, PolicyID: "policy-a", CreatedAt: 5},
+		{ID: 5, PolicyID: "retired", CreatedAt: 20},
+	}
+	require.NoError(t, db.Create(&events).Error)
+
+	jobPage, err := MonitorJobs(1, 2)
+	require.NoError(t, err)
+	assert.Equal(t, common.PageInfo{Page: 1, PageSize: 2, Total: 3, Items: []model.MonitorJob{jobs[2], jobs[1]}}, jobPage)
+	jobPage, err = MonitorJobs(math.MaxInt, 2)
+	require.NoError(t, err)
+	assert.Equal(t, common.PageInfo{Page: 2, PageSize: 2, Total: 3, Items: jobs[:1]}, jobPage)
+	jobPage, err = MonitorJobs(-1, math.MaxInt)
+	require.NoError(t, err)
+	assert.Equal(t, common.PageInfo{Page: 1, PageSize: 100, Total: 3, Items: []model.MonitorJob{jobs[2], jobs[1], jobs[0]}}, jobPage)
+
+	snapshotPage, err := MonitorSnapshots(1, 3)
+	require.NoError(t, err)
+	assert.Equal(t, common.PageInfo{Page: 1, PageSize: 3, Total: 6, Items: monitorSnapshotRows([]model.MonitorSnapshot{snapshots[5], snapshots[4], snapshots[3]})}, snapshotPage)
+	snapshotPage, err = MonitorSnapshots(math.MaxInt, 3)
+	require.NoError(t, err)
+	assert.Equal(t, common.PageInfo{Page: 2, PageSize: 3, Total: 6, Items: monitorSnapshotRows([]model.MonitorSnapshot{snapshots[2], snapshots[1], snapshots[0]})}, snapshotPage)
+	snapshot, err := MonitorSnapshotDetail("snap-old")
+	require.NoError(t, err)
+	assert.Equal(t, monitorSnapshotResponse(snapshots[0]), snapshot)
+	assert.Equal(t, "partial", snapshot["data"].(MonitorData).PricingStatus)
+	_, err = MonitorSnapshotDetail("missing")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	job, err := MonitorJobDetail("job-z-old")
+	require.NoError(t, err)
+	assert.Equal(t, jobs[0], job["job"])
+	assert.Equal(t, []MonitorStep{{Action: "navigate", URL: "https://upstream.example/dashboard"}}, job["recorded_steps"])
+	assert.Equal(t, snapshot, job["snapshot"])
+
+	eventPage, err := MonitorModelSyncHistory(1, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 5, eventPage.Total)
+	history := eventPage.Items.([]monitorModelSyncHistoryRow)
+	require.Len(t, history, 2)
+	assert.Equal(t, 5, history[0].ID)
+	latest := history[1]
+	assert.Equal(t, 3, latest.ID)
+	assert.Equal(t, "123e4567-e89b-12d3-a456-426614174000", latest.TokenID)
+	assert.Equal(t, []string{"new"}, latest.Added)
+	assert.Equal(t, []string{"old"}, latest.Removed)
+	assert.Equal(t, &monitorModelInventoryDifference{CapturedOnly: []string{"extra"}}, latest.InventoryDifference)
+	eventPage, err = MonitorModelSyncHistory(2, 2)
+	require.NoError(t, err)
+	history = eventPage.Items.([]monitorModelSyncHistoryRow)
+	require.Len(t, history, 2)
+	assert.Equal(t, []int{2, 4}, []int{history[0].ID, history[1].ID})
+	eventPage, err = MonitorModelSyncHistory(math.MaxInt, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 3, eventPage.Page)
+	history = eventPage.Items.([]monitorModelSyncHistoryRow)
+	require.Len(t, history, 1)
+	olderPolicy := history[0]
+	require.Equal(t, 1, olderPolicy.ID)
+
+	state, err := MonitorState()
+	require.NoError(t, err)
+	assert.NotContains(t, state, "jobs")
+	assert.NotContains(t, state, "model_sync_events")
+	assert.Equal(t, monitorSnapshotRows([]model.MonitorSnapshot{snapshots[2], snapshots[0]}), state["snapshots"])
+	assert.Equal(t, []monitorModelSyncHistoryRow{latest, olderPolicy}, state["model_sync_latest"])
+	assert.Equal(t, true, state["has_active_jobs"])
+	for _, status := range []string{"running", "awaiting_user", "failed"} {
+		require.NoError(t, db.Model(&jobs[0]).Update("status", status).Error)
+		state, err := MonitorState()
+		require.NoError(t, err)
+		assert.Equal(t, status != "failed", state["has_active_jobs"], status)
+	}
+}
+
+func verifyMonitorModelSyncHistoryRetention(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	handler := monitorModelSyncRetentionHandler{}
+	defaults, err := GetMonitorModelSyncRetention(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, MonitorModelSyncRetention{MonitorModelSyncRetentionRule: MonitorModelSyncRetentionRule{Mode: "age", Value: 30}}, defaults)
+	assert.False(t, handler.Enabled())
+
+	_, err = SaveMonitorModelSyncRetention(ctx, defaults)
+	require.NoError(t, err)
+	unconfigured, err := GetMonitorConfig()
+	require.NoError(t, err)
+	assert.Equal(t, monitorDefaultConfig(), unconfigured, "saving retention must not initialize the monitor configuration")
+	secrets, err := monitorSecrets()
+	require.NoError(t, err)
+	assert.Empty(t, secrets)
+
+	config := monitorTestConfig()
+	config.Accounts[0].Password = ""
+	config.Bindings = []MonitorBinding{
+		{AccountID: "account", ChannelID: 1, ModelSync: &MonitorModelSyncPolicy{ID: "policy-a"}},
+		{AccountID: "account", ChannelID: 2, ModelSync: &MonitorModelSyncPolicy{ID: "policy-b"}},
+		{AccountID: "account", ChannelID: 3, ModelSync: &MonitorModelSyncPolicy{ID: "no-events"}},
+	}
+	encodedConfig, err := common.Marshal(config)
+	require.NoError(t, err)
+	stored := model.MonitorConfiguration{ID: 1, Version: 3, Content: model.LongText(encodedConfig)}
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return model.CreateMonitorConfiguration(tx, &stored) }))
+
+	now := time.Unix(2_000_000_000, 0).In(time.FixedZone("UTC+8", 8*3600))
+	cutoff := now.Add(-24 * time.Hour).Unix()
+	job := model.MonitorJob{ID: "leased-job", ConfigVersion: stored.Version, Status: "running", LeaseHash: "lease", LeaseUntil: now.Unix(), CreatedAt: cutoff - 20}
+	snapshot := model.MonitorSnapshot{ID: "old-snapshot", JobID: job.ID, CreatedAt: cutoff - 20}
+	repricing := model.MonitorRepricingEvent{ID: "old-repricing", DecisionKey: "old-repricing", CreatedAt: cutoff - 20}
+	require.NoError(t, db.Create(&job).Error)
+	require.NoError(t, db.Create(&snapshot).Error)
+	require.NoError(t, db.Create(&repricing).Error)
+	events := []model.MonitorModelSyncEvent{
+		{ID: 1, PolicyID: "policy-a", CreatedAt: cutoff - 10},
+		{ID: 2, PolicyID: "policy-b", CreatedAt: cutoff - 20},
+		{ID: 3, PolicyID: "policy-b", CreatedAt: cutoff - 18},
+		{ID: 4, PolicyID: "policy-a", CreatedAt: cutoff - 10},
+		{ID: 5, PolicyID: "retired", CreatedAt: cutoff - 1},
+		{ID: 6, PolicyID: "retired", CreatedAt: cutoff},
+		{ID: 7, PolicyID: "retired", CreatedAt: now.Unix()},
+		{ID: 8, PolicyID: "retired", CreatedAt: now.Unix()},
+	}
+	for i := range 502 {
+		events = append(events, model.MonitorModelSyncEvent{ID: 1000 + i, PolicyID: "retired", CreatedAt: cutoff - 1})
+	}
+	require.NoError(t, db.CreateInBatches(&events, 200).Error)
+
+	for _, invalid := range []MonitorModelSyncRetentionRule{
+		{Mode: "", Value: 1}, {Mode: "age", Value: 0}, {Mode: "age", Value: 3651}, {Mode: "count", Value: 100001},
+	} {
+		_, err := SaveMonitorModelSyncRetention(ctx, MonitorModelSyncRetention{Automatic: true, MonitorModelSyncRetentionRule: invalid})
+		assert.ErrorIs(t, err, ErrMonitorModelSyncRetentionRule)
+		_, err = CleanupMonitorModelSyncHistory(ctx, invalid)
+		assert.ErrorIs(t, err, ErrMonitorModelSyncRetentionRule)
+	}
+	deleted, err := cleanupMonitorModelSyncHistory(ctx, nil, now)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+
+	settings := MonitorModelSyncRetention{Automatic: true, MonitorModelSyncRetentionRule: MonitorModelSyncRetentionRule{Mode: "count", Value: 1}}
+	saved, err := SaveMonitorModelSyncRetention(ctx, settings)
+	require.NoError(t, err)
+	assert.Equal(t, settings, saved)
+	assert.True(t, handler.Enabled())
+
+	ageRule := MonitorModelSyncRetentionRule{Mode: "age", Value: 1}
+	deleted, err = cleanupMonitorModelSyncHistory(ctx, &ageRule, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(505), deleted)
+	var ids []int
+	require.NoError(t, db.Model(&model.MonitorModelSyncEvent{}).Order("created_at desc, id desc").Pluck("id", &ids).Error)
+	assert.Equal(t, []int{8, 7, 6, 4, 3}, ids)
+	saved, err = GetMonitorModelSyncRetention(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, settings, saved, "manual cleanup leaves the saved rule in force")
+
+	runSystemTaskScheduler()
+	queued, err := model.GetLatestSystemTask(handler.Type())
+	require.NoError(t, err)
+	require.NotNil(t, queued)
+	settings.Automatic = false
+	_, err = SaveMonitorModelSyncRetention(ctx, settings)
+	require.NoError(t, err)
+	assert.False(t, handler.Enabled())
+	runScheduled := func(task *model.SystemTask) {
+		t.Helper()
+		claimed, ok, err := model.ClaimSystemTask(task.ID, handler.Type(), "monitor-retention-test", common.GetTimestamp()+60)
+		require.NoError(t, err)
+		require.True(t, ok)
+		handler.Run(ctx, claimed, "monitor-retention-test")
+		finished, err := model.GetSystemTaskByTaskID(task.TaskID)
+		require.NoError(t, err)
+		assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status, "%s", finished.Error)
+	}
+	runScheduled(queued)
+	require.NoError(t, db.Model(&model.MonitorModelSyncEvent{}).Order("created_at desc, id desc").Pluck("id", &ids).Error)
+	assert.Equal(t, []int{8, 7, 6, 4, 3}, ids, "a queued run honors disabling automatic cleanup")
+
+	settings.Automatic = true
+	_, err = SaveMonitorModelSyncRetention(ctx, settings)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(queued).Update("updated_at", common.GetTimestamp()-7200).Error)
+	runSystemTaskScheduler()
+	queuedAgain, err := model.GetLatestSystemTask(handler.Type())
+	require.NoError(t, err)
+	require.NotNil(t, queuedAgain)
+	require.NotEqual(t, queued.TaskID, queuedAgain.TaskID)
+	runScheduled(queuedAgain)
+	require.NoError(t, db.Model(&model.MonitorModelSyncEvent{}).Order("created_at desc, id desc").Pluck("id", &ids).Error)
+	assert.Equal(t, []int{8, 4, 3}, ids)
+	latest, err := monitorModelSyncLatest(config.Bindings)
+	require.NoError(t, err)
+	require.Len(t, latest, 2)
+	assert.Equal(t, []int{4, 3}, []int{latest[0].ID, latest[1].ID})
+
+	deleted, err = CleanupMonitorModelSyncHistory(ctx, settings.MonitorModelSyncRetentionRule)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+	var afterConfig model.MonitorConfiguration
+	var afterJob model.MonitorJob
+	var afterSnapshot model.MonitorSnapshot
+	var afterRepricing model.MonitorRepricingEvent
+	require.NoError(t, db.First(&afterConfig, stored.ID).Error)
+	require.NoError(t, db.First(&afterJob, "id = ?", job.ID).Error)
+	require.NoError(t, db.First(&afterSnapshot, "id = ?", snapshot.ID).Error)
+	require.NoError(t, db.First(&afterRepricing, "id = ?", repricing.ID).Error)
+	assert.Equal(t, stored, afterConfig)
+	assert.Equal(t, job, afterJob)
+	assert.Equal(t, snapshot, afterSnapshot)
+	assert.Equal(t, repricing, afterRepricing)
+}
+
 func monitorTestConfig() MonitorConfig {
 	config := monitorDefaultConfig()
 	config.Sites = []MonitorSite{{ID: "site", Name: "Upstream", Origin: "https://upstream.example", Currency: "CNY", FXRate: 1}}
@@ -2130,8 +2409,9 @@ func TestMonitorChannelModelSync(t *testing.T) {
 			abilityModels = append(abilityModels, ability.Model)
 		}
 		assert.ElementsMatch(t, (&model.Channel{Models: models}).GetModels(), abilityModels)
-		rows, err := monitorModelSyncHistory()
+		page, err := MonitorModelSyncHistory(1, 100)
 		require.NoError(t, err)
+		rows := page.Items.([]monitorModelSyncHistoryRow)
 		matches := 0
 		for _, row := range rows {
 			if row.JobID == job.ID {
@@ -3191,8 +3471,9 @@ func TestMonitorTokenListGroupDetection(t *testing.T) {
 						return []string{"monitor-priced"}, []string{"original"}
 					}
 					require.NoError(t, RunMonitorModelSync(t.Context(), probe, diff))
-					rows, err := monitorModelSyncHistory()
+					page, err := MonitorModelSyncHistory(1, 100)
 					require.NoError(t, err)
+					rows := page.Items.([]monitorModelSyncHistoryRow)
 					require.NotEmpty(t, rows)
 					assert.Equal(t, job.ID, rows[0].JobID)
 					assert.Equal(t, tc.action, rows[0].Action)
@@ -4033,7 +4314,9 @@ func TestMonitorUnboundCoverageAndConfirmedSnapshotOutsideHistoryLimit(t *testin
 	require.NoError(t, db.Create(&pending).Error)
 	state, err := MonitorState()
 	require.NoError(t, err)
-	assert.Len(t, state["snapshots"], 200)
+	latest := state["snapshots"].([]map[string]any)
+	require.Len(t, latest, 1)
+	assert.Equal(t, "confirmed-old", latest[0]["id"])
 	rows := state["profit_rows"].([]MonitorProfitRow)
 	require.Len(t, rows, 2)
 	selection := MonitorProfitSelection{BindingID: "binding", LocalGroup: "default", LocalModel: "monitor-priced"}

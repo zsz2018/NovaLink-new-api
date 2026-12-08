@@ -158,9 +158,75 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 		assert.Equal(t, "scope", rule.Kind(), key)
 		assert.Equal(t, service.AccessTokenScopeOf(permission), rule.Scope(), key)
 	}
-	setupRule, ok := middleware.AccessTokenRouteRule("GET /api/upstream_monitor/browser_setup")
-	require.True(t, ok)
-	assert.Equal(t, "session", setupRule.Kind(), "browser readiness remains private to root browser sessions")
+	for _, key := range []string{
+		"GET /api/upstream_monitor/browser_setup",
+		"GET /api/upstream_monitor/jobs",
+		"GET /api/upstream_monitor/snapshots",
+		"GET /api/upstream_monitor/snapshots/:id",
+		"GET /api/upstream_monitor/model_sync/history",
+		"GET /api/upstream_monitor/model_sync/retention",
+		"PUT /api/upstream_monitor/model_sync/retention",
+		"POST /api/upstream_monitor/model_sync/history/cleanup",
+	} {
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key)
+		assert.Equal(t, "session", rule.Kind(), key)
+	}
+}
+
+func TestMonitorModelSyncRetentionRequiresRootSession(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{}, &model.MonitorConfiguration{}, &model.MonitorModelSyncEvent{}))
+	root := model.User{Username: "retention-root", AffCode: "retentionroot", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	admin := model.User{Username: "retention-admin", AffCode: "retentionadmin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, model.DB.Create(&root).Error)
+	require.NoError(t, model.DB.Create(&admin).Error)
+	rootSession, err := service.CreateLoginSession(root.Id, "test", "", "")
+	require.NoError(t, err)
+	adminSession, err := service.CreateLoginSession(admin.Id, "test", "", "")
+	require.NoError(t, err)
+	pat := model.AccessTokenPrefix + "monitor-retention-test-token"
+	grant := model.UserAccessToken{Name: "Monitor retention fixture", TokenHash: model.AccessTokenFingerprint(pat)}
+	require.NoError(t, grant.SetScopes([]string{"option:write"}))
+	require.NoError(t, model.CreateUserAccessToken(root.Id, &grant, 10))
+
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	SetApiRouter(engine)
+	request := func(method, suffix, credential, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/upstream_monitor/model_sync/"+suffix, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if credential != "" {
+			req.Header.Set("Authorization", "Bearer "+credential)
+		}
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		return res
+	}
+	for _, route := range []struct{ method, suffix, body string }{
+		{http.MethodGet, "retention", ""},
+		{http.MethodPut, "retention", `{"automatic":true,"mode":"count","value":2}`},
+		{http.MethodPost, "history/cleanup", `{"mode":"count","value":1}`},
+	} {
+		assert.Equal(t, http.StatusUnauthorized, request(route.method, route.suffix, "", route.body).Code, route)
+		assert.Equal(t, http.StatusForbidden, request(route.method, route.suffix, adminSession.AccessToken, route.body).Code, route)
+		res := request(route.method, route.suffix, pat, route.body)
+		assert.Equal(t, http.StatusForbidden, res.Code, route)
+		assert.Contains(t, res.Body.String(), "AUTH_SESSION_REQUIRED")
+	}
+	for _, tc := range []struct{ method, suffix, body, data string }{
+		{http.MethodGet, "retention", "", `{"automatic":false,"mode":"age","value":30}`},
+		{http.MethodPut, "retention", `{"automatic":false,"mode":"count","value":2}`, `{"automatic":false,"mode":"count","value":2}`},
+		{http.MethodPost, "history/cleanup", `{"mode":"age","value":30}`, `{"deleted":0}`},
+		{http.MethodGet, "retention", "", `{"automatic":false,"mode":"count","value":2}`},
+	} {
+		res := request(tc.method, tc.suffix, rootSession.AccessToken, tc.body)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		assert.JSONEq(t, `{"success":true,"message":"","data":`+tc.data+`}`, res.Body.String())
+	}
+	res := request(http.MethodPut, "retention", rootSession.AccessToken, `{"mode":"age","value":30}`)
+	assert.Equal(t, http.StatusBadRequest, res.Code)
+	assert.Contains(t, res.Body.String(), `"message_key":"Invalid model sync history retention rule"`)
 }
 
 func TestAlipayDirectMerchantLifecycleRequiresRootSession(t *testing.T) {

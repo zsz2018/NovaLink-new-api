@@ -25,9 +25,16 @@ func registerUpstreamMonitorRoutes(api *gin.RouterGroup) {
 	management.POST("/devices/pair", middleware.CriticalRateLimit(), controller.PairUpstreamMonitorDevice)
 	management.DELETE("/devices/:id", controller.DeleteUpstreamMonitorDevice)
 	management.DELETE("/devices/:id/record", controller.DeleteUpstreamMonitorDeviceRecord)
+	management.GET("/jobs", controller.GetUpstreamMonitorJobs)
 	management.POST("/jobs", controller.CreateUpstreamMonitorJob)
 	management.GET("/jobs/:id", controller.GetUpstreamMonitorJob)
 	management.POST("/jobs/:id/control", controller.ControlUpstreamMonitorJob)
+	management.GET("/snapshots", controller.GetUpstreamMonitorSnapshots)
+	management.GET("/snapshots/:id", controller.GetUpstreamMonitorSnapshot)
+	management.GET("/model_sync/history", controller.GetUpstreamMonitorModelSyncHistory)
+	management.GET("/model_sync/retention", controller.GetUpstreamMonitorModelSyncRetention)
+	management.PUT("/model_sync/retention", controller.PutUpstreamMonitorModelSyncRetention)
+	management.POST("/model_sync/history/cleanup", controller.CleanupUpstreamMonitorModelSyncHistory)
 	bridge := monitor.Group("/bridge", func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
 		if origin != "" && origin != "null" && !isMonitorExtensionOrigin(origin) {

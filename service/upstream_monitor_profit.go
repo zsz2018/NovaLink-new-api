@@ -17,16 +17,16 @@ func MonitorState() (map[string]any, error) {
 		return nil, err
 	}
 	devices := []model.MonitorDevice{}
-	jobs := []model.MonitorJob{}
-	snapshots := []model.MonitorSnapshot{}
 	channels := []model.Channel{}
 	if err := model.DB.Order("created_at desc, id desc").Find(&devices).Error; err != nil {
 		return nil, err
 	}
-	if err := model.DB.Order("created_at desc, id desc").Limit(100).Find(&jobs).Error; err != nil {
-		return nil, err
+	activeJobs := model.DB.Select("id").Where("status IN ?", []string{"queued", "running", "awaiting_user"}).Limit(1).Find(&[]model.MonitorJob{})
+	if activeJobs.Error != nil {
+		return nil, activeJobs.Error
 	}
-	if err := model.DB.Order("created_at desc, id desc").Limit(200).Find(&snapshots).Error; err != nil {
+	snapshots, err := monitorLatestVerifiedSnapshots(config.Accounts)
+	if err != nil {
 		return nil, err
 	}
 	if err := model.DB.Select("id", "name", commonGroupColumnMonitor(), "models", "model_mapping", "channel_info", "status", "other_info").Find(&channels).Error; err != nil {
@@ -40,19 +40,11 @@ func MonitorState() (map[string]any, error) {
 			"model_sync_paused": channel.PausedByMonitorModelSync(),
 		})
 	}
-	snapshotRows := make([]map[string]any, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		snapshotRows = append(snapshotRows, monitorSnapshotResponse(snapshot))
-	}
-	confirmed := []model.MonitorSnapshot{}
-	if err := model.DB.Where("confirmed = ? AND complete = ?", true, true).Order("created_at desc, id desc").Find(&confirmed).Error; err != nil {
-		return nil, err
-	}
 	operating, err := monitorOperatingEstimate(config.Scenario, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	rows, err := monitorProfitRows(config, confirmed, nil, nil, operating)
+	rows, err := monitorProfitRows(config, snapshots, nil, nil, operating)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +52,7 @@ func MonitorState() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	events, err := monitorModelSyncHistory()
+	latestSync, err := monitorModelSyncLatest(config.Bindings)
 	if err != nil {
 		return nil, err
 	}
@@ -72,11 +64,36 @@ func MonitorState() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := map[string]any{"config": config, "devices": devices, "jobs": jobs, "snapshots": snapshotRows, "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(), "profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs, "official_catalog_latest_version": latestVersion, "model_sync_events": events, "model_sync_confirmations": confirmations, "repricing_history": repricingEvents}
+	state := map[string]any{
+		"config": config, "devices": devices, "has_active_jobs": activeJobs.RowsAffected > 0,
+		"snapshots": monitorSnapshotRows(snapshots), "channels": channelRows, "groups": ratio_setting.GetGroupRatioCopy(),
+		"profit_rows": rows, "key_ready": MonitorKeyReady(), "official_catalogs": catalogs,
+		"official_catalog_latest_version": latestVersion, "model_sync_latest": latestSync,
+		"model_sync_confirmations": confirmations, "repricing_history": repricingEvents,
+	}
 	if operating != nil {
 		state["operating_estimate"] = operating
 	}
 	return state, nil
+}
+
+func monitorLatestVerifiedSnapshots(accounts []MonitorAccount) ([]model.MonitorSnapshot, error) {
+	if len(accounts) == 0 {
+		return nil, nil
+	}
+	accountIDs := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		accountIDs = append(accountIDs, account.ID)
+	}
+	// Look up one winning ID per account and load only those snapshot payloads.
+	configured := model.DB.Model(&model.MonitorSnapshot{}).Distinct("account_id").Where("account_id IN ?", accountIDs)
+	latestID := model.DB.Model(&model.MonitorSnapshot{}).Select("id").
+		Where("account_id = configured.account_id AND confirmed = ? AND complete = ?", true, true).
+		Order("created_at desc, id desc").Limit(1)
+	var snapshots []model.MonitorSnapshot
+	err := model.DB.Joins("JOIN (?) AS configured ON monitor_snapshots.id = (?)", configured, latestID).
+		Order("monitor_snapshots.created_at desc, monitor_snapshots.id desc").Find(&snapshots).Error
+	return snapshots, err
 }
 
 func commonGroupColumnMonitor() string {

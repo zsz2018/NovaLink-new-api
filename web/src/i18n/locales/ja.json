@@ -9947,6 +9947,22 @@
     "Near daily limit": "日次上限に接近",
     "Daily limit remaining": "本日の残り利用可能額",
     "Subscription plan is not available": "サブスクリプションプランを利用できません",
-    "Continue payment": "支払いを続ける"
+    "Continue payment": "支払いを続ける",
+    "History cleanup": "履歴の整理",
+    "Model sync history cleanup": "モデル同期履歴の整理",
+    "The latest record for each configured sync policy is always kept.": "設定済みの同期ポリシーごとに最新の記録は常に保持されます。",
+    "{{total}} model sync records deleted": "削除したモデル同期履歴の件数：{{total}}",
+    "Delete model sync records older than {{total}} days.": "{{total}} 日より古いモデル同期記録を削除します",
+    "Keep the newest {{total}} model sync records.": "最新のモデル同期記録を {{total}} 件保持します",
+    "Automatic history cleanup": "履歴の自動整理",
+    "Retention rule": "保持ルール",
+    "By age": "保持日数で指定",
+    "By record count": "記録件数で指定",
+    "Records to keep": "保持する記録件数",
+    "Clean up now": "今すぐ整理",
+    "Save the automatic history cleanup rule?": "自動整理ルールを保存しますか？",
+    "Clean up model sync history?": "モデル同期履歴を整理しますか？",
+    "Value is outside the allowed range": "値が許容範囲外です",
+    "Invalid model sync history retention rule": "モデル同期履歴の保持ルールが無効です"
   }
 }

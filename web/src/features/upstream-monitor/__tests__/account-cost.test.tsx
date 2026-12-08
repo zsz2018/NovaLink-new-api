@@ -116,7 +116,7 @@ function costState(): MonitorState {
       },
     ],
     devices: [],
-    jobs: [],
+    has_active_jobs: false,
     groups: {},
     key_ready: true,
     snapshots: [

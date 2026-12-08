@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -116,6 +117,91 @@ func CreateUpstreamMonitorJob(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, job)
+}
+
+func monitorHistoryResponse(c *gin.Context, load func(int, int) (common.PageInfo, error)) {
+	page, _ := strconv.Atoi(c.Query("p"))
+	pageSize, _ := strconv.Atoi(c.Query("page_size"))
+	result, err := load(page, pageSize)
+	if err != nil {
+		monitorError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func GetUpstreamMonitorJobs(c *gin.Context) {
+	monitorHistoryResponse(c, service.MonitorJobs)
+}
+
+func GetUpstreamMonitorSnapshots(c *gin.Context) {
+	monitorHistoryResponse(c, service.MonitorSnapshots)
+}
+
+func GetUpstreamMonitorSnapshot(c *gin.Context) {
+	result, err := service.MonitorSnapshotDetail(c.Param("id"))
+	if err != nil {
+		monitorError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func GetUpstreamMonitorModelSyncHistory(c *gin.Context) {
+	monitorHistoryResponse(c, service.MonitorModelSyncHistory)
+}
+
+func monitorModelSyncRetentionError(c *gin.Context, err error) {
+	if errors.Is(err, service.ErrMonitorModelSyncRetentionRule) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()))
+		return
+	}
+	common.SysError(common.LogText("Failed to process model sync history retention: %s", err.Error()))
+	common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Request failed"))
+}
+
+func GetUpstreamMonitorModelSyncRetention(c *gin.Context) {
+	settings, err := service.GetMonitorModelSyncRetention(c.Request.Context())
+	if err != nil {
+		monitorModelSyncRetentionError(c, err)
+		return
+	}
+	common.ApiSuccess(c, settings)
+}
+
+func PutUpstreamMonitorModelSyncRetention(c *gin.Context) {
+	var input struct {
+		Automatic *bool `json:"automatic"`
+		service.MonitorModelSyncRetentionRule
+	}
+	if !monitorBind(c, &input) {
+		return
+	}
+	if input.Automatic == nil {
+		monitorModelSyncRetentionError(c, service.ErrMonitorModelSyncRetentionRule)
+		return
+	}
+	settings, err := service.SaveMonitorModelSyncRetention(c.Request.Context(), service.MonitorModelSyncRetention{
+		Automatic: *input.Automatic, MonitorModelSyncRetentionRule: input.MonitorModelSyncRetentionRule,
+	})
+	if err != nil {
+		monitorModelSyncRetentionError(c, err)
+		return
+	}
+	common.ApiSuccess(c, settings)
+}
+
+func CleanupUpstreamMonitorModelSyncHistory(c *gin.Context) {
+	var rule service.MonitorModelSyncRetentionRule
+	if !monitorBind(c, &rule) {
+		return
+	}
+	deleted, err := service.CleanupMonitorModelSyncHistory(c.Request.Context(), rule)
+	if err != nil {
+		monitorModelSyncRetentionError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"deleted": deleted})
 }
 
 func GetUpstreamMonitorJob(c *gin.Context) {

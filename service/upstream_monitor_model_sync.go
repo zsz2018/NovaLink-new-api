@@ -586,11 +586,45 @@ type monitorModelSyncHistoryRow struct {
 	InventoryDifference *monitorModelInventoryDifference `json:"inventory_difference,omitempty"`
 }
 
-func monitorModelSyncHistory() ([]monitorModelSyncHistoryRow, error) {
-	var events []model.MonitorModelSyncEvent
-	if err := model.DB.Order("id desc").Limit(100).Find(&events).Error; err != nil {
-		return nil, err
+func MonitorModelSyncHistory(page, pageSize int) (common.PageInfo, error) {
+	info, events, err := monitorHistoryPage[model.MonitorModelSyncEvent](page, pageSize)
+	if err != nil {
+		return common.PageInfo{}, err
 	}
+	info.Items, err = monitorModelSyncHistoryRows(events)
+	return info, err
+}
+
+func monitorModelSyncPolicyIDs(bindings []MonitorBinding) []string {
+	var policyIDs []string
+	for _, binding := range bindings {
+		if binding.ModelSync != nil {
+			policyIDs = append(policyIDs, binding.ModelSync.ID)
+		}
+	}
+	return policyIDs
+}
+
+func monitorModelSyncLatestQuery(db *gorm.DB, policyIDs []string) *gorm.DB {
+	policies := db.Model(&model.MonitorModelSyncEvent{}).Distinct("policy_id").Where("policy_id IN ?", policyIDs)
+	latestID := db.Model(&model.MonitorModelSyncEvent{}).Select("id").
+		Where("policy_id = configured.policy_id").Order("created_at desc, id desc").Limit(1)
+	return db.Model(&model.MonitorModelSyncEvent{}).Joins("JOIN (?) AS configured ON monitor_model_sync_events.id = (?)", policies, latestID)
+}
+
+func monitorModelSyncLatest(bindings []MonitorBinding) ([]monitorModelSyncHistoryRow, error) {
+	policyIDs := monitorModelSyncPolicyIDs(bindings)
+	var events []model.MonitorModelSyncEvent
+	if len(policyIDs) > 0 {
+		if err := monitorModelSyncLatestQuery(model.DB, policyIDs).
+			Order("monitor_model_sync_events.created_at desc, monitor_model_sync_events.id desc").Find(&events).Error; err != nil {
+			return nil, err
+		}
+	}
+	return monitorModelSyncHistoryRows(events)
+}
+
+func monitorModelSyncHistoryRows(events []model.MonitorModelSyncEvent) ([]monitorModelSyncHistoryRow, error) {
 	rows := make([]monitorModelSyncHistoryRow, 0, len(events))
 	for _, event := range events {
 		// Store UUIDs as 32 hex characters in the existing column, preserving case.

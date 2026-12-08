@@ -248,7 +248,9 @@ func SaveMonitorConfig(config MonitorConfig) (MonitorConfig, error) {
 		return config, errors.New("Monitor configuration is too large")
 	}
 	if expected == 0 {
-		err = model.DB.Create(&model.MonitorConfiguration{ID: 1, Version: config.Version, Content: model.LongText(encoded), Secrets: model.LongText(secretText)}).Error
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			return model.CreateMonitorConfiguration(tx, &model.MonitorConfiguration{ID: 1, Version: config.Version, Content: model.LongText(encoded), Secrets: model.LongText(secretText)})
+		})
 		if err != nil {
 			return config, ErrMonitorConflict
 		}

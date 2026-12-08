@@ -12,6 +12,7 @@ import ru from '@/i18n/locales/ru.json'
 import viLocale from '@/i18n/locales/vi.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 import zh from '@/i18n/locales/zh.json'
+import { api as http } from '@/lib/api'
 
 import { JobDetail } from '../components/job-detail'
 import { JobsPanel } from '../components/jobs-panel'
@@ -23,7 +24,10 @@ const api = vi.hoisted(() => ({
   controlMonitorJob: vi.fn(),
   createMonitorJob: vi.fn(),
 }))
-vi.mock('../api', () => ({ ...api, monitorQueryKey: ['upstream-monitor'] }))
+vi.mock('../api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api')>()),
+  ...api,
+}))
 const clients: QueryClient[] = []
 const config: MonitorConfig = {
   version: 1,
@@ -87,6 +91,7 @@ afterEach(() => {
   clients.forEach((client) => client.clear())
   clients.length = 0
   vi.clearAllMocks()
+  vi.restoreAllMocks()
 })
 
 const taskMessageResources = {
@@ -244,39 +249,48 @@ describe('browser task messages', () => {
     const timeout = 'Task exceeded its 30-minute execution limit'
     const draft = 'Flow draft updated in the browser sidebar'
     const unknown = 'Saved successfully'
+    const jobs = [
+      { ...job, id: 'timeout', status: 'failed', message: timeout },
+      { ...job, id: 'draft', message: draft },
+      {
+        ...job,
+        id: 'step',
+        message: 'Executing login step 1.否则.2[3].1: input',
+      },
+      {
+        ...job,
+        id: 'unknown',
+        status: 'failed',
+        message: 'Browser flow saved',
+        error: unknown,
+      },
+    ]
+    vi.spyOn(http, 'get').mockImplementation(async (url) => {
+      const items = url.endsWith('/jobs') ? jobs : []
+      return {
+        data: {
+          success: true,
+          data: { page: 1, page_size: 20, total: items.length, items },
+        },
+      }
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    clients.push(client)
     render(
-      <I18nextProvider i18n={translations}>
-        <JobsPanel
-          state={{
-            config,
-            devices: [],
-            jobs: [
-              { ...job, id: 'timeout', status: 'failed', message: timeout },
-              { ...job, id: 'draft', message: draft },
-              {
-                ...job,
-                id: 'step',
-                message: 'Executing login step 1.否则.2[3].1: input',
-              },
-              {
-                ...job,
-                id: 'unknown',
-                status: 'failed',
-                message: 'Browser flow saved',
-                error: unknown,
-              },
-            ],
-            snapshots: [],
-            channels: [],
-            groups: {},
-            profit_rows: [],
-            key_ready: true,
-          }}
-          onJob={vi.fn()}
-          onSnapshot={vi.fn()}
-        />
-      </I18nextProvider>
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={translations}>
+          <JobsPanel
+            accounts={[]}
+            hasActiveJobs={false}
+            onJob={vi.fn()}
+            onSnapshot={vi.fn()}
+          />
+        </I18nextProvider>
+      </QueryClientProvider>
     )
+    await screen.findByText(timeout)
     for (const [language, resources] of Object.entries(taskMessageResources)) {
       await act(() => translations.changeLanguage(language))
       const messages = resources.translation

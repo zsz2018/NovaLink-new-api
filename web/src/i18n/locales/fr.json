@@ -9947,6 +9947,22 @@
     "Near daily limit": "Limite quotidienne presque atteinte",
     "Daily limit remaining": "Limite restante aujourd’hui",
     "Subscription plan is not available": "L’abonnement est indisponible",
-    "Continue payment": "Continuer le paiement"
+    "Continue payment": "Continuer le paiement",
+    "History cleanup": "Nettoyage de l’historique",
+    "Model sync history cleanup": "Nettoyage de l’historique de synchronisation des modèles",
+    "The latest record for each configured sync policy is always kept.": "Le dernier enregistrement de chaque règle de synchronisation configurée est toujours conservé.",
+    "{{total}} model sync records deleted": "Entrées de synchronisation des modèles supprimées : {{total}}",
+    "Delete model sync records older than {{total}} days.": "Supprimer les entrées de synchronisation des modèles datant de plus de {{total}} jours",
+    "Keep the newest {{total}} model sync records.": "Conserver les {{total}} entrées de synchronisation des modèles les plus récentes",
+    "Automatic history cleanup": "Nettoyage automatique de l’historique",
+    "Retention rule": "Règle de conservation",
+    "By age": "Par durée de conservation",
+    "By record count": "Par nombre d’entrées",
+    "Records to keep": "Nombre d’entrées à conserver",
+    "Clean up now": "Nettoyer maintenant",
+    "Save the automatic history cleanup rule?": "Enregistrer la règle de nettoyage automatique ?",
+    "Clean up model sync history?": "Nettoyer l’historique de synchronisation des modèles ?",
+    "Value is outside the allowed range": "La valeur est hors de la plage autorisée",
+    "Invalid model sync history retention rule": "Règle de conservation de l’historique de synchronisation non valide"
   }
 }
