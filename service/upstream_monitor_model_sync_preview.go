@@ -68,17 +68,17 @@ func PreviewMonitorModelSync(ctx context.Context, request MonitorModelSyncPrevie
 	}
 	site, flow := config.Sites[siteIndex], config.Flows[flowIndex]
 	db := model.DB.WithContext(ctx)
+	// Include incomplete results from this revision so an older success cannot mask them.
+	// Start time provides sub-second ordering when a job was queued for model sync.
+	completedCaptures := db.Where("account_id = ? AND flow_id = ? AND flow_revision = ? AND mode = ? AND status = ?",
+		account.ID, flow.ID, flow.Revision, "collect", "completed").
+		Order("created_at DESC, COALESCE(model_sync_started_at, 0) DESC, id DESC").Session(&gorm.Session{})
 	var job model.MonitorJob
-	// Include incomplete results here so an older success cannot mask them.
-	if err := db.Where("account_id = ? AND flow_id = ? AND mode = ? AND status = ?", account.ID, flow.ID, "collect", "completed").
-		Order("model_sync_started_at DESC, created_at DESC, id DESC").First(&job).Error; err != nil {
+	if err := completedCaptures.Take(&job).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return preview, nil
 		}
 		return preview, err
-	}
-	if job.FlowRevision != flow.Revision {
-		return preview, nil
 	}
 	var snapshot model.MonitorSnapshot
 	if err := db.Where("job_id = ?", job.ID).First(&snapshot).Error; err != nil {
@@ -156,15 +156,18 @@ func PreviewMonitorModelSync(ctx context.Context, request MonitorModelSyncPrevie
 			}
 			return preview, err
 		}
-		newer, err := hasNewerMonitorModelCapture(db, job)
-		if err != nil {
+		var latest model.MonitorJob
+		if err := completedCaptures.Select("id").Take(&latest).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return preview, ErrMonitorConflict
+			}
 			return preview, err
 		}
 		var version int64
 		if err := db.Model(&model.MonitorConfiguration{}).Select("version").Where("id = ?", 1).Scan(&version).Error; err != nil {
 			return preview, err
 		}
-		if version != config.Version || newer || !sameMonitorSyncChannel(current, plan.channel) {
+		if version != config.Version || latest.ID != job.ID || !sameMonitorSyncChannel(current, plan.channel) {
 			return preview, ErrMonitorConflict
 		}
 	}

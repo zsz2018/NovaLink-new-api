@@ -2280,6 +2280,12 @@ func TestMonitorChannelModelSync(t *testing.T) {
 		Version: current.Version, PolicyID: "reconfirmed", Enabled: true, AllowedModels: &[]string{"selected", "unavailable"},
 	}
 	job = queue(t, "new-group", "back", "selected", "extra", "catalogue-only")
+	older := model.MonitorJob{
+		ID: "older-capture", AccountID: job.AccountID, FlowID: job.FlowID,
+		Mode: "collect", Status: "completed", FlowRevision: job.FlowRevision - 1, CreatedAt: job.CreatedAt - 1,
+	}
+	// A collection stored before the start-time field was added has a NULL value.
+	require.NoError(t, db.Omit("ModelSyncStartedAt").Create(&older).Error)
 	probeAll := probe("back", "selected", "extra")
 	preview, err := PreviewMonitorModelSync(t.Context(), previewRequest, probeAll, nil)
 	require.NoError(t, err)
@@ -2294,6 +2300,26 @@ func TestMonitorChannelModelSync(t *testing.T) {
 	assert.Empty(t, preview.Added)
 	assert.Empty(t, preview.Removed)
 	process(t, job, probeAll, "detected", common.ChannelStatusEnabled, "back")
+
+	// A newer collection without sync evidence must still invalidate the preview.
+	incomplete := model.MonitorJob{
+		ID: "incomplete-capture", AccountID: job.AccountID, FlowID: job.FlowID,
+		Mode: "collect", Status: "completed", FlowRevision: job.FlowRevision, CreatedAt: job.CreatedAt + 1,
+	}
+	_, err = PreviewMonitorModelSync(t.Context(), previewRequest, func(context.Context, *model.Channel) ([]string, error) {
+		require.NoError(t, db.Create(&incomplete).Error)
+		require.NoError(t, db.Create(&model.MonitorSnapshot{ID: "incomplete-snapshot", JobID: incomplete.ID, AccountID: incomplete.AccountID, Data: `{}`}).Error)
+		return []string{"back", "selected", "extra"}, nil
+	}, nil)
+	require.ErrorIs(t, err, ErrMonitorConflict)
+	preview, err = PreviewMonitorModelSync(t.Context(), previewRequest, func(context.Context, *model.Channel) ([]string, error) {
+		t.Error("an incomplete current collection must not trigger a model probe")
+		return nil, nil
+	}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, preview.Catalogue)
+	assert.Nil(t, preview.Available)
+	assert.Equal(t, "Model synchronization requires a verified collection", preview.Reason)
 
 	current.Bindings[0].ModelSync.Enabled = true
 	current.Bindings[0].ModelSync.AllowedModels = previewRequest.AllowedModels
