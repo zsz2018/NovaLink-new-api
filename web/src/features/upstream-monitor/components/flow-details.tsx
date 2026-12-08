@@ -307,6 +307,16 @@ export function FlowDetails(props: {
                         : t('Single full response')}
                     </dd>
                   </div>
+                  {inventory.request_order && (
+                    <div className='min-w-0'>
+                      <dt className='text-muted-foreground'>
+                        {t('Directory sort parameters')}
+                      </dt>
+                      <dd className='wrap-anywhere'>
+                        {new URLSearchParams(inventory.request_order).toString()}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </section>
             )}

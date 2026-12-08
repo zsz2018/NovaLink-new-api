@@ -135,13 +135,14 @@ type MonitorExtraction struct {
 // Ordinary model membership is independent of captured purchase quotes.
 // Models being present selects nested group rows; otherwise Items contains models.
 type MonitorModelInventoryRule struct {
-	RequestID  string                      `json:"request_id"`
-	Items      string                      `json:"items"`
-	Group      string                      `json:"group,omitempty"`
-	Models     *string                     `json:"models,omitempty"`
-	Name       string                      `json:"name"`
-	ScopeGroup string                      `json:"scope_group,omitempty"`
-	Pagination *MonitorTokenListPagination `json:"pagination,omitempty"`
+	RequestID    string                      `json:"request_id"`
+	Items        string                      `json:"items"`
+	Group        string                      `json:"group,omitempty"`
+	Models       *string                     `json:"models,omitempty"`
+	Name         string                      `json:"name"`
+	ScopeGroup   string                      `json:"scope_group,omitempty"`
+	RequestOrder map[string]string           `json:"request_order,omitempty"`
+	Pagination   *MonitorTokenListPagination `json:"pagination,omitempty"`
 }
 
 type MonitorModelInventory struct {

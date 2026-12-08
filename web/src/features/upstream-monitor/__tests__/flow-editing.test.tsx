@@ -269,6 +269,7 @@ describe('browser flow handoff', () => {
               items: '/models',
               name: '/id',
               scope_group: 'vip',
+              request_order: { orderBy: 'display_name', direction: 'asc' },
               pagination: {
                 page: '/page',
                 page_size: '/size',
@@ -283,6 +284,8 @@ describe('browser flow handoff', () => {
     expect(screen.getByText('Model directory')).toBeVisible()
     expect(screen.getByText('vip')).toBeVisible()
     expect(screen.getByText('Paginated response')).toBeVisible()
+    expect(screen.getByText('Directory sort parameters')).toBeVisible()
+    expect(screen.getByText('orderBy=display_name&direction=asc')).toBeVisible()
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
   })
 

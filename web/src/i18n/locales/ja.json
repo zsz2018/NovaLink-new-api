@@ -2,6 +2,7 @@
   "translation": {
     "Model directory": "モデル一覧",
     "Directory coverage": "モデル一覧の対象範囲",
+    "Directory sort parameters": "モデル一覧の並べ替えパラメーター",
     "Verified model directory": "モデル一覧は検証済みです",
     "Verified model count": "検証済みモデル数",
     "All upstream groups": "すべての上流グループ",

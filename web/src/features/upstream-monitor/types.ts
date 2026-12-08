@@ -118,6 +118,7 @@ export interface MonitorExtraction {
     models?: string
     name: string
     scope_group?: string
+    request_order?: Record<string, string>
     pagination?: { page: string; page_size: string; total: string }
   }
   token_list?: {

@@ -2451,6 +2451,19 @@ func TestMonitorOrdinaryDirectorySchema(t *testing.T) {
 		{"native contract", func(e *MonitorExtraction) { e.Adapter, e.Mappings = "newapi", []MonitorMapping{} }},
 		{"POST", func(e *MonitorExtraction) { e.Requests[4].Method = "POST" }},
 		{"fixed filter", func(e *MonitorExtraction) { e.Requests[4].Query = map[string]string{"group": "standard"} }},
+		{"filter declared as ordering", func(e *MonitorExtraction) { e.ModelInventory.RequestOrder = map[string]string{"group": "standard"} }},
+		{"secret declared as ordering", func(e *MonitorExtraction) { e.ModelInventory.RequestOrder = map[string]string{"api_key": "test-value"} }},
+		{"nonliteral ordering value", func(e *MonitorExtraction) { e.ModelInventory.RequestOrder = map[string]string{"sort": "[REDACTED]"} }},
+		{"duplicate ordering name", func(e *MonitorExtraction) {
+			e.ModelInventory.RequestOrder = map[string]string{"sort": "default", "Sort": "name"}
+		}},
+		{"too many ordering parameters", func(e *MonitorExtraction) {
+			e.ModelInventory.RequestOrder = map[string]string{"sort": "default", "order": "asc", "sortBy": "name", "orderBy": "name", "direction": "asc"}
+		}},
+		{"ordering does not permit sorted source page URLs", func(e *MonitorExtraction) {
+			e.ModelInventory.RequestOrder = map[string]string{"sort": "default"}
+			e.Requests[4].PageURLs[0] += "?sort=default"
+		}},
 		{"missing pages", func(e *MonitorExtraction) { e.Requests[4].PageURLs = nil }},
 		{"external source", func(e *MonitorExtraction) { e.Requests[4].URL = "https://other.example/directory" }},
 		{"unreviewed flat scope", func(e *MonitorExtraction) { e.ModelInventory.Models, e.ModelInventory.Group = nil, "" }},
@@ -2476,6 +2489,8 @@ func TestMonitorOrdinaryDirectorySchema(t *testing.T) {
 		`{"request_id":"directory","items":"/groups","name":"","filter":{}}`,
 		`{"request_id":"directory","items":"/groups","name":"","group":""}`,
 		`{"request_id":"directory","items":"/groups","name":"","scope_group":""}`,
+		`{"request_id":"directory","items":"/groups","name":"","request_order":null}`,
+		`{"request_id":"directory","items":"/groups","name":"","request_order":{"sort":1}}`,
 	} {
 		var extraction MonitorExtraction
 		raw := `{"version":1,"requests":[],"mappings":[],"model_inventory":` + rule + `}`
@@ -2499,8 +2514,9 @@ func TestMonitorOrdinaryDirectoryEvidence(t *testing.T) {
 		wantError string
 	}{
 		{name: "verified independent of prices"},
-		{name: "verified backup origin", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+		{name: "verified backup origin with reviewed directory ordering", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
 			e.Site.BackupOrigin = "https://backup.example"
+			e.Flow.Extraction.ModelInventory.RequestOrder = map[string]string{"orderBy": "display_name", "direction": "asc"}
 			b.ExecutionOrigin = e.Site.BackupOrigin
 			for i := range b.Sources {
 				b.Sources[i].URL = strings.Replace(b.Sources[i].URL, e.Site.Origin, e.Site.BackupOrigin, 1)

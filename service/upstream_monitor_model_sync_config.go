@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -204,8 +205,36 @@ func monitorInventoryPage(raw string, site MonitorSite, rule *MonitorModelInvent
 	return page, nil
 }
 
+var (
+	monitorInventoryOrderKey   = regexp.MustCompile(`^[A-Za-z_-]+$`)
+	monitorInventoryOrderValue = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.,:-]{0,47}$`)
+)
+
+// Ordering does not narrow the request binding; the executor checks every actual capture.
 func validateMonitorInventoryRule(rule *MonitorModelInventoryRule, requests map[string]MonitorRequestRule, site MonitorSite) error {
 	invalid := errors.New("The model directory data is invalid")
+	if len(rule.RequestOrder) > 4 {
+		return invalid
+	}
+	seen := make(map[string]bool, len(rule.RequestOrder))
+	for key, value := range rule.RequestOrder {
+		if !monitorInventoryOrderKey.MatchString(key) {
+			return invalid
+		}
+		key = strings.ToLower(key)
+		// Mirror the browser's ordering vocabulary; no general fixed query filters.
+		switch key {
+		case "sort", "sortby", "sort_by", "sort-by", "sortorder", "sort_order", "sort-order",
+			"order", "orderby", "order_by", "order-by", "ordering", "direction",
+			"sortdirection", "sort_direction", "sort-direction", "orderdirection", "order_direction", "order-direction":
+		default:
+			return invalid
+		}
+		if seen[key] || !monitorInventoryOrderValue.MatchString(value) || strings.Contains(strings.ToLower(value), "redacted") {
+			return invalid
+		}
+		seen[key] = true
+	}
 	request := requests[rule.RequestID]
 	origin, _ := monitorOrigin(request.URL)
 	if request.ID == "" || request.Method != http.MethodGet || origin != site.Origin || len(request.Query) != 0 || len(request.PageURLs) == 0 {
