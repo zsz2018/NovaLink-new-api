@@ -39,11 +39,16 @@ export function ModelSyncAllowlist(props: {
     const captured = new Set(catalogue.data?.catalogue)
     const available = catalogue.data?.available
     const verified = available ? new Set(available) : undefined
-    return [...new Set([...captured, ...props.selected])].map((model) => {
+    const candidates = new Set([
+      ...captured,
+      ...(available ?? []),
+      ...props.selected,
+    ])
+    return Array.from(candidates, (model) => {
       let hint: string | undefined
       if (verified?.has(model)) {
         hint = t('Available to this channel')
-      } else if (verified || (captured.size > 0 && !captured.has(model))) {
+      } else if (verified) {
         hint = t('Temporarily unavailable')
       }
       return { value: model, label: model, hint }

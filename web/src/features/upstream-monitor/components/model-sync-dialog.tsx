@@ -219,6 +219,7 @@ export function ModelSyncDialog(props: {
                 policy_id: props.policy.id,
                 enabled,
                 auto_rebind: autoRebind,
+                allowed_models: [],
               }}
               boundGroup={props.binding.upstream_group}
               selected={selectedModels}

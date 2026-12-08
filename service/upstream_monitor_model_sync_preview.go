@@ -124,7 +124,8 @@ func PreviewMonitorModelSync(ctx context.Context, request MonitorModelSyncPrevie
 			break
 		}
 	}
-	if data.TokenGroupsComplete && token.Enabled && policy.Enabled && policy.AutoRebind && token.Group != "auto" && len(inventory.groups[token.Group]) > 0 {
+	if data.TokenGroupsComplete && token.Enabled && policy.Enabled && policy.AutoRebind && token.Group != "" && token.Group != "auto" &&
+		(policy.AllowedModels != nil || len(inventory.groups[token.Group]) > 0) {
 		preview.Group = token.Group
 	}
 	for name := range maps.Keys(inventory.groups[preview.Group]) {

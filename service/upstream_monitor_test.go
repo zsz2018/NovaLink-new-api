@@ -2309,7 +2309,11 @@ func TestMonitorBrowserResultCompletesOnceWithoutParserOrRawBodies(t *testing.T)
 }
 
 func TestMonitorChannelModelSync(t *testing.T) {
-	db := monitorTestDB(t)
+	runMonitorDatabaseMatrix(t, verifyMonitorChannelModelSync)
+}
+
+func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	device := monitorTestDevice(t)
 	config := monitorTestConfig()
 	config.Accounts[0].DeviceID = device.ID
@@ -2574,11 +2578,11 @@ func TestMonitorChannelModelSync(t *testing.T) {
 		Available: []string{"back", "extra", "selected"}, Added: []string{"selected"}, Removed: []string{"back"},
 		Action: "synced", Reason: "Channel models synchronized",
 	}, preview)
-	preview, err = PreviewMonitorModelSync(t.Context(), previewRequest, probe("selected", "unexpected"), nil)
+	preview, err = PreviewMonitorModelSync(t.Context(), previewRequest, probe("selected", "unavailable", "codex-auto-review"), nil)
 	require.NoError(t, err)
-	assert.Nil(t, preview.Available)
-	assert.Empty(t, preview.Added)
-	assert.Empty(t, preview.Removed)
+	assert.Equal(t, []string{"codex-auto-review", "selected", "unavailable"}, preview.Available)
+	assert.Equal(t, []string{"selected", "unavailable"}, preview.Added)
+	assert.Equal(t, []string{"back"}, preview.Removed)
 	process(t, job, probeAll, "detected", common.ChannelStatusEnabled, "back")
 
 	// A newer collection without sync evidence must still invalidate the preview.
@@ -2608,9 +2612,10 @@ func TestMonitorChannelModelSync(t *testing.T) {
 	_, err = PreviewMonitorModelSync(t.Context(), previewRequest, probeAll, nil)
 	require.ErrorIs(t, err, ErrMonitorConflict)
 	job = queue(t, "new-group", "back", "selected", "extra")
-	event = process(t, job, probeAll, "synced", common.ChannelStatusEnabled, "selected")
+	event = process(t, job, probe("selected", "codex-auto-review"), "synced", common.ChannelStatusEnabled, "selected")
 	assert.Equal(t, []string{"selected"}, event.Added)
 	assert.Equal(t, []string{"back"}, event.Removed)
+	assert.Equal(t, &monitorModelInventoryDifference{CapturedOnly: []string{"back", "extra"}, APIOnly: []string{"codex-auto-review"}}, event.InventoryDifference)
 	var appliedJob model.MonitorJob
 	require.NoError(t, db.First(&appliedJob, "id = ?", job.ID).Error)
 	var availability model.MonitorAvailabilityChanges
@@ -2618,10 +2623,12 @@ func TestMonitorChannelModelSync(t *testing.T) {
 	assert.Empty(t, availability.Disabled, "another channel still provides back in the same local group")
 
 	job = queue(t, "new-group", "extra")
-	event = process(t, job, probe(), "attention", common.ChannelStatusEnabled, "selected")
+	event = process(t, job, func(context.Context, *model.Channel) ([]string, error) {
+		return nil, context.DeadlineExceeded
+	}, "failed", common.ChannelStatusEnabled, "selected")
 	assert.Empty(t, event.Removed)
 	job = queue(t, "new-group", "extra")
-	event = process(t, job, probe("extra"), "paused", common.ChannelStatusAutoDisabled, "")
+	event = process(t, job, probe(), "paused", common.ChannelStatusAutoDisabled, "")
 	assert.Equal(t, []string{"selected"}, event.Removed)
 	assert.Equal(t, "No allowed channel models are available", event.Reason)
 	assert.False(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusEnabled, ""), "a general channel recovery must not bypass the allowlist pause")
@@ -2632,7 +2639,13 @@ func TestMonitorChannelModelSync(t *testing.T) {
 	require.NotNil(t, stored.Bindings[0].ModelSync.AllowedModels)
 	assert.Equal(t, []string{"selected", "unavailable"}, *stored.Bindings[0].ModelSync.AllowedModels)
 	job = queue(t, "new-group", "selected", "extra")
-	process(t, job, probe("selected", "extra"), "resumed", common.ChannelStatusEnabled, "selected")
+	process(t, job, probe("selected", "unavailable", "extra"), "resumed", common.ChannelStatusEnabled, "selected,unavailable")
+	job = queue(t, "new-group", "selected", "unavailable", "extra")
+	event = process(t, job, probe("selected", "extra"), "synced", common.ChannelStatusEnabled, "selected")
+	assert.Equal(t, []string{"unavailable"}, event.Removed)
+	job = queue(t, "new-group", "selected", "extra")
+	event = process(t, job, probe("selected", "unavailable", "extra"), "synced", common.ChannelStatusEnabled, "selected,unavailable")
+	assert.Equal(t, []string{"unavailable"}, event.Added)
 
 	mapping := `{"local-alias":"alias-target","internal-alias":"alias-target"}`
 	require.NoError(t, db.Model(&channel).Updates(map[string]any{"models": "local-alias", "model_mapping": mapping}).Error)
@@ -2979,34 +2992,38 @@ func TestMonitorOrdinaryDirectoryPublicationAndSync(t *testing.T) {
 			}
 			_, err = SubmitMonitorBrowserResult(device, job.ID, MonitorResultRequest{LeaseToken: execution.LeaseToken, Result: batch})
 			require.NoError(t, err)
+			request := MonitorModelSyncPreviewRequest{Version: config.Version, PolicyID: "policy", Enabled: true}
 			if tc.reason != "" {
-				fetch = func(context.Context, *model.Channel) ([]string, error) {
-					t.Fatal("unverified directory must not probe channel")
+				fullList, err := PreviewMonitorModelSync(t.Context(), request, func(context.Context, *model.Channel) ([]string, error) {
+					t.Fatal("full-list mode must not probe without a verified directory")
 					return nil, nil
-				}
+				}, diff)
+				require.NoError(t, err)
+				assert.Equal(t, tc.reason, fullList.Reason)
+				assert.Nil(t, fullList.Available)
 			}
-			preview, err := PreviewMonitorModelSync(t.Context(), MonitorModelSyncPreviewRequest{Version: config.Version, PolicyID: "policy", Enabled: true, AllowedModels: &[]string{"unpriced"}}, fetch, diff)
+			request.AllowedModels = &[]string{"unpriced"}
+			preview, err := PreviewMonitorModelSync(t.Context(), request, fetch, diff)
 			require.NoError(t, err)
-			if tc.reason != "" {
-				assert.Equal(t, tc.reason, preview.Reason)
-			}
 			if tc.status == "verified" {
 				assert.Equal(t, []string{"extra", "unpriced"}, preview.Catalogue)
-				assert.Equal(t, []string{"extra", "unpriced"}, preview.Available)
 				assert.Equal(t, []string{"unpriced"}, preview.Added)
 				assert.Equal(t, []string{"old"}, preview.Removed)
 			}
+			wantModels, wantStatus, wantAvailable := "unpriced", common.ChannelStatusEnabled, []string{"extra", "unpriced"}
+			if tc.status == "empty" {
+				wantModels, wantStatus, wantAvailable = "", common.ChannelStatusAutoDisabled, []string{}
+			}
+			assert.Equal(t, wantAvailable, preview.Available)
 			require.NoError(t, RunMonitorModelSync(t.Context(), fetch, diff))
 			var current model.Channel
 			require.NoError(t, db.First(&current, channel.Id).Error)
-			assert.Equal(t, "unpriced", current.Models, "unknown/empty inventories preserve previous models")
+			assert.Equal(t, wantModels, current.Models)
+			assert.Equal(t, wantStatus, current.Status)
 			var event model.MonitorModelSyncEvent
 			require.NoError(t, db.Where("job_id = ?", job.ID).First(&event).Error)
 			assert.Equal(t, preview.Action, event.Action)
 			assert.Equal(t, preview.Reason, event.Reason)
-			if tc.status == "empty" {
-				assert.Equal(t, common.ChannelStatusAutoDisabled, current.Status)
-			}
 		})
 	}
 }

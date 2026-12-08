@@ -210,6 +210,7 @@ const previewRequest = {
   enabled: false,
   auto_rebind: false,
 }
+const catalogueRequest = { ...previewRequest, allowed_models: [] }
 const previewURL = '/api/upstream_monitor/model_sync/preview'
 
 function modelSyncPreview(data: Partial<MonitorModelSyncPreview> = {}) {
@@ -689,7 +690,12 @@ describe('channel model sync', () => {
     const user = userEvent.setup()
     const post = vi
       .spyOn(api, 'post')
-      .mockResolvedValueOnce(modelSyncPreview())
+      .mockResolvedValueOnce(
+        modelSyncPreview({
+          catalogue: ['other/Model:2026-12'],
+          available: [availableModel, 'codex-auto-review'],
+        })
+      )
       .mockResolvedValueOnce(
         modelSyncPreview({ added: ['public-alias'], removed: ['local'] })
       )
@@ -718,14 +724,16 @@ describe('channel model sync', () => {
     expect(
       screen.queryByRole('option', { name: 'other/Model:2026-12' })
     ).not.toBeInTheDocument()
-    await user.click(screen.getByRole('option', { name: availableModel }))
+    const apiModel = screen.getByRole('option', { name: availableModel })
+    expect(apiModel).toHaveAccessibleDescription('Available to this channel')
+    await user.click(apiModel)
     expect(dialog.getByText(availableModel)).toBeVisible()
 
     await user.click(dialog.getByRole('button', { name: 'Preview changes' }))
     expect(await dialog.findByText('public-alias')).toBeVisible()
     expect(dialog.getByText('local')).toBeVisible()
     expect(post.mock.calls.map(([url, body]) => [url, body])).toEqual([
-      [previewURL, previewRequest],
+      [previewURL, catalogueRequest],
       [previewURL, { ...previewRequest, allowed_models: [availableModel] }],
     ])
     expect(onSave).not.toHaveBeenCalled()
@@ -766,7 +774,7 @@ describe('channel model sync', () => {
     await user.click(dialog.getByRole('button', { name: 'Retry' }))
     expect(await dialog.findByText('candidate-group')).toBeVisible()
     expect(post.mock.lastCall?.[1]).toEqual({
-      ...previewRequest,
+      ...catalogueRequest,
       enabled: true,
       auto_rebind: true,
     })

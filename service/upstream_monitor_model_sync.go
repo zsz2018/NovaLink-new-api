@@ -233,11 +233,11 @@ func planMonitorModelSync(ctx context.Context, plan monitorModelSyncPlan, policy
 		groupChanged := token.Group != event.PreviousGroup
 		expected := inventory.groups[token.Group]
 		switch {
-		case expected == nil && inventory.ordinary:
+		case policy.AllowedModels == nil && expected == nil && inventory.ordinary:
 			event.Action, event.Reason = "attention", inventory.unavailableReason
-		case groupChanged && (!policy.AutoRebind || !policy.Enabled || len(expected) == 0):
+		case groupChanged && (!policy.AutoRebind || !policy.Enabled || (policy.AllowedModels == nil && len(expected) == 0)):
 			event.Action, event.Reason = "attention", "Upstream token group changed"
-		case expected == nil:
+		case policy.AllowedModels == nil && expected == nil:
 			event.Action, event.Reason = "attention", inventory.unavailableReason
 		default:
 			return compareMonitorModelInventory(ctx, plan, policy, expected, ownedPause, fetch, diff), nil
@@ -259,32 +259,36 @@ func compareMonitorModelInventory(ctx context.Context, plan monitorModelSyncPlan
 		observed[name] = true
 	}
 	var difference monitorModelInventoryDifference
-	for name := range observed {
-		if !expected[name] {
-			difference.APIOnly = append(difference.APIOnly, name)
+	if expected != nil {
+		for name := range observed {
+			if !expected[name] {
+				difference.APIOnly = append(difference.APIOnly, name)
+			}
+		}
+		for name := range expected {
+			if !observed[name] {
+				difference.CapturedOnly = append(difference.CapturedOnly, name)
+			}
+		}
+		if len(difference.APIOnly)+len(difference.CapturedOnly) > 0 {
+			slices.Sort(difference.APIOnly)
+			slices.Sort(difference.CapturedOnly)
+			encoded, _ := common.Marshal(difference)
+			event.InventoryDifference = model.LongText(encoded)
 		}
 	}
-	for name := range expected {
-		if !observed[name] {
-			difference.CapturedOnly = append(difference.CapturedOnly, name)
-		}
-	}
-	if len(difference.APIOnly)+len(difference.CapturedOnly) > 0 {
-		slices.Sort(difference.APIOnly)
-		slices.Sort(difference.CapturedOnly)
-		encoded, _ := common.Marshal(difference)
-		event.InventoryDifference = model.LongText(encoded)
-	}
-	// A nonempty credential list can be narrower than its group catalogue.
-	// An empty credential list still requires an empty catalogue. Apply an
-	// allowlist only after verifying the unfiltered lists.
-	if len(difference.APIOnly) > 0 || (len(models) == 0 && len(expected) > 0) {
+	// Only full-list synchronization requires the captured catalogue to corroborate the probe.
+	if policy.AllowedModels == nil && (len(difference.APIOnly) > 0 || (len(models) == 0 && len(expected) > 0)) {
 		event.Action, event.Reason = "attention", "The channel model list disagrees with the captured group"
+		return plan
+	}
+	if groupChanged && len(models) == 0 {
+		event.Action, event.Reason = "attention", "Upstream token group changed"
 		return plan
 	}
 	plan.available = append([]string{}, models...)
 	slices.Sort(plan.available)
-	if len(models) == 0 {
+	if policy.AllowedModels == nil && len(models) == 0 {
 		switch {
 		case !policy.Enabled:
 			event.Action, event.Reason = "detected", model.ChannelStatusReasonMonitorModelSync
