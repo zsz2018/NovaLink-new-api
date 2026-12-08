@@ -113,6 +113,40 @@ async function taskMessagesI18n(): Promise<i18n> {
 }
 
 describe('browser task messages', () => {
+  test('completed collection shows the shared directory failure once without marking core collection failed', async () => {
+    renderJob({
+      job: { ...job, mode: 'collect', status: 'completed', complete: true },
+      recorded_steps: [],
+      snapshot: {
+        id: 'snapshot',
+        job_id: job.id,
+        account_id: job.account_id,
+        complete: true,
+        confirmed: true,
+        created_at: 1,
+        data: {
+          account_id: '42',
+          balances: [],
+          groups: [],
+          models: [],
+          topups: [],
+          warnings: [],
+          model_inventory: { status: 'pagination_incomplete' },
+        },
+      },
+    })
+    expect(
+      await screen.findByText('The model directory pagination is incomplete')
+    ).toBeVisible()
+    expect(
+      screen.getAllByText('The model directory pagination is incomplete')
+    ).toHaveLength(1)
+    expect(
+      screen.getByRole('button', { name: 'View collection result' })
+    ).toBeEnabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   test('a workflow failure localizes the installed error and action while preserving the operator step name', async () => {
     const translations = await taskMessagesI18n()
     await translations.changeLanguage('zhCN')

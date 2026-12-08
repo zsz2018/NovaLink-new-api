@@ -180,6 +180,166 @@ func validateMonitorTokenListRule(rule *MonitorTokenListRule, requests map[strin
 	return nil
 }
 
+// Directory pages are unfiltered. A reviewed scope is a group assertion, not a
+// licence to retain arbitrary request or page filters.
+func monitorInventoryPage(raw string, site MonitorSite, rule *MonitorModelInventoryRule) (string, error) {
+	page, err := monitorCollectionPage(raw, site, false)
+	if err != nil {
+		return "", err
+	}
+	parsed, _ := url.Parse(page)
+	origin, _ := monitorOrigin(page)
+	if origin != site.Origin || parsed.ForceQuery {
+		return "", errors.New("The model directory data is invalid")
+	}
+	for key, values := range parsed.Query() {
+		if rule.Pagination == nil || len(values) != 1 || !slices.Contains([]string{"page", "p", "pageSize", "page_size", "size", "ps", "offset", "limit"}, key) {
+			return "", errors.New("The model directory data is invalid")
+		}
+		number, err := strconv.ParseUint(values[0], 10, 53)
+		if err != nil || strconv.FormatUint(number, 10) != values[0] || number == 0 && key != "offset" {
+			return "", errors.New("The model directory data is invalid")
+		}
+	}
+	return page, nil
+}
+
+func validateMonitorInventoryRule(rule *MonitorModelInventoryRule, requests map[string]MonitorRequestRule, site MonitorSite) error {
+	invalid := errors.New("The model directory data is invalid")
+	request := requests[rule.RequestID]
+	origin, _ := monitorOrigin(request.URL)
+	if request.ID == "" || request.Method != http.MethodGet || origin != site.Origin || len(request.Query) != 0 || len(request.PageURLs) == 0 {
+		return invalid
+	}
+	if _, err := monitorInventoryPage(request.URL, site, rule); err != nil {
+		return invalid
+	}
+	for _, page := range request.PageURLs {
+		if _, err := monitorInventoryPage(page, site, rule); err != nil {
+			return invalid
+		}
+	}
+	if rule.ScopeGroup != "" && (!monitorSyncGroup(rule.ScopeGroup) || slices.Contains([]string{"auto", "__proto__", "prototype", "constructor"}, rule.ScopeGroup) || strings.Contains(strings.ToLower(rule.ScopeGroup), "[depth limit]")) ||
+		rule.Group == "" && (rule.Models != nil || rule.ScopeGroup == "") {
+		return invalid
+	}
+	paths := []string{rule.Items, rule.Name, rule.Group}
+	if rule.Models != nil {
+		if *rule.Models == "" {
+			return invalid
+		}
+		paths = append(paths, *rule.Models)
+	}
+	if rule.Pagination != nil {
+		p := rule.Pagination
+		if p.Page == "" || p.PageSize == "" || p.Total == "" || p.Page == p.PageSize || p.Page == p.Total || p.PageSize == p.Total {
+			return invalid
+		}
+		paths = append(paths, p.Page, p.PageSize, p.Total)
+	}
+	for _, path := range paths {
+		if !utf8.ValidString(path) || strings.IndexFunc(path, unicode.IsControl) >= 0 || path != "" && !validMonitorNestedPointer(path) {
+			return invalid
+		}
+	}
+	return nil
+}
+
+// A directory source is optional only if none of the ordinary core mappings
+// (including their cross-response operands) reads that response.
+func monitorDirectoryOnlyRequest(extraction *MonitorExtraction, id string) bool {
+	if extraction.Adapter != "" || extraction.ModelInventory == nil || extraction.ModelInventory.RequestID != id {
+		return false
+	}
+	for _, mapping := range extraction.Mappings {
+		if mapping.RequestID == id {
+			return false
+		}
+		for _, field := range mapping.Fields {
+			if monitorFieldUsesRequest(field, id) {
+				return false
+			}
+		}
+		if mapping.Tiers != nil {
+			for _, field := range mapping.Tiers.Fields {
+				if monitorFieldUsesRequest(field, id) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func monitorFieldUsesRequest(field MonitorFieldMapping, id string) bool {
+	return field.Source == id || field.Multiply != nil && monitorFieldUsesRequest(*field.Multiply, id) || field.Divide != nil && monitorFieldUsesRequest(*field.Divide, id)
+}
+
+func monitorFlowHasStage(steps []MonitorStep, stage string) bool {
+	for _, step := range steps {
+		if step.Group == stage || monitorFlowHasStage(step.Steps, stage) || monitorFlowHasStage(step.Otherwise, stage) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateMonitorInventoryEvidence(data MonitorData, execution MonitorExecution, proofRequests map[string]bool) error {
+	inventory := data.ModelInventory
+	if inventory == nil {
+		return nil
+	}
+	invalid := errors.New("The model directory data is invalid")
+	extraction := execution.Flow.Extraction
+	rule := extraction.ModelInventory
+	if extraction.Adapter != "" || rule == nil || data.ModelInventoryComplete {
+		return invalid
+	}
+	switch inventory.Status {
+	case "source_missing", "account_unverified", "pagination_incomplete", "invalid_catalogue":
+		if inventory.Groups != nil {
+			return invalid
+		}
+		return nil
+	case "verified":
+	default:
+		return invalid
+	}
+	if len(inventory.Groups) == 0 || len(inventory.Groups) > 500 || !proofRequests[rule.RequestID] {
+		return invalid
+	}
+	accountCovered := false
+	for _, request := range extraction.Requests {
+		accountCovered = accountCovered || proofRequests[request.ID] && monitorAccountProofRequest(extraction, request)
+	}
+	if !accountCovered || rule.ScopeGroup != "" && (len(inventory.Groups) != 1 || inventory.Groups[0].Group != rule.ScopeGroup) {
+		return invalid
+	}
+	known := make(map[string]bool, len(data.Groups))
+	for _, group := range data.Groups {
+		known[group.Name] = true
+	}
+	seen, count := map[string]bool{}, 0
+	for _, group := range inventory.Groups {
+		if group.Group == "" || group.Group == "auto" || !monitorSyncGroup(group.Group) || slices.Contains([]string{"__proto__", "prototype", "constructor"}, group.Group) || strings.Contains(strings.ToLower(group.Group), "[depth limit]") || !known[group.Group] || seen[group.Group] || group.Models == nil {
+			return invalid
+		}
+		seen[group.Group] = true
+		count += len(group.Models)
+		if count > 20000 {
+			return invalid
+		}
+		models := make(map[string]bool, len(group.Models))
+		for _, name := range group.Models {
+			if !validMonitorSyncModelName(name) || slices.Contains([]string{"__proto__", "prototype", "constructor"}, name) || strings.Contains(strings.ToLower(name), "[redacted]") || strings.Contains(strings.ToLower(name), "[depth limit]") || models[name] {
+				return invalid
+			}
+			models[name] = true
+		}
+	}
+	return nil
+}
+
 func validateMonitorSyncEvidence(data MonitorData, execution MonitorExecution, proofRequests map[string]bool) error {
 	if !data.ModelInventoryComplete && !data.TokenGroupsComplete && len(data.TokenGroups) == 0 {
 		return nil

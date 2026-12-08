@@ -124,11 +124,46 @@ type MonitorFlow struct {
 // Extraction is a server-owned, declarative recipe executed by the browser.
 // Paths are RFC 6901 JSON pointers, never JavaScript or query expressions.
 type MonitorExtraction struct {
-	Version   int                   `json:"version"`
-	Adapter   string                `json:"adapter,omitempty"`
-	Requests  []MonitorRequestRule  `json:"requests"`
-	Mappings  []MonitorMapping      `json:"mappings"`
-	TokenList *MonitorTokenListRule `json:"token_list,omitempty"`
+	Version        int                        `json:"version"`
+	Adapter        string                     `json:"adapter,omitempty"`
+	Requests       []MonitorRequestRule       `json:"requests"`
+	Mappings       []MonitorMapping           `json:"mappings"`
+	TokenList      *MonitorTokenListRule      `json:"token_list,omitempty"`
+	ModelInventory *MonitorModelInventoryRule `json:"model_inventory,omitempty"`
+}
+
+// Ordinary model membership is independent of captured purchase quotes.
+// Models being present selects nested group rows; otherwise Items contains models.
+type MonitorModelInventoryRule struct {
+	RequestID  string                      `json:"request_id"`
+	Items      string                      `json:"items"`
+	Group      string                      `json:"group,omitempty"`
+	Models     *string                     `json:"models,omitempty"`
+	Name       string                      `json:"name"`
+	ScopeGroup string                      `json:"scope_group,omitempty"`
+	Pagination *MonitorTokenListPagination `json:"pagination,omitempty"`
+}
+
+type MonitorModelInventory struct {
+	Status string                       `json:"status"`
+	Groups []MonitorModelInventoryGroup `json:"groups,omitempty"`
+}
+
+type MonitorModelInventoryGroup struct {
+	Group  string   `json:"group"`
+	Models []string `json:"models"`
+}
+
+func (inventory *MonitorModelInventory) UnmarshalJSON(data []byte) error {
+	type inventoryJSON MonitorModelInventory
+	var decoded inventoryJSON
+	var shape any
+	if common.Unmarshal(data, &shape) != nil || monitorJSONContainsNull(shape) ||
+		common.DecodeJsonBodyStrict(bytes.NewReader(data), &decoded) != nil {
+		return errors.New("The model directory data is invalid")
+	}
+	*inventory = MonitorModelInventory(decoded)
+	return nil
 }
 
 // Token list paths address either the response or the current row. A nil
@@ -193,11 +228,12 @@ type MonitorPriceSource struct {
 // explicitly selected. Adapter parsing remains in the independent extension.
 func (extraction *MonitorExtraction) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Version   int                  `json:"version"`
-		Adapter   common.RawMessage    `json:"adapter"`
-		Requests  []MonitorRequestRule `json:"requests"`
-		Mappings  []MonitorMapping     `json:"mappings"`
-		TokenList common.RawMessage    `json:"token_list"`
+		Version        int                  `json:"version"`
+		Adapter        common.RawMessage    `json:"adapter"`
+		Requests       []MonitorRequestRule `json:"requests"`
+		Mappings       []MonitorMapping     `json:"mappings"`
+		TokenList      common.RawMessage    `json:"token_list"`
+		ModelInventory common.RawMessage    `json:"model_inventory"`
 	}
 	if err := common.DecodeJsonBodyStrict(bytes.NewReader(data), &decoded); err != nil {
 		return err
@@ -223,7 +259,31 @@ func (extraction *MonitorExtraction) UnmarshalJSON(data []byte) error {
 		rule.tokenListJSON.Items = *rule.Items
 		tokenList = (*MonitorTokenListRule)(rule.tokenListJSON)
 	}
-	*extraction = MonitorExtraction{Version: decoded.Version, Adapter: adapter, Requests: decoded.Requests, Mappings: decoded.Mappings, TokenList: tokenList}
+	var inventory *MonitorModelInventoryRule
+	if len(decoded.ModelInventory) != 0 {
+		type inventoryJSON MonitorModelInventoryRule
+		rule := struct {
+			*inventoryJSON
+			Items      *string `json:"items"`
+			Name       *string `json:"name"`
+			Group      *string `json:"group"`
+			ScopeGroup *string `json:"scope_group"`
+		}{inventoryJSON: &inventoryJSON{}}
+		var shape any
+		if adapter != "" || common.Unmarshal(decoded.ModelInventory, &shape) != nil || monitorJSONContainsNull(shape) ||
+			common.DecodeJsonBodyStrict(bytes.NewReader(decoded.ModelInventory), &rule) != nil || rule.Items == nil || rule.Name == nil || rule.Group != nil && *rule.Group == "" || rule.ScopeGroup != nil && *rule.ScopeGroup == "" {
+			return errors.New("The model directory data is invalid")
+		}
+		rule.inventoryJSON.Items, rule.inventoryJSON.Name = *rule.Items, *rule.Name
+		if rule.Group != nil {
+			rule.inventoryJSON.Group = *rule.Group
+		}
+		if rule.ScopeGroup != nil {
+			rule.inventoryJSON.ScopeGroup = *rule.ScopeGroup
+		}
+		inventory = (*MonitorModelInventoryRule)(rule.inventoryJSON)
+	}
+	*extraction = MonitorExtraction{Version: decoded.Version, Adapter: adapter, Requests: decoded.Requests, Mappings: decoded.Mappings, TokenList: tokenList, ModelInventory: inventory}
 	return nil
 }
 
@@ -486,20 +546,39 @@ type MonitorTopup struct {
 }
 
 type MonitorData struct {
-	ExecutionOrigin        string                `json:"execution_origin,omitempty"`
-	SchemaVersion          int                   `json:"schema_version,omitempty"`
-	Sources                []MonitorResultSource `json:"sources,omitempty"`
-	Missing                []string              `json:"missing,omitempty"`
-	AccountID              string                `json:"account_id"` // upstream identity, not internal ID
-	Balances               []MonitorBalance      `json:"balances"`
-	Groups                 []MonitorGroup        `json:"groups"`
-	Models                 []MonitorModelPrice   `json:"models"`
-	Topups                 []MonitorTopup        `json:"topups"`
-	Warnings               []string              `json:"warnings"`
-	PricingStatus          string                `json:"pricing_status,omitempty"`
-	ModelInventoryComplete bool                  `json:"model_inventory_complete,omitempty"`
-	TokenGroupsComplete    bool                  `json:"token_groups_complete,omitempty"`
-	TokenGroups            []MonitorTokenGroup   `json:"token_groups,omitempty"`
+	ExecutionOrigin        string                 `json:"execution_origin,omitempty"`
+	SchemaVersion          int                    `json:"schema_version,omitempty"`
+	Sources                []MonitorResultSource  `json:"sources,omitempty"`
+	Missing                []string               `json:"missing,omitempty"`
+	AccountID              string                 `json:"account_id"` // upstream identity, not internal ID
+	Balances               []MonitorBalance       `json:"balances"`
+	Groups                 []MonitorGroup         `json:"groups"`
+	Models                 []MonitorModelPrice    `json:"models"`
+	Topups                 []MonitorTopup         `json:"topups"`
+	Warnings               []string               `json:"warnings"`
+	PricingStatus          string                 `json:"pricing_status,omitempty"`
+	ModelInventoryComplete bool                   `json:"model_inventory_complete,omitempty"`
+	ModelInventory         *MonitorModelInventory `json:"model_inventory,omitempty"`
+	TokenGroupsComplete    bool                   `json:"token_groups_complete,omitempty"`
+	TokenGroups            []MonitorTokenGroup    `json:"token_groups,omitempty"`
+}
+
+func (data *MonitorData) UnmarshalJSON(raw []byte) error {
+	type dataJSON MonitorData
+	decoded := struct {
+		*dataJSON
+		ModelInventory common.RawMessage `json:"model_inventory"`
+	}{dataJSON: &dataJSON{}}
+	if err := common.DecodeJsonBodyStrict(bytes.NewReader(raw), &decoded); err != nil {
+		return err
+	}
+	if len(decoded.ModelInventory) != 0 {
+		if common.GetJsonType(decoded.ModelInventory) != "object" || common.Unmarshal(decoded.ModelInventory, &decoded.dataJSON.ModelInventory) != nil {
+			return errors.New("The model directory data is invalid")
+		}
+	}
+	*data = MonitorData(*decoded.dataJSON)
+	return nil
 }
 
 type MonitorJobRequest struct {

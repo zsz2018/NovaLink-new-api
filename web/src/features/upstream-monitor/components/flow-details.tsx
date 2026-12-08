@@ -174,6 +174,7 @@ export function FlowDetails(props: {
   const { t } = useTranslation()
   const mode = monitorCollectionMode(props.flow)
   const dedicated = props.flow.extraction?.adapter !== undefined
+  const inventory = props.flow.extraction?.model_inventory
   const fields = [
     { label: t('Upstream site'), value: props.siteName ?? props.flow.site_id },
     { label: t('Collection mode'), value: t(mode) },
@@ -280,6 +281,35 @@ export function FlowDetails(props: {
                 ]}
               />
             </section>
+            {inventory && (
+              <section className='space-y-2'>
+                <h3 className='font-medium'>{t('Model directory')}</h3>
+                <dl className='grid gap-3 text-sm sm:grid-cols-3'>
+                  <div>
+                    <dt className='text-muted-foreground'>{t('Request')}</dt>
+                    <dd className='wrap-anywhere'>{inventory.request_id}</dd>
+                  </div>
+                  <div>
+                    <dt className='text-muted-foreground'>
+                      {t('Upstream group')}
+                    </dt>
+                    <dd className='wrap-anywhere'>
+                      {inventory.scope_group ?? t('All upstream groups')}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className='text-muted-foreground'>
+                      {t('Directory coverage')}
+                    </dt>
+                    <dd>
+                      {inventory.pagination
+                        ? t('Paginated response')
+                        : t('Single full response')}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            )}
             {!dedicated && (
               <section className='space-y-3'>
                 <h3 className='font-medium'>{t('Field mappings')}</h3>

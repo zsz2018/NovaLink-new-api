@@ -257,6 +257,35 @@ describe('browser flow handoff', () => {
     }
   )
 
+  test('shows the configured model directory request separately from quote mappings', () => {
+    render(
+      <FlowDetails
+        flow={{
+          ...flow,
+          extraction: {
+            ...flow.extraction,
+            model_inventory: {
+              request_id: 'prices',
+              items: '/models',
+              name: '/id',
+              scope_group: 'vip',
+              pagination: {
+                page: '/page',
+                page_size: '/size',
+                total: '/total',
+              },
+            },
+          },
+        }}
+        onClose={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Model directory')).toBeVisible()
+    expect(screen.getByText('vip')).toBeVisible()
+    expect(screen.getByText('Paginated response')).toBeVisible()
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  })
+
   test('saved multi-page login shows conditions, exact page bindings and read-only variable references', () => {
     const credentialPage = 'https://provider.example/login/password'
     render(

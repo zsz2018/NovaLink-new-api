@@ -85,11 +85,12 @@ func runMonitorModelSyncJob(ctx context.Context, job model.MonitorJob, config Mo
 	if err != nil {
 		return err
 	}
-	stale := job.ConfigVersion != config.Version || job.FlowID != account.FlowID || newer
+	flowIndex := slices.IndexFunc(config.Flows, func(flow MonitorFlow) bool { return flow.ID == job.FlowID && flow.Revision == job.FlowRevision })
+	stale := job.ConfigVersion != config.Version || job.FlowID != account.FlowID || flowIndex < 0 || newer
 	verifiedCapture := !stale && verifiedMonitorModelCapture(job, snapshot, data, account, site)
-	var inventory map[string]map[string]bool
+	var inventory monitorModelDirectory
 	if verifiedCapture {
-		inventory = monitorCapturedModelInventory(data)
+		inventory = monitorCapturedModelInventory(data, config.Flows[flowIndex].Extraction)
 	}
 	tokens := map[string]MonitorTokenGroup{}
 	for _, token := range data.TokenGroups {
@@ -144,20 +145,58 @@ func verifiedMonitorModelCapture(job model.MonitorJob, snapshot model.MonitorSna
 		execution.Flow.ID == job.FlowID && execution.Flow.Revision == job.FlowRevision
 }
 
-func monitorCapturedModelInventory(data MonitorData) map[string]map[string]bool {
-	if !data.ModelInventoryComplete {
-		return nil
+type monitorModelDirectory struct {
+	groups            map[string]map[string]bool
+	unavailableReason string
+	ordinary          bool
+}
+
+// Both preview and worker use the same membership map and unavailable reason.
+// Only native NewAPI retains its distinct price-row inventory contract.
+func monitorCapturedModelInventory(data MonitorData, extraction *MonitorExtraction) monitorModelDirectory {
+	directory := monitorModelDirectory{unavailableReason: "The upstream model inventory is incomplete"}
+	if extraction == nil {
+		return directory
 	}
-	inventory := make(map[string]map[string]bool, len(data.Groups))
+	if extraction.Adapter == "" {
+		directory.ordinary = true
+		switch {
+		case extraction.ModelInventory == nil:
+			directory.unavailableReason = "No model directory source is configured"
+		case data.ModelInventory == nil || data.ModelInventory.Status == "source_missing":
+			directory.unavailableReason = "The model directory source was not captured"
+		case data.ModelInventory.Status == "account_unverified":
+			directory.unavailableReason = "The model directory could not be verified for the current account"
+		case data.ModelInventory.Status == "pagination_incomplete":
+			directory.unavailableReason = "The model directory pagination is incomplete"
+		case data.ModelInventory.Status != "verified":
+			directory.unavailableReason = "The model directory data is invalid"
+		default:
+			directory.groups = make(map[string]map[string]bool, len(data.ModelInventory.Groups))
+			for _, group := range data.ModelInventory.Groups {
+				members := make(map[string]bool, len(group.Models))
+				for _, name := range group.Models {
+					members[name] = true
+				}
+				directory.groups[group.Group] = members
+			}
+			directory.unavailableReason = "No verified model directory for the upstream group"
+		}
+		return directory
+	}
+	if extraction.Adapter != "newapi" || !data.ModelInventoryComplete {
+		return directory
+	}
+	directory.groups = make(map[string]map[string]bool, len(data.Groups))
 	for _, group := range data.Groups {
-		inventory[group.Name] = make(map[string]bool)
+		directory.groups[group.Name] = make(map[string]bool)
 	}
 	for _, entry := range data.Models {
-		if members := inventory[entry.Group]; members != nil {
+		if members := directory.groups[entry.Group]; members != nil {
 			members[entry.Name] = true
 		}
 	}
-	return inventory
+	return directory
 }
 
 func hasNewerMonitorModelCapture(tx *gorm.DB, job model.MonitorJob) (bool, error) {
@@ -166,7 +205,7 @@ func hasNewerMonitorModelCapture(tx *gorm.DB, job model.MonitorJob) (bool, error
 	return newer > 0, err
 }
 
-func planMonitorModelSync(ctx context.Context, plan monitorModelSyncPlan, policy *MonitorModelSyncPolicy, account MonitorAccount, site MonitorSite, fingerprint string, token MonitorTokenGroup, inventory map[string]map[string]bool, fetch MonitorChannelModelProbe, diff MonitorChannelModelDiff) (monitorModelSyncPlan, error) {
+func planMonitorModelSync(ctx context.Context, plan monitorModelSyncPlan, policy *MonitorModelSyncPolicy, account MonitorAccount, site MonitorSite, fingerprint string, token MonitorTokenGroup, inventory monitorModelDirectory, fetch MonitorChannelModelProbe, diff MonitorChannelModelDiff) (monitorModelSyncPlan, error) {
 	event := &plan.event
 	if err := model.DB.WithContext(ctx).First(&plan.channel, event.ChannelID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return plan, err
@@ -192,12 +231,14 @@ func planMonitorModelSync(ctx context.Context, plan monitorModelSyncPlan, policy
 	default:
 		event.ObservedGroup = token.Group
 		groupChanged := token.Group != event.PreviousGroup
-		expected := inventory[token.Group]
+		expected := inventory.groups[token.Group]
 		switch {
+		case expected == nil && inventory.ordinary:
+			event.Action, event.Reason = "attention", inventory.unavailableReason
 		case groupChanged && (!policy.AutoRebind || !policy.Enabled || len(expected) == 0):
 			event.Action, event.Reason = "attention", "Upstream token group changed"
 		case expected == nil:
-			event.Action, event.Reason = "attention", "The upstream model inventory is incomplete"
+			event.Action, event.Reason = "attention", inventory.unavailableReason
 		default:
 			return compareMonitorModelInventory(ctx, plan, policy, expected, ownedPause, fetch, diff), nil
 		}

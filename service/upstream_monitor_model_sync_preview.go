@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -90,7 +91,30 @@ func PreviewMonitorModelSync(ctx context.Context, request MonitorModelSyncPrevie
 	if !verifiedMonitorModelCapture(job, snapshot, data, account, site) {
 		return preview, nil
 	}
-	inventory := monitorCapturedModelInventory(data)
+	// Configuration saves can change bindings without collecting again. Never
+	// reuse ordinary directory evidence for a different extraction with the same
+	// revision number, including different scope, pages or direct identity source.
+	if flow.Extraction != nil && flow.Extraction.Adapter == "" {
+		frozen, err := monitorExecution(&job)
+		if err != nil {
+			return preview, err
+		}
+		capturedFlow := frozen.Flow
+		if data.ExecutionOrigin == site.BackupOrigin {
+			capturedFlow, err = monitorBackupFlow(capturedFlow, frozen.Site)
+			if err != nil {
+				return preview, err
+			}
+			flow, err = monitorBackupFlow(flow, site)
+			if err != nil {
+				return preview, err
+			}
+		}
+		if !reflect.DeepEqual(capturedFlow.Extraction, flow.Extraction) {
+			return preview, nil
+		}
+	}
+	inventory := monitorCapturedModelInventory(data, flow.Extraction)
 	policy := *binding.ModelSync
 	policy.Enabled, policy.AutoRebind, policy.AllowedModels = request.Enabled, request.AutoRebind, request.AllowedModels
 	var token MonitorTokenGroup
@@ -100,10 +124,10 @@ func PreviewMonitorModelSync(ctx context.Context, request MonitorModelSyncPrevie
 			break
 		}
 	}
-	if data.TokenGroupsComplete && token.Enabled && policy.Enabled && policy.AutoRebind && token.Group != "auto" && len(inventory[token.Group]) > 0 {
+	if data.TokenGroupsComplete && token.Enabled && policy.Enabled && policy.AutoRebind && token.Group != "auto" && len(inventory.groups[token.Group]) > 0 {
 		preview.Group = token.Group
 	}
-	for name := range maps.Keys(inventory[preview.Group]) {
+	for name := range maps.Keys(inventory.groups[preview.Group]) {
 		if validMonitorSyncModelName(name) {
 			preview.Catalogue = append(preview.Catalogue, name)
 		}

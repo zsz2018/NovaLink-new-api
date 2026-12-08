@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Model directory": "Model directory",
+    "Directory coverage": "Directory coverage",
+    "Verified model directory": "Verified model directory",
+    "Verified model count": "Verified model count",
+    "All upstream groups": "All upstream groups",
+    "Paginated response": "Paginated response",
+    "Single full response": "Single full response",
+    "No model directory source is configured": "No model directory source is configured",
+    "The model directory source was not captured": "The model directory source was not captured",
+    "The model directory could not be verified for the current account": "The model directory could not be verified for the current account",
+    "The model directory pagination is incomplete": "The model directory pagination is incomplete",
+    "The model directory data is invalid": "The model directory data is invalid",
+    "No verified model directory for the upstream group": "No verified model directory for the upstream group",
     "No price change requires a group ratio update": "No price change requires a group ratio update",
     "Pricing user group has a special ratio that overrides this group ratio": "Pricing user group has a special ratio that overrides this group ratio",
     "Raised to keep every displayed model tier above the configured margin floor": "Raised to keep every displayed model tier above the configured margin floor",

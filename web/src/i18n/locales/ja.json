@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Model directory": "モデル一覧",
+    "Directory coverage": "モデル一覧の対象範囲",
+    "Verified model directory": "モデル一覧は検証済みです",
+    "Verified model count": "検証済みモデル数",
+    "All upstream groups": "すべての上流グループ",
+    "Paginated response": "ページ分割された応答",
+    "Single full response": "1回の完全な応答",
+    "No model directory source is configured": "モデル一覧の取得元が設定されていません",
+    "The model directory source was not captured": "モデル一覧の取得元を収集できませんでした",
+    "The model directory could not be verified for the current account": "モデル一覧を現在のログインアカウントに関連付けられません",
+    "The model directory pagination is incomplete": "モデル一覧のすべてのページを収集できていません",
+    "The model directory data is invalid": "モデル一覧のデータが無効です",
+    "No verified model directory for the upstream group": "この上流グループの検証済みモデル一覧がありません",
     "No price change requires a group ratio update": "グループ倍率の更新が必要な価格変動はありません",
     "Pricing user group has a special ratio that overrides this group ratio": "価格計算に使うユーザーグループの特別倍率が、このグループの倍率より優先されます",
     "Raised to keep every displayed model tier above the configured margin floor": "表示中のすべてのモデル価格帯で設定した最低利益率を確保するため、倍率を引き上げました",

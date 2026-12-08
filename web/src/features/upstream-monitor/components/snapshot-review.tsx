@@ -7,6 +7,7 @@ import { formatTimestamp } from '@/lib/format'
 
 import { formatMonitorMessage } from '../lib/task-messages'
 import type { MonitorSnapshot } from '../types'
+import { SnapshotInventoryStatus } from './snapshot-inventory-status'
 import { SnapshotPricingStatus } from './snapshot-pricing-status'
 
 export function SnapshotReview(props: {
@@ -44,6 +45,10 @@ export function SnapshotReview(props: {
         <SnapshotPricingStatus
           data={props.snapshot.data}
           coreComplete={usable}
+        />
+        <SnapshotInventoryStatus
+          inventory={props.snapshot.data.model_inventory}
+          showGroups
         />
         {props.snapshot.data.groups.some((group) => group.cost_unsupported) && (
           <ul className='space-y-1 text-sm'>

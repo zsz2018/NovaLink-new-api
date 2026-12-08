@@ -304,7 +304,13 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 			!reflect.DeepEqual(flow.Extraction.TokenList, execution.Flow.Extraction.TokenList) || !reflect.DeepEqual(flow.Extraction.TokenList, current.Extraction.TokenList)
 		hasToken = len(proposedTokens) != 0
 	}
-	needsTokenPreview := retainCore && tokenChanged && hasToken
+	// A configured ordinary directory always needs a fresh full-site preview;
+	// neither unchanged-core reuse nor the token-only shortcut can publish it.
+	hasInventory := flow.Extraction != nil && flow.Extraction.ModelInventory != nil
+	if hasInventory && request.Preview == nil {
+		return flow, errors.New("Preview the complete structured result before saving mappings")
+	}
+	needsTokenPreview := !hasInventory && retainCore && tokenChanged && hasToken
 	if request.TokenPreview != nil && !needsTokenPreview {
 		return flow, errors.New("Preview the complete structured result before saving mappings")
 	}
@@ -336,6 +342,9 @@ func SaveMonitorBrowserFlow(device *model.MonitorDevice, id string, request Moni
 		preview, err := validateMonitorBatch(*request.Preview, execution, job.CreatedAt)
 		if err != nil {
 			return flow, err
+		}
+		if flow.Extraction.ModelInventory != nil && (preview.ModelInventory == nil || preview.ModelInventory.Status != "verified") {
+			return flow, errors.New(monitorCapturedModelInventory(preview, flow.Extraction).unavailableReason)
 		}
 		if expected := config.Accounts[accountIndex].ExternalID; expected != "" && expected != preview.AccountID {
 			return flow, errors.New("Captured account identity does not match the configured account")

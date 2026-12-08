@@ -21,6 +21,7 @@ import {
 } from '../lib/task-messages'
 import type { MonitorConfig } from '../types'
 import { FlowSteps } from './flow-details'
+import { SnapshotInventoryStatus } from './snapshot-inventory-status'
 import { SnapshotReview } from './snapshot-review'
 
 export function JobDetail(props: {
@@ -104,6 +105,9 @@ export function JobDetail(props: {
                 </p>
               )}
             </div>
+            <SnapshotInventoryStatus
+              inventory={result.snapshot?.data.model_inventory}
+            />
             {job.mode === 'record' && (
               <p className='text-muted-foreground text-sm'>
                 {job.status === 'completed'

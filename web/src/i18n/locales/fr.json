@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Model directory": "Catalogue des modèles",
+    "Directory coverage": "Portée du catalogue",
+    "Verified model directory": "Catalogue des modèles vérifié",
+    "Verified model count": "Nombre de modèles vérifiés",
+    "All upstream groups": "Tous les groupes amont",
+    "Paginated response": "Réponse paginée",
+    "Single full response": "Réponse complète unique",
+    "No model directory source is configured": "Aucune source de catalogue des modèles configurée",
+    "The model directory source was not captured": "La source du catalogue des modèles n’a pas été collectée",
+    "The model directory could not be verified for the current account": "Le catalogue des modèles ne peut pas être associé au compte connecté",
+    "The model directory pagination is incomplete": "La pagination du catalogue des modèles est incomplète",
+    "The model directory data is invalid": "Les données du catalogue des modèles sont invalides",
+    "No verified model directory for the upstream group": "Aucun catalogue des modèles vérifié pour le groupe amont",
     "No price change requires a group ratio update": "Aucune variation de prix ne nécessite de modifier le coefficient du groupe",
     "Pricing user group has a special ratio that overrides this group ratio": "Le groupe utilisateur de tarification applique un coefficient spécial qui remplace celui de ce groupe",
     "Raised to keep every displayed model tier above the configured margin floor": "Coefficient augmenté pour garantir le seuil de marge configuré pour chaque palier de modèle affiché",

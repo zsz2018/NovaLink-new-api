@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Model directory": "Danh mục mô hình",
+    "Directory coverage": "Phạm vi danh mục",
+    "Verified model directory": "Danh mục mô hình đã xác minh",
+    "Verified model count": "Số mô hình đã xác minh",
+    "All upstream groups": "Tất cả nhóm nguồn cung",
+    "Paginated response": "Phản hồi phân trang",
+    "Single full response": "Một phản hồi đầy đủ",
+    "No model directory source is configured": "Chưa cấu hình nguồn danh mục mô hình",
+    "The model directory source was not captured": "Chưa thu thập được nguồn danh mục mô hình",
+    "The model directory could not be verified for the current account": "Không thể liên kết danh mục mô hình với tài khoản đang đăng nhập",
+    "The model directory pagination is incomplete": "Chưa thu thập đủ các trang danh mục mô hình",
+    "The model directory data is invalid": "Dữ liệu danh mục mô hình không hợp lệ",
+    "No verified model directory for the upstream group": "Chưa có danh mục mô hình đã xác minh cho nhóm nguồn cung này",
     "No price change requires a group ratio update": "Không có thay đổi giá nào yêu cầu cập nhật hệ số nhóm",
     "Pricing user group has a special ratio that overrides this group ratio": "Hệ số riêng của nhóm người dùng dùng để định giá ghi đè hệ số của nhóm này",
     "Raised to keep every displayed model tier above the configured margin floor": "Đã tăng hệ số để mọi bậc giá mô hình hiển thị đạt mức biên lợi nhuận tối thiểu đã đặt",

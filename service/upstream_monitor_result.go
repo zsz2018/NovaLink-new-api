@@ -240,6 +240,9 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 		return errors.New("Invalid monitor extraction rules")
 	}
 	if extraction.Adapter != "" {
+		if extraction.ModelInventory != nil {
+			return errors.New("The model directory data is invalid")
+		}
 		if extraction.TokenList != nil {
 			return errors.New("Invalid monitor token list rules")
 		}
@@ -282,6 +285,14 @@ func validateMonitorExtractionSchema(extraction *MonitorExtraction, site Monitor
 	}
 	if extraction.Adapter != "" {
 		return nil
+	}
+	if extraction.ModelInventory != nil {
+		if extraction.TokenList != nil && extraction.TokenList.RequestID == extraction.ModelInventory.RequestID {
+			return errors.New("The model directory data is invalid")
+		}
+		if err := validateMonitorInventoryRule(extraction.ModelInventory, requests, site); err != nil {
+			return err
+		}
 	}
 	if extraction.TokenList != nil {
 		if err := validateMonitorTokenListRule(extraction.TokenList, requests); err != nil {
@@ -406,6 +417,11 @@ func validateMonitorBatch(result MonitorBatchResult, execution MonitorExecution,
 				return data, errors.New("Monitor result source does not match the configured requests")
 			}
 		}
+		if extraction.ModelInventory != nil && (request.ID == extraction.ModelInventory.RequestID || monitorAccountProofRequest(extraction, request)) {
+			if !monitorSyncGroup(source.Group) || source.Group != "" && !monitorFlowHasStage(execution.Flow.Steps, source.Group) {
+				return data, errors.New("The model directory data is invalid")
+			}
+		}
 		seen[source.RequestID] = true
 		key := source.RequestID + "\x00" + page
 		seenPages[key] = max(seenPages[key], source.CapturedAt)
@@ -425,7 +441,10 @@ func validateMonitorBatch(result MonitorBatchResult, execution MonitorExecution,
 			proof = proof && pageOrigin == execution.Site.Origin && capturedAt >= since
 		}
 		proofRequests[rule.ID] = proof && covered
-		missing = missing || !tokenList && !covered
+		missing = missing || !tokenList && !covered && !monitorDirectoryOnlyRequest(extraction, rule.ID)
+	}
+	if err := validateMonitorInventoryEvidence(data, execution, proofRequests); err != nil {
+		return data, err
 	}
 	if err := validateMonitorSyncEvidence(data, execution, proofRequests); err != nil {
 		return data, err

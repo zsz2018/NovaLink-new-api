@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,6 +139,29 @@ func monitorSecrets() (map[string]string, error) {
 func SaveMonitorConfig(config MonitorConfig) (MonitorConfig, error) {
 	if err := validateMonitorConfig(config); err != nil {
 		return config, err
+	}
+	var published *MonitorConfig
+	for _, flow := range config.Flows {
+		if flow.Extraction == nil || flow.Extraction.ModelInventory == nil {
+			continue
+		}
+		// The dashboard configuration endpoint has no browser preview evidence.
+		// Preserve published directory flows here; publish every edit through the
+		// leased recording endpoint that verifies a fresh complete site preview.
+		if published == nil {
+			current, err := GetMonitorConfig()
+			if err != nil {
+				return config, err
+			}
+			if current.Version != config.Version {
+				return config, ErrMonitorConflict
+			}
+			published = &current
+		}
+		index := slices.IndexFunc(published.Flows, func(existing MonitorFlow) bool { return existing.ID == flow.ID })
+		if index < 0 || !reflect.DeepEqual(published.Flows[index], flow) {
+			return config, errors.New("Preview the complete structured result before saving mappings")
+		}
 	}
 	if conflicts := monitorBindingConflicts(config.Bindings); len(conflicts) > 0 {
 		current, err := GetMonitorConfig()

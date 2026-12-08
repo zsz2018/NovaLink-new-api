@@ -117,6 +117,93 @@ const estimateKeys = [
 ] as const
 
 describe('structured collection result', () => {
+  test.each(Object.entries(messageResources))(
+    '%s includes exact localized model directory diagnostics',
+    async (language, resources) => {
+      const translations = createInstance()
+      await translations.init({
+        lng: language,
+        keySeparator: false,
+        nsSeparator: false,
+        resources: messageResources,
+      })
+      for (const key of [
+        'No model directory source is configured',
+        'The model directory source was not captured',
+        'The model directory could not be verified for the current account',
+        'The model directory pagination is incomplete',
+        'The model directory data is invalid',
+        'No verified model directory for the upstream group',
+      ]) {
+        expect(resources.translation).toHaveProperty(key)
+        expect(STATIC_I18N_KEYS).toContain(key)
+        expect(formatMonitorMessage(key, translations.t)).toBe(
+          translations.t(key)
+        )
+      }
+      expect(
+        formatMonitorMessage(
+          'Untrusted directory name $t(Save)',
+          translations.t
+        )
+      ).toBe('Untrusted directory name $t(Save)')
+    }
+  )
+
+  test.each([
+    ['source_missing', 'The model directory source was not captured'],
+    [
+      'account_unverified',
+      'The model directory could not be verified for the current account',
+    ],
+    ['pagination_incomplete', 'The model directory pagination is incomplete'],
+    ['invalid_catalogue', 'The model directory data is invalid'],
+  ] as const)(
+    'shows %s independently of successful price capture and preserves the structured result',
+    (status, message) => {
+      const data = {
+        ...snapshot.data,
+        pricing_status: 'available' as const,
+        model_inventory: { status },
+      }
+      render(
+        <SnapshotReview snapshot={{ ...snapshot, data }} onClose={vi.fn()} />
+      )
+      expect(screen.getByText(message)).toBeVisible()
+      expect(screen.getByText('Captured quotes available')).toBeVisible()
+      expect(screen.getByRole('textbox')).toHaveValue(
+        JSON.stringify(data, null, 2)
+      )
+    }
+  )
+
+  test('shows verified empty groups without treating other groups as empty', () => {
+    render(
+      <SnapshotReview
+        snapshot={{
+          ...snapshot,
+          data: {
+            ...snapshot.data,
+            model_inventory: {
+              status: 'verified',
+              groups: [
+                { group: 'empty-group', models: [] },
+                { group: 'paid-group', models: ['model-a'] },
+              ],
+            },
+          },
+        }}
+        onClose={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Verified model directory')).toBeVisible()
+    const table = screen.getByRole('table', { name: 'Model directory' })
+    expect(within(table).getByText('empty-group')).toBeVisible()
+    expect(within(table).getByText('paid-group')).toBeVisible()
+    expect(within(table).getByText('0')).toBeVisible()
+    expect(within(table).getByText('1')).toBeVisible()
+  })
+
   test('an incomplete empty-price capture keeps core errors visible without implying successful account collection', () => {
     render(
       <SnapshotReview

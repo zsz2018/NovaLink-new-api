@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Model directory": "模型目录",
+    "Directory coverage": "目录覆盖范围",
+    "Verified model directory": "模型目录已验证",
+    "Verified model count": "已验证模型数",
+    "All upstream groups": "全部上游分组",
+    "Paginated response": "分页返回",
+    "Single full response": "单次全量返回",
+    "No model directory source is configured": "未配置模型目录采集来源",
+    "The model directory source was not captured": "未采集到模型目录来源",
+    "The model directory could not be verified for the current account": "模型目录无法关联到当前登录账户",
+    "The model directory pagination is incomplete": "模型目录分页未采全",
+    "The model directory data is invalid": "模型目录数据无效",
+    "No verified model directory for the upstream group": "未取得该上游分组的完整模型目录",
     "No price change requires a group ratio update": "没有需要更新分组倍率的价格变动",
     "Pricing user group has a special ratio that overrides this group ratio": "计价用户分组的专用倍率覆盖了此分组倍率",
     "Raised to keep every displayed model tier above the configured margin floor": "已上调倍率，使所有显示的模型档位达到设置的利润率下限",

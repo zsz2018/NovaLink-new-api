@@ -2406,6 +2406,289 @@ func monitorTestTokenListConfig(adapter string) MonitorConfig {
 	return config
 }
 
+func monitorTestDirectoryConfig() MonitorConfig {
+	config := monitorTestConfig()
+	extraction := config.Flows[0].Extraction
+	extraction.Requests = append(extraction.Requests, MonitorRequestRule{ID: "directory", Method: "GET", URL: config.Sites[0].Origin + "/directory", PageURLs: []string{config.Sites[0].Origin + "/models"}})
+	extraction.ModelInventory = &MonitorModelInventoryRule{RequestID: "directory", Items: "/groups", Group: "/id", Models: new("/models"), Name: ""}
+	return config
+}
+
+func TestMonitorOrdinaryDirectorySchema(t *testing.T) {
+	config := monitorTestDirectoryConfig()
+	encoded, err := common.Marshal(config.Flows[0].Extraction)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		edit func(*MonitorExtraction)
+	}{
+		{"native contract", func(e *MonitorExtraction) { e.Adapter, e.Mappings = "newapi", []MonitorMapping{} }},
+		{"POST", func(e *MonitorExtraction) { e.Requests[4].Method = "POST" }},
+		{"fixed filter", func(e *MonitorExtraction) { e.Requests[4].Query = map[string]string{"group": "standard"} }},
+		{"missing pages", func(e *MonitorExtraction) { e.Requests[4].PageURLs = nil }},
+		{"external source", func(e *MonitorExtraction) { e.Requests[4].URL = "https://other.example/directory" }},
+		{"unreviewed flat scope", func(e *MonitorExtraction) { e.ModelInventory.Models, e.ModelInventory.Group = nil, "" }},
+		{"invalid pointer", func(e *MonitorExtraction) { e.ModelInventory.Name = "/name~9" }},
+		{"sensitive pointer", func(e *MonitorExtraction) { e.ModelInventory.Items = "/private_key" }},
+		{"unpaginated query", func(e *MonitorExtraction) { e.Requests[4].PageURLs[0] += "?page=1" }},
+		{"partial pagination", func(e *MonitorExtraction) { e.ModelInventory.Pagination = &MonitorTokenListPagination{Page: "/p"} }},
+		{"filtered pagination", func(e *MonitorExtraction) {
+			e.ModelInventory.Pagination = &MonitorTokenListPagination{Page: "/p", PageSize: "/size", Total: "/total"}
+			e.Requests[4].PageURLs[0] += "?status=active"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var extraction MonitorExtraction
+			require.NoError(t, common.Unmarshal(encoded, &extraction))
+			tc.edit(&extraction)
+			require.Error(t, validateMonitorExtraction(&extraction, config.Sites[0]))
+		})
+	}
+	for _, rule := range []string{
+		`null`, `{"request_id":"directory","items":"/groups"}`, `{"request_id":"directory","name":""}`,
+		`{"request_id":"directory","items":"/groups","name":"","models":null}`,
+		`{"request_id":"directory","items":"/groups","name":"","filter":{}}`,
+		`{"request_id":"directory","items":"/groups","name":"","group":""}`,
+		`{"request_id":"directory","items":"/groups","name":"","scope_group":""}`,
+	} {
+		var extraction MonitorExtraction
+		raw := `{"version":1,"requests":[],"mappings":[],"model_inventory":` + rule + `}`
+		require.Error(t, common.UnmarshalJsonStr(raw, &extraction), rule)
+	}
+	var extraction MonitorExtraction
+	require.NoError(t, common.Unmarshal(encoded, &extraction))
+	require.NoError(t, validateMonitorExtraction(&extraction, config.Sites[0]))
+	extraction.ModelInventory = &MonitorModelInventoryRule{RequestID: "directory", Items: "", Name: "", ScopeGroup: "standard"}
+	require.NoError(t, validateMonitorExtraction(&extraction, config.Sites[0]))
+	for _, raw := range []string{`{"model_inventory":null}`, `{"model_inventory":{"status":"verified","groups":[{"group":"standard","models":null}]}}`, `{"model_inventory":{"status":"verified","raw_body":{}}}`} {
+		var data MonitorData
+		require.Error(t, common.UnmarshalJsonStr(raw, &data), raw)
+	}
+}
+
+func TestMonitorOrdinaryDirectoryEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		edit      func(*MonitorExecution, *MonitorBatchResult)
+		wantError string
+	}{
+		{name: "verified independent of prices"},
+		{name: "verified backup origin", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Site.BackupOrigin = "https://backup.example"
+			b.ExecutionOrigin = e.Site.BackupOrigin
+			for i := range b.Sources {
+				b.Sources[i].URL = strings.Replace(b.Sources[i].URL, e.Site.Origin, e.Site.BackupOrigin, 1)
+				b.Sources[i].PageURL = strings.Replace(b.Sources[i].PageURL, e.Site.Origin, e.Site.BackupOrigin, 1)
+			}
+		}},
+		{name: "verified paginated source coverage", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Flow.Extraction.ModelInventory.Pagination = &MonitorTokenListPagination{Page: "/page", PageSize: "/size", Total: "/total"}
+			page := e.Site.Origin + "/models?page=2"
+			e.Flow.Extraction.Requests[4].PageURLs = append(e.Flow.Extraction.Requests[4].PageURLs, page)
+			source := b.Sources[4]
+			source.PageURL = page
+			b.Sources = append(b.Sources, source)
+		}},
+		{name: "known empty scoped flat", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Flow.Extraction.ModelInventory = &MonitorModelInventoryRule{RequestID: "directory", Name: "", ScopeGroup: "standard"}
+			b.Data.ModelInventory.Groups[0].Models = []string{}
+		}},
+		{name: "directory only failure preserves core", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+			b.Sources = b.Sources[:4]
+			b.Data.ModelInventory = &MonitorModelInventory{Status: "source_missing"}
+		}},
+		{name: "shared price failure keeps core incomplete", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Flow.Extraction.Mappings[3].RequestID = "directory"
+			b.Sources = b.Sources[:4]
+			b.Data.ModelInventory = &MonitorModelInventory{Status: "source_missing"}
+		}, wantError: "Monitor result is missing required fields or responses"},
+		{name: "cross response core failure remains incomplete", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Flow.Extraction.Mappings[1].Fields["amount"].Divide.Source = "directory"
+			b.Sources = b.Sources[:4]
+			b.Data.ModelInventory = nil
+		}, wantError: "Monitor result is missing required fields or responses"},
+		{name: "unknown status", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.ModelInventory.Status = "complete" }, wantError: "The model directory data is invalid"},
+		{name: "unverified facts", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.ModelInventory.Status = "account_unverified" }, wantError: "The model directory data is invalid"},
+		{name: "missing models is not empty", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.ModelInventory.Groups[0].Models = nil }, wantError: "The model directory data is invalid"},
+		{name: "unknown group", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.ModelInventory.Groups[0].Group = "other" }, wantError: "The model directory data is invalid"},
+		{name: "duplicate group", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+			b.Data.ModelInventory.Groups = append(b.Data.ModelInventory.Groups, b.Data.ModelInventory.Groups[0])
+		}, wantError: "The model directory data is invalid"},
+		{name: "duplicate model", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+			b.Data.ModelInventory.Groups[0].Models = []string{"same", "same"}
+		}, wantError: "The model directory data is invalid"},
+		{name: "invalid model", edit: func(_ *MonitorExecution, b *MonitorBatchResult) {
+			b.Data.ModelInventory.Groups[0].Models = []string{" bad"}
+		}, wantError: "The model directory data is invalid"},
+		{name: "wrong scope", edit: func(e *MonitorExecution, _ *MonitorBatchResult) {
+			e.Flow.Extraction.ModelInventory.ScopeGroup = "other"
+		}, wantError: "The model directory data is invalid"},
+		{name: "stale directory", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[4].CapturedAt -= 60 }, wantError: "The model directory data is invalid"},
+		{name: "missing pagination page", edit: func(e *MonitorExecution, _ *MonitorBatchResult) {
+			e.Flow.Extraction.ModelInventory.Pagination = &MonitorTokenListPagination{Page: "/page", PageSize: "/size", Total: "/total"}
+			e.Flow.Extraction.Requests[4].PageURLs = append(e.Flow.Extraction.Requests[4].PageURLs, e.Site.Origin+"/models?page=2")
+		}, wantError: "The model directory data is invalid"},
+		{name: "stale identity", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[0].CapturedAt -= 60 }, wantError: "The model directory data is invalid"},
+		{name: "translated identity", edit: func(e *MonitorExecution, _ *MonitorBatchResult) {
+			field := e.Flow.Extraction.Mappings[0].Fields["value"]
+			field.Translate = map[string]string{"42": "42"}
+			e.Flow.Extraction.Mappings[0].Fields["value"] = field
+		}, wantError: "The model directory data is invalid"},
+		{name: "undeclared stage", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Sources[4].Group = "undeclared" }, wantError: "The model directory data is invalid"},
+		{name: "declared stage", edit: func(e *MonitorExecution, b *MonitorBatchResult) {
+			e.Flow.Steps[0].Group, b.Sources[4].Group = "catalogue", "catalogue"
+		}},
+		{name: "native flag cannot authorize ordinary", edit: func(_ *MonitorExecution, b *MonitorBatchResult) { b.Data.ModelInventoryComplete = true }, wantError: "The model directory data is invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := monitorTestDirectoryConfig()
+			execution := MonitorExecution{Mode: "collect", Site: config.Sites[0], Flow: config.Flows[0], Account: config.Accounts[0]}
+			batch := monitorTestBatch(execution)
+			batch.Data.ModelInventory = &MonitorModelInventory{Status: "verified", Groups: []MonitorModelInventoryGroup{{Group: "standard", Models: []string{"unpriced"}}}}
+			if tc.edit != nil {
+				tc.edit(&execution, &batch)
+			}
+			data, err := validateMonitorBatch(batch, execution, common.GetTimestamp())
+			if tc.wantError != "" {
+				require.EqualError(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			directory := monitorCapturedModelInventory(data, execution.Flow.Extraction)
+			if data.ModelInventory.Status == "verified" {
+				assert.NotNil(t, directory.groups["standard"])
+				assert.Nil(t, directory.groups["unknown"])
+				assert.NotContains(t, directory.groups["standard"], "monitor-priced")
+			} else {
+				assert.Nil(t, directory.groups)
+			}
+		})
+	}
+}
+
+func TestMonitorOrdinaryDirectoryPublicationAndSync(t *testing.T) {
+	db := monitorTestDB(t)
+	device := monitorTestDevice(t)
+	config := monitorTestDirectoryConfig()
+	inventoryRule, inventoryRequest := config.Flows[0].Extraction.ModelInventory, config.Flows[0].Extraction.Requests[4]
+	config.Flows[0].Extraction.ModelInventory, config.Flows[0].Extraction.Requests = nil, config.Flows[0].Extraction.Requests[:4]
+	tokens := monitorTestTokenListConfig("").Flows[0].Extraction
+	config.Flows[0].Extraction.TokenList = tokens.TokenList
+	config.Flows[0].Extraction.Requests = append(config.Flows[0].Extraction.Requests, tokens.Requests[4])
+	config.Accounts[0].DeviceID = device.ID
+	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "Directory sync", Key: "directory-test-key", BaseURL: &config.Sites[0].Origin, Models: "old", Group: "local", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, channel.UpdateAbilities(nil))
+	config.Bindings = []MonitorBinding{{ID: "binding", AccountID: "account", ChannelID: channel.Id, UpstreamGroup: "standard", ModelSync: &MonitorModelSyncPolicy{ID: "policy", TokenID: "11", Enabled: true, AllowedModels: &[]string{"unpriced"}}}}
+	config, err := SaveMonitorConfig(config)
+	require.NoError(t, err)
+	job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", FlowID: "flow", Mode: "record"})
+	require.NoError(t, err)
+	polled, err := PollMonitorDevice(device, "", "")
+	require.NoError(t, err)
+	execution := polled["job"].(MonitorExecution)
+	execution.Flow.Extraction.ModelInventory = inventoryRule
+	execution.Flow.Extraction.Requests = append(execution.Flow.Extraction.Requests, inventoryRequest)
+	config.Flows[0] = execution.Flow
+	_, err = SaveMonitorConfig(config)
+	require.ErrorContains(t, err, "Preview the complete structured result")
+	previewBatch := monitorTestBatch(execution)
+	previewBatch.Sources = append(previewBatch.Sources, MonitorResultSource{RequestID: "tokens", URL: tokens.Requests[4].URL, Method: "GET", PageURL: tokens.Requests[4].PageURLs[1], CapturedAt: common.GetTimestamp()})
+	previewBatch.Data.ModelInventory = &MonitorModelInventory{Status: "source_missing"}
+	save := MonitorFlowSaveRequest{LeaseToken: execution.LeaseToken, Flow: execution.Flow, Preview: &previewBatch}
+	_, err = SaveMonitorBrowserFlow(device, job.ID, save)
+	require.EqualError(t, err, "The model directory source was not captured")
+	previewBatch.Data.ModelInventory = &MonitorModelInventory{Status: "verified", Groups: []MonitorModelInventoryGroup{{Group: "standard", Models: []string{"unpriced", "extra"}}}}
+	save.Preview = nil
+	_, err = SaveMonitorBrowserFlow(device, job.ID, save)
+	require.ErrorContains(t, err, "Preview the complete structured result")
+	save.Preview = &previewBatch
+	_, err = SaveMonitorBrowserFlow(device, job.ID, save)
+	require.NoError(t, err)
+	err = MonitorRecordEvent(device, job.ID, MonitorJobEvent{LeaseToken: execution.LeaseToken, Type: "complete", Complete: true})
+	require.NoError(t, err)
+	config, err = GetMonitorConfig()
+	require.NoError(t, err)
+	encoded, err := common.Marshal(config)
+	require.NoError(t, err)
+	var roundTrip MonitorConfig
+	require.NoError(t, common.Unmarshal(encoded, &roundTrip))
+	config, err = SaveMonitorConfig(roundTrip)
+	require.NoError(t, err, "unchanged directory flows can accompany dashboard configuration saves")
+	changed := config.Flows[0]
+	changed.Steps = []MonitorStep{{Action: "navigate", URL: config.Sites[0].Origin + "/changed"}}
+	roundTrip = config
+	roundTrip.Flows = []MonitorFlow{changed}
+	_, err = SaveMonitorConfig(roundTrip)
+	require.ErrorContains(t, err, "Preview the complete structured result")
+	probe := func(_ context.Context, _ *model.Channel) ([]string, error) { return []string{"unpriced", "extra"}, nil }
+	diff := func(ch *model.Channel, names []string) ([]string, []string) { return names, ch.GetModels() }
+	for _, tc := range []struct{ status, reason string }{
+		{"verified", ""},
+		{"source_missing", "The model directory source was not captured"},
+		{"account_unverified", "The model directory could not be verified for the current account"},
+		{"pagination_incomplete", "The model directory pagination is incomplete"},
+		{"invalid_catalogue", "The model directory data is invalid"},
+		{"other_group", "No verified model directory for the upstream group"},
+		{"empty", ""},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", Mode: "collect"})
+			require.NoError(t, err)
+			polled, err := PollMonitorDevice(device, "", "")
+			require.NoError(t, err)
+			execution := polled["job"].(MonitorExecution)
+			batch := monitorTestBatch(execution)
+			batch.Data.Models = nil
+			batch.Sources = append(batch.Sources, MonitorResultSource{RequestID: "tokens", URL: tokens.Requests[4].URL, Method: "GET", PageURL: tokens.Requests[4].PageURLs[1], CapturedAt: common.GetTimestamp()})
+			batch.Data.TokenGroupsComplete = true
+			batch.Data.TokenGroups = []MonitorTokenGroup{{ID: "11", Group: "standard", Enabled: true}}
+			batch.Data.ModelInventory = &MonitorModelInventory{Status: tc.status}
+			fetch := probe
+			switch tc.status {
+			case "verified":
+				batch.Data.ModelInventory.Groups = []MonitorModelInventoryGroup{{Group: "standard", Models: []string{"unpriced", "extra"}}}
+			case "other_group":
+				batch.Data.Groups = append(batch.Data.Groups, MonitorGroup{Name: "other", Ratio: new(1.0)})
+				batch.Data.ModelInventory = &MonitorModelInventory{Status: "verified", Groups: []MonitorModelInventoryGroup{{Group: "other", Models: []string{"different"}}}}
+			case "empty":
+				batch.Data.ModelInventory = &MonitorModelInventory{Status: "verified", Groups: []MonitorModelInventoryGroup{{Group: "standard", Models: []string{}}}}
+				fetch = func(context.Context, *model.Channel) ([]string, error) { return []string{}, nil }
+			}
+			_, err = SubmitMonitorBrowserResult(device, job.ID, MonitorResultRequest{LeaseToken: execution.LeaseToken, Result: batch})
+			require.NoError(t, err)
+			if tc.reason != "" {
+				fetch = func(context.Context, *model.Channel) ([]string, error) {
+					t.Fatal("unverified directory must not probe channel")
+					return nil, nil
+				}
+			}
+			preview, err := PreviewMonitorModelSync(t.Context(), MonitorModelSyncPreviewRequest{Version: config.Version, PolicyID: "policy", Enabled: true, AllowedModels: &[]string{"unpriced"}}, fetch, diff)
+			require.NoError(t, err)
+			if tc.reason != "" {
+				assert.Equal(t, tc.reason, preview.Reason)
+			}
+			if tc.status == "verified" {
+				assert.Equal(t, []string{"extra", "unpriced"}, preview.Catalogue)
+				assert.Equal(t, []string{"extra", "unpriced"}, preview.Available)
+				assert.Equal(t, []string{"unpriced"}, preview.Added)
+				assert.Equal(t, []string{"old"}, preview.Removed)
+			}
+			require.NoError(t, RunMonitorModelSync(t.Context(), fetch, diff))
+			var current model.Channel
+			require.NoError(t, db.First(&current, channel.Id).Error)
+			assert.Equal(t, "unpriced", current.Models, "unknown/empty inventories preserve previous models")
+			var event model.MonitorModelSyncEvent
+			require.NoError(t, db.Where("job_id = ?", job.ID).First(&event).Error)
+			assert.Equal(t, preview.Action, event.Action)
+			assert.Equal(t, preview.Reason, event.Reason)
+			if tc.status == "empty" {
+				assert.Equal(t, common.ChannelStatusAutoDisabled, current.Status)
+			}
+		})
+	}
+}
+
 func TestMonitorTokenListSchema(t *testing.T) {
 	config := monitorTestTokenListConfig("")
 	flow, site := config.Flows[0], config.Sites[0]
@@ -2871,7 +3154,11 @@ func TestMonitorTokenListGroupDetection(t *testing.T) {
 					require.NotEmpty(t, rows)
 					assert.Equal(t, job.ID, rows[0].JobID)
 					assert.Equal(t, tc.action, rows[0].Action)
-					assert.Equal(t, tc.reason, rows[0].Reason)
+					reason := tc.reason
+					if adapter == "" && (reason == "Upstream token group changed" || reason == "The upstream model inventory is incomplete") {
+						reason = "No model directory source is configured"
+					}
+					assert.Equal(t, reason, rows[0].Reason)
 					assert.Equal(t, id, rows[0].TokenID)
 					assert.Equal(t, "standard", rows[0].PreviousGroup)
 					assert.Equal(t, tc.observed, rows[0].ObservedGroup)

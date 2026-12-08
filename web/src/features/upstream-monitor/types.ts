@@ -111,6 +111,15 @@ export interface MonitorBillingMapping {
 export interface MonitorExtraction {
   version: 1
   adapter?: 'newapi' | 'sub2api'
+  model_inventory?: {
+    request_id: string
+    items: string
+    group?: string
+    models?: string
+    name: string
+    scope_group?: string
+    pagination?: { page: string; page_size: string; total: string }
+  }
   token_list?: {
     request_id: string
     items: string
@@ -313,8 +322,18 @@ export interface MonitorOfficialCatalog {
   verified_at: string
   entries: MonitorOfficialCatalogEntry[]
 }
+export interface MonitorModelInventory {
+  status:
+    | 'verified'
+    | 'source_missing'
+    | 'account_unverified'
+    | 'pagination_incomplete'
+    | 'invalid_catalogue'
+  groups?: { group: string; models: string[] }[]
+}
 export interface MonitorData {
   execution_origin?: string
+  model_inventory?: MonitorModelInventory
   pricing_status?: 'available' | 'partial' | 'unavailable'
   schema_version?: 1
   sources?: MonitorResultSource[]
