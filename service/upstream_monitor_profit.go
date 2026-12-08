@@ -210,18 +210,15 @@ func monitorProfitRowsWithRatios(db *gorm.DB, config MonitorConfig, snapshots []
 					}
 				}
 				matchedPrice, row.Reason = monitorComparisonPrice(data, account, site, upstream, binding.UpstreamGroup)
-				if matchedPrice != nil {
-					monitorCalculateProfitOn(db, &row, config.Scenario, account, site, *matchedPrice, entries[ability.Model])
-				}
 			}
 			if detail != nil {
 				*detail = monitorExplainProfit(row, config.Scenario, account, site, matchedPrice, entries[ability.Model])
+				row = detail.Row
 				operating.apply(&detail.Row, detail.TierSamples)
 				detail.OperatingEstimate = operating
 			} else if matchedPrice != nil {
-				local := entries[ability.Model]
-				expression, localErr := monitorLocalExpressionOn(db, local)
-				row.TierSamples = monitorProfitTierSamples(row, config.Scenario, account, site, *matchedPrice, expression, localErr, false)
+				expression, localErr := monitorLocalExpressionOn(db, entries[ability.Model])
+				row.TierSamples = monitorCompareProfit(&row, config.Scenario, account, site, *matchedPrice, expression, localErr, false)
 			}
 			operating.apply(&row, row.TierSamples)
 			rows = append(rows, row)
@@ -243,6 +240,8 @@ func monitorCalculateProfitOn(db *gorm.DB, row *MonitorProfitRow, scenario Monit
 }
 
 func monitorCalculateProfitWithExpression(row *MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, expression string, localErr error) {
+	row.Revenue, row.Cost, row.Profit, row.Margin, row.nominalSale = nil, nil, nil, nil, nil
+	row.LocalTier, row.UpstreamTier, row.Status = "", "", "pending"
 	row.Estimated, row.PriceSource = price.PriceSource != nil, price.PriceSource
 	if scenario.FeeBearer == "unknown" || account.FeeBearer == "unknown" {
 		row.Reason = "Confirm which party bears the recharge fees"
@@ -256,7 +255,7 @@ func monitorCalculateProfitWithExpression(row *MonitorProfitRow, scenario Monito
 		row.Reason = "Confirm upstream price currency and whether it includes the group ratio"
 		return
 	}
-	cost, upstreamTier, err := monitorUpstreamPrice(price, scenario)
+	cost, purchase, err := monitorUpstreamPrice(price, scenario)
 	if err != nil {
 		row.Reason = err.Error()
 		return
@@ -265,10 +264,14 @@ func monitorCalculateProfitWithExpression(row *MonitorProfitRow, scenario Monito
 		row.Reason = localErr.Error()
 		return
 	}
-	revenue, trace, err := monitorScenarioExpression(expression, scenario, false)
-	localTier := trace.MatchedTier
+	revenue, sale, err := monitorScenarioExpression(expression, scenario, false)
 	if err != nil {
 		row.Reason = err.Error()
+		return
+	}
+	row.LocalTier, row.UpstreamTier = sale.MatchedTier, purchase.MatchedTier
+	if sale.BillingUnit != purchase.BillingUnit {
+		row.Reason = "Local and upstream billing units differ"
 		return
 	}
 	localFactors, upstreamFactors := monitorProfitFactors(*row, scenario, account, site, &price)
@@ -296,7 +299,6 @@ func monitorCalculateProfitWithExpression(row *MonitorProfitRow, scenario Monito
 		margin = &ratio
 	}
 	row.Revenue, row.Cost, row.Profit, row.Margin = &revenue, &cost, &profit, margin
-	row.LocalTier, row.UpstreamTier = localTier, upstreamTier
 	row.Status, row.Reason = "ready", ""
 }
 

@@ -606,6 +606,7 @@ export const STATIC_I18N_KEYS = [
   'Upstream pricing rules need confirmation',
   'Upstream billing expression requires a USD site currency',
   'Upstream billing needs unsupported scenario input',
+  'Local and upstream billing units differ',
   'Upstream billing expression could not be evaluated',
 
   // Billing expression simulation diagnostics and conditional labels.

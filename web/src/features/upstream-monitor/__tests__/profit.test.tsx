@@ -541,6 +541,51 @@ describe('profit comparisons', () => {
     ).not.toBeInTheDocument()
   })
 
+  test('time tiers with identical usage show their own margins and label the summary', () => {
+    const peak = { unix: 1736035200, timezone: 'Asia/Shanghai' }
+    const offPeak = { unix: 1736006400, timezone: 'Asia/Shanghai' }
+    const row = { ...baseRow, pricing_time: peak, upstream_tier: 'Peak' }
+    const state = stateWithRows([row])
+    const samples = [
+      { ...row, input_tokens: 50_000, context_tokens: 50_000, margin: 0.491 },
+      {
+        ...row,
+        input_tokens: 50_000,
+        context_tokens: 50_000,
+        pricing_time: offPeak,
+        upstream_tier: 'Off-peak',
+        margin: 0.746,
+      },
+    ]
+    render(
+      <ProfitDetailBreakdown
+        detail={{
+          row,
+          scenario: state.config.scenario,
+          context_tokens: 50_000,
+          components: [],
+          tier_samples: samples,
+        }}
+      />
+    )
+
+    const table = within(
+      screen.getByRole('table', { name: 'Profit by pricing tier' })
+    )
+    expect(
+      table.getByRole('columnheader', { name: 'Representative time' })
+    ).toBeVisible()
+    expect(table.getByRole('row', { name: /\/ Peak/ })).toHaveTextContent(
+      '49.1%'
+    )
+    expect(table.getByRole('row', { name: /\/ Off-peak/ })).toHaveTextContent(
+      '74.6%'
+    )
+    expect(
+      screen.getByRole('region', { name: 'Lowest-margin pricing period' })
+    ).toBeVisible()
+  })
+
   test('operating mode shows each tier margin and keeps null or absent margins unavailable', () => {
     const samples = [
       {

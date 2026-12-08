@@ -27,6 +27,7 @@ import { latestMonitorSnapshots } from '../lib/jobs'
 import {
   formatProfitAmount,
   formatProfitPercent,
+  formatProfitTime,
   formatUpstreamProfitTier,
   hasLossMakingTier,
   profitMargin,
@@ -646,6 +647,9 @@ function ProfitTierMargins(props: {
         const fullLabel = [sample.local_tier, upstream]
           .filter(Boolean)
           .join(' / ')
+        const sampleTime = sample.pricing_time
+          ? formatProfitTime(sample.pricing_time, locale)
+          : undefined
         let label = fullLabel
         if (showLocalOnly && sample.local_tier) label = sample.local_tier
         else if (showUpstreamOnly && upstream) label = upstream
@@ -660,7 +664,8 @@ function ProfitTierMargins(props: {
             ))
         ) {
           const context = formatNumber(sample.context_tokens, locale)
-          label = label ? `${label} · ${context}` : context
+          const condition = [context, sampleTime].filter(Boolean).join(' · ')
+          label = label ? `${label} · ${condition}` : condition
         }
         const margin = profitMargin(sample, props.operatingMargin)
         const result = props.operatingMargin
@@ -671,9 +676,14 @@ function ProfitTierMargins(props: {
           : undefined
         return (
           <Badge
-            key={'input_tokens' in sample ? sample.input_tokens : 'scenario'}
+            key={
+              'input_tokens' in sample
+                ? `${sample.input_tokens}:${sample.pricing_time?.unix ?? ''}`
+                : 'scenario'
+            }
             title={[
               fullLabel,
+              sampleTime,
               'context_tokens' in sample
                 ? `${t('Full input context')}: ${formatNumber(sample.context_tokens, locale)}`
                 : '',

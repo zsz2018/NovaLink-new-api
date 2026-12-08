@@ -1,8 +1,13 @@
 {
   "translation": {
+    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "Chaque ligne compare les deux tarifs à la même heure et pour le même usage. Les heures affichées sont des exemples où chaque combinaison de tarifs s’applique.",
+    "Local and upstream billing units differ": "Les unités de facturation locale et amont diffèrent",
+    "Lowest-margin pricing period": "Période avec la marge brute la plus faible",
     "Model directory": "Catalogue des modèles",
     "Directory coverage": "Portée du catalogue",
     "Directory sort parameters": "Paramètres de tri du catalogue",
+    "Profit by pricing tier": "Marge par palier tarifaire",
+    "Representative time": "Heure représentative",
     "Verified model directory": "Catalogue des modèles vérifié",
     "Verified model count": "Nombre de modèles vérifiés",
     "All upstream groups": "Tous les groupes amont",

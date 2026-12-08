@@ -183,6 +183,8 @@ OpenAI 已于 2026-05-12 下线 DALL·E 2/3；其校验、默认值和倍率保�
 | `ceil` | `ceil(x) → float64` | Ceiling |
 | `floor` | `floor(x) → float64` | Floor |
 
+Time functions use the live clock in real requests. Offline simulations can supply a fixed `RequestInput.EvaluationTime` to evaluate both prices at the same instant.
+
 ### Expression Examples
 
 ```

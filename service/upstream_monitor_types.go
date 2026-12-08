@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"errors"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -475,6 +476,7 @@ type MonitorScenario struct {
 	FeeRate               float64 `json:"fee_rate"`
 	FeeBearer             string  `json:"fee_bearer"`
 	UserGroup             string  `json:"user_group"` // optional special group price
+	pricingTime           time.Time
 }
 
 type MonitorBalance struct {
@@ -650,9 +652,11 @@ type MonitorProfitRow struct {
 	SnapshotID    string                    `json:"snapshot_id"`
 	CapturedAt    int64                     `json:"captured_at"`
 	TierSamples   []MonitorProfitTierSample `json:"tier_samples,omitempty"`
+	PricingTime   *MonitorProfitTime        `json:"pricing_time,omitempty"`
 	Estimated     bool                      `json:"estimated"`
 	PriceSource   *MonitorPriceSource       `json:"price_source,omitempty"`
 	Operating     *MonitorOperatingResult   `json:"operating,omitempty"`
 	nominalSale   *float64
 	specialRatio  bool
+	pricingTime   time.Time
 }

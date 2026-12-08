@@ -171,6 +171,9 @@ func monitorScenarioExpression(expression string, scenario MonitorScenario, upst
 		case *ast.VariableDeclaratorNode, *ast.MemberNode, *ast.PredicateNode, *ast.ArrayNode, *ast.MapNode:
 			return true
 		case *ast.IdentifierNode:
+			if !scenario.pricingTime.IsZero() && slices.Contains([]string{"hour", "minute", "weekday"}, value.Value) {
+				return false
+			}
 			return !slices.Contains([]string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "tier", "fixed", "max", "min", "abs", "ceil", "floor"}, value.Value)
 		}
 		return false
@@ -180,7 +183,7 @@ func monitorScenarioExpression(expression string, scenario MonitorScenario, upst
 	if err := validateMonitorScenarioQuantities(scenario); err != nil {
 		return 0, billingexpr.TraceResult{}, err
 	}
-	value, trace, err := billingexpr.RunExpr(expression, monitorExpressionParams(expression, scenario))
+	value, trace, err := billingexpr.RunExprWithRequest(expression, monitorExpressionParams(expression, scenario), billingexpr.RequestInput{EvaluationTime: scenario.pricingTime})
 	if err != nil || !monitorFinite(value) {
 		return 0, trace, errors.New(evaluationMessage)
 	}
@@ -205,44 +208,43 @@ func monitorExpressionParams(expression string, scenario MonitorScenario) billin
 	return billingexpr.TokenParams{P: p, C: float64(scenario.OutputTokens), Len: float64(scenario.InputTokens) + float64(scenario.CacheRead) + float64(scenario.CacheWrite), CR: float64(scenario.CacheRead), CC: float64(scenario.CacheWrite), CC1h: 0, CC12h: 0}
 }
 
-func monitorUpstreamPrice(price MonitorModelPrice, scenario MonitorScenario) (float64, string, error) {
+func monitorUpstreamPrice(price MonitorModelPrice, scenario MonitorScenario) (float64, billingexpr.TraceResult, error) {
 	if err := validateMonitorScenarioQuantities(scenario); err != nil {
-		return 0, "", err
+		return 0, billingexpr.TraceResult{}, err
 	}
 	if price.PricingPending {
-		return 0, "", errors.New("Upstream pricing rules need confirmation")
+		return 0, billingexpr.TraceResult{}, errors.New("Upstream pricing rules need confirmation")
 	}
 	if err := validateMonitorPriceTiers(price); err != nil {
-		return 0, "", err
+		return 0, billingexpr.TraceResult{}, err
 	}
 	if price.BillingExpression != "" || price.BillingUnit == "expression" {
 		if len(price.Tiers) != 0 || price.BillingUnit != "expression" {
-			return 0, "", errors.New("Invalid upstream billing expression")
+			return 0, billingexpr.TraceResult{}, errors.New("Invalid upstream billing expression")
 		}
 		// Captured coefficients retain the validated row/site currency. Reporting
 		// conversion is applied by monitorProfitFactors after evaluation.
-		cost, trace, err := monitorScenarioExpression(price.BillingExpression, scenario, true)
-		return cost, trace.MatchedTier, err
+		return monitorScenarioExpression(price.BillingExpression, scenario, true)
 	}
 	if price.BillingUnit == "request" {
 		if price.RequestPrice == nil {
-			return 0, "", errors.New("Upstream request price is unknown")
+			return 0, billingexpr.TraceResult{}, errors.New("Upstream request price is unknown")
 		}
 		cost := *price.RequestPrice * float64(scenario.Requests)
 		if !monitorFinite(cost) {
-			return 0, "", errors.New("Scenario amount is outside the supported range")
+			return 0, billingexpr.TraceResult{}, errors.New("Scenario amount is outside the supported range")
 		}
-		return cost, "", nil
+		return cost, billingexpr.TraceResult{BillingUnit: billingexpr.BillingUnitRequest}, nil
 	}
 	if price.BillingUnit != "token" || price.TokenUnit == nil || !monitorFinite(*price.TokenUnit) || *price.TokenUnit <= 0 {
-		return 0, "", errors.New("Upstream billing rule or token unit is unsupported")
+		return 0, billingexpr.TraceResult{}, errors.New("Upstream billing rule or token unit is unsupported")
 	}
 	if price.Input == nil || price.Output == nil {
-		return 0, "", errors.New("A required upstream unit price is unknown")
+		return 0, billingexpr.TraceResult{}, errors.New("A required upstream unit price is unknown")
 	}
 	rates, label, cost, err := monitorUpstreamTokenPrices(price, scenario)
 	if err != nil {
-		return 0, "", err
+		return 0, billingexpr.TraceResult{}, err
 	}
 	quantities := [4]int{scenario.InputTokens, scenario.OutputTokens, scenario.CacheRead, scenario.CacheWrite}
 	if price.TierMode == "graduated" {
@@ -253,15 +255,15 @@ func monitorUpstreamPrice(price MonitorModelPrice, scenario MonitorScenario) (fl
 			continue
 		}
 		if rates[i] == nil {
-			return 0, "", errors.New("A required upstream unit price is unknown")
+			return 0, billingexpr.TraceResult{}, errors.New("A required upstream unit price is unknown")
 		}
 		cost += float64(count) / *price.TokenUnit * *rates[i]
 	}
 	cost *= float64(scenario.Requests)
 	if !monitorFinite(cost) {
-		return 0, "", errors.New("Scenario amount is outside the supported range")
+		return 0, billingexpr.TraceResult{}, errors.New("Scenario amount is outside the supported range")
 	}
-	return cost, label, nil
+	return cost, billingexpr.TraceResult{BillingUnit: billingexpr.BillingUnitToken, MatchedTier: label}, nil
 }
 
 // Returns prices in the upstream token unit and the cost already attributed to

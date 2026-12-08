@@ -191,6 +191,7 @@ const fixedMonitorMessages = new Set([
   'Local billing needs unsupported scenario input',
   'Local billing expression could not be evaluated',
   'Upstream billing needs unsupported scenario input',
+  'Local and upstream billing units differ',
   'Upstream billing expression could not be evaluated',
   'Upstream request price is unknown',
   'Upstream billing rule or token unit is unsupported',

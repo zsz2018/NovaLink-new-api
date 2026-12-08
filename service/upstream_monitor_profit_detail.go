@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"time"
 
@@ -127,6 +128,7 @@ type MonitorProfitTierSample struct {
 	Reason        string                   `json:"reason"`
 	Components    []MonitorProfitComponent `json:"components,omitempty"`
 	Operating     *MonitorOperatingResult  `json:"operating,omitempty"`
+	PricingTime   *MonitorProfitTime       `json:"pricing_time,omitempty"`
 	nominalSale   *float64
 }
 
@@ -193,10 +195,13 @@ func monitorKnownAmount(value float64) *float64 {
 
 func monitorExplainProfit(row MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price *MonitorModelPrice, local model.ModelPricingEntry) MonitorProfitDetail {
 	expression, localErr := monitorLocalExpression(local)
-	detail := monitorProfitScenarioDetail(row, scenario, account, site, price, expression)
+	var samples []MonitorProfitTierSample
 	if price != nil {
-		detail.TierSamples = monitorProfitTierSamples(row, scenario, account, site, *price, expression, localErr, true)
+		samples = monitorCompareProfit(&row, scenario, account, site, *price, expression, localErr, true)
+		scenario.pricingTime = row.pricingTime
 	}
+	detail := monitorProfitScenarioDetail(row, scenario, account, site, price, expression)
+	detail.TierSamples = samples
 	return detail
 }
 
@@ -224,17 +229,13 @@ func monitorProfitScenarioDetail(row MonitorProfitRow, scenario MonitorScenario,
 			purchase.TokenUnit = price.TokenUnit
 			purchase.BasePrices = &MonitorPriceTier{Input: price.Input, Output: price.Output, CacheRead: price.CacheRead, CacheWrite: price.CacheWrite}
 		}
-		value, tier, err := monitorUpstreamPrice(*price, scenario)
+		value, trace, err := monitorUpstreamPrice(*price, scenario)
 		if err == nil {
-			purchase.Tier = tier
+			purchase.Tier, purchase.Unit = trace.MatchedTier, string(trace.BillingUnit)
 			purchase.BaseAmount = monitorKnownAmount(value)
 			if price.Currency == site.Currency {
 				purchase.Amount = monitorKnownAmount(purchase.convert(value))
-			}
-			if price.BillingUnit == "expression" && price.Currency == site.Currency {
-				_, trace, err := monitorScenarioExpression(price.BillingExpression, scenario, true)
-				if err == nil {
-					purchase.Unit = string(trace.BillingUnit)
+				if price.BillingUnit == "expression" {
 					purchaseRates = monitorExpressionUnitPrices(price.BillingExpression, scenario, trace, value)
 				}
 			}
@@ -307,10 +308,25 @@ func monitorProfitScenarioDetail(row MonitorProfitRow, scenario MonitorScenario,
 	return detail
 }
 
-// Both sides use the same input length and the saved output, cache and request
-// quantities. Boundary candidates determine the inputs, while the billing
-// engine remains responsible for selecting and evaluating each pricing tier.
-func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, localExpression string, localErr error, includeComponents bool) []MonitorProfitTierSample {
+// Compare the saved usage and any discovered tier boundaries. For time-based
+// pricing, the summary is the lowest gross margin at the saved usage.
+func monitorCompareProfit(row *MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, expression string, localErr error, includeComponents bool) []MonitorProfitTierSample {
+	times := monitorProfitTimes(expression, price.BillingExpression)
+	row.PricingTime, row.pricingTime = nil, time.Time{}
+	if len(times) == 0 {
+		monitorCalculateProfitWithExpression(row, scenario, account, site, price, expression, localErr)
+	}
+	samples := monitorProfitTierSamples(row, scenario, account, site, price, expression, localErr, includeComponents, times)
+	if len(times) != 0 && len(samples) == 0 {
+		// Never report a summary or allow repricing on partial coverage.
+		monitorCalculateProfitWithExpression(row, scenario, account, site, price, expression, localErr)
+	}
+	return samples
+}
+
+// Boundary candidates determine the inputs. The billing engine selects each
+// side's tier with the same time, input length, output, cache and request count.
+func monitorProfitTierSamples(row *MonitorProfitRow, scenario MonitorScenario, account MonitorAccount, site MonitorSite, price MonitorModelPrice, localExpression string, localErr error, includeComponents bool, times []time.Time) []MonitorProfitTierSample {
 	boundaries := map[int]bool{}
 	cache := scenario.CacheRead + scenario.CacheWrite
 	addBoundary := func(boundary int) {
@@ -337,6 +353,7 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 			continue
 		}
 		vars := billingexpr.UsedVars(expression)
+		coveredInputs := map[ast.Node]bool{}
 		ast.Find(tree.Node, func(node ast.Node) bool {
 			comparison, ok := node.(*ast.BinaryNode)
 			if !ok || !slices.Contains([]string{"<", "<=", ">", ">=", "==", "!="}, comparison.Operator) {
@@ -361,7 +378,11 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 			default:
 				return false
 			}
-			if !monitorFinite(value) || value > float64(maxMonitorScenarioTokens+cache) {
+			if !monitorFinite(value) {
+				return false
+			}
+			coveredInputs[variable] = true
+			if value > float64(maxMonitorScenarioTokens+cache) {
 				return false
 			}
 			boundary := int(math.Floor(value))
@@ -385,8 +406,19 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 			}
 			return false
 		})
+		// A time/usage cross product is complete only if every input-dependent
+		// conditional changes at one of the input boundaries collected above.
+		if len(times) != 0 && ast.Find(tree.Node, func(node ast.Node) bool {
+			conditional, ok := node.(*ast.ConditionalNode)
+			return ok && ast.Find(conditional.Cond, func(node ast.Node) bool {
+				id, ok := node.(*ast.IdentifierNode)
+				return ok && (id.Value == "len" || id.Value == "p") && !coveredInputs[node]
+			}) != nil
+		}) != nil {
+			return nil
+		}
 	}
-	if len(boundaries) == 0 || len(boundaries) > 64 {
+	if len(boundaries) == 0 && len(times) == 0 || len(boundaries) > maxMonitorProfitSamples {
 		return nil
 	}
 	ordered := make([]int, 0, len(boundaries))
@@ -395,15 +427,14 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 	}
 	slices.Sort(ordered)
 	inputs := make([]int, 0, len(ordered)+1)
-	if includeComponents {
+	if len(ordered) == 0 {
+		inputs = append(inputs, scenario.InputTokens)
+	} else if includeComponents || len(times) != 0 {
 		for _, boundary := range ordered {
 			if len(inputs) == 0 || inputs[len(inputs)-1] != boundary {
 				inputs = append(inputs, boundary)
 			}
 			inputs = append(inputs, boundary+1)
-		}
-		if len(inputs) > 64 {
-			return nil
 		}
 	} else {
 		// One trial per interval, using the saved input in its own interval.
@@ -421,29 +452,60 @@ func monitorProfitTierSamples(row MonitorProfitRow, scenario MonitorScenario, ac
 			lower = upper + 1
 		}
 	}
+	usesTime := len(times) != 0
+	if !usesTime {
+		times = []time.Time{{}}
+	} else if !slices.Contains(inputs, scenario.InputTokens) {
+		inputs = append(inputs, scenario.InputTokens)
+		slices.Sort(inputs)
+	}
+	if len(inputs)*len(times) > maxMonitorProfitSamples {
+		return nil
+	}
+	base := *row
 	samples := make([]MonitorProfitTierSample, 0, len(inputs))
 	for _, input := range inputs {
-		trial := scenario
-		trial.InputTokens = input
-		result := row
-		if input != scenario.InputTokens {
-			result = MonitorProfitRow{LocalRatio: row.LocalRatio, UpstreamRatio: row.UpstreamRatio, Status: "pending"}
-			monitorCalculateProfitWithExpression(&result, trial, account, site, price, localExpression, localErr)
-		}
-		sample := MonitorProfitTierSample{
-			InputTokens: input, ContextTokens: input + cache,
-			LocalTier: result.LocalTier, UpstreamTier: result.UpstreamTier,
-			Revenue: result.Revenue, Cost: result.Cost, Profit: result.Profit, Margin: result.Margin,
-			Status: result.Status, Reason: result.Reason, nominalSale: result.nominalSale,
-		}
-		if includeComponents || result.Status != "ready" {
-			breakdown := monitorProfitScenarioDetail(result, trial, account, site, &price, localExpression)
-			sample.LocalTier, sample.UpstreamTier = breakdown.Local.Tier, breakdown.Upstream.Tier
-			if includeComponents {
-				sample.Components = breakdown.Components
+		start := len(samples)
+		for _, instant := range times {
+			trial := scenario
+			trial.InputTokens, trial.pricingTime = input, instant
+			result := base
+			if usesTime || input != scenario.InputTokens {
+				monitorCalculateProfitWithExpression(&result, trial, account, site, price, localExpression, localErr)
 			}
+			if usesTime {
+				result.PricingTime = &MonitorProfitTime{Unix: instant.Unix(), Timezone: instant.Location().String()}
+				result.pricingTime = instant
+				unavailable := result.Status != "ready" || result.Margin == nil
+				lowerMargin := row.Margin != nil && (unavailable || *result.Margin < *row.Margin)
+				if input == scenario.InputTokens && (row.PricingTime == nil || row.Status == "ready" && (result.Status != "ready" || lowerMargin)) {
+					*row = result
+				}
+			}
+			sample := MonitorProfitTierSample{
+				InputTokens: input, ContextTokens: input + cache,
+				LocalTier: result.LocalTier, UpstreamTier: result.UpstreamTier,
+				Revenue: result.Revenue, Cost: result.Cost, Profit: result.Profit, Margin: result.Margin,
+				Status: result.Status, Reason: result.Reason, nominalSale: result.nominalSale,
+			}
+			if includeComponents || result.Status != "ready" {
+				breakdown := monitorProfitScenarioDetail(result, trial, account, site, &price, localExpression)
+				sample.LocalTier, sample.UpstreamTier = breakdown.Local.Tier, breakdown.Upstream.Tier
+				if includeComponents {
+					sample.Components = breakdown.Components
+				}
+			}
+			if usesTime {
+				if slices.ContainsFunc(samples[start:], func(previous MonitorProfitTierSample) bool {
+					previous.PricingTime = nil
+					return reflect.DeepEqual(previous, sample)
+				}) {
+					continue
+				}
+				sample.PricingTime = &MonitorProfitTime{Unix: instant.Unix(), Timezone: instant.Location().String()}
+			}
+			samples = append(samples, sample)
 		}
-		samples = append(samples, sample)
 	}
 	return samples
 }
@@ -463,7 +525,8 @@ func monitorExpressionUnitPrices(expression string, scenario MonitorScenario, tr
 	}
 	vars := billingexpr.UsedVars(expression)
 	params := monitorExpressionParams(expression, scenario)
-	coefficients, ok := monitorAffinePrice(tree.Node, params)
+	request := billingexpr.RequestInput{EvaluationTime: scenario.pricingTime}
+	coefficients, ok := monitorAffinePrice(tree.Node, params, request)
 	if !ok || coefficients[4] != 0 {
 		return prices
 	}
@@ -492,7 +555,7 @@ func monitorExpressionUnitPrices(expression string, scenario MonitorScenario, tr
 }
 
 // Coefficients are p,c,cr,cc and the constant term, in USD per million tokens.
-func monitorAffinePrice(node ast.Node, params billingexpr.TokenParams) ([5]float64, bool) {
+func monitorAffinePrice(node ast.Node, params billingexpr.TokenParams, request billingexpr.RequestInput) ([5]float64, bool) {
 	var value [5]float64
 	switch node := node.(type) {
 	case *ast.IntegerNode:
@@ -520,7 +583,7 @@ func monitorAffinePrice(node ast.Node, params billingexpr.TokenParams) ([5]float
 		}
 		return value, true
 	case *ast.UnaryNode:
-		value, ok := monitorAffinePrice(node.Node, params)
+		value, ok := monitorAffinePrice(node.Node, params, request)
 		if !ok {
 			return value, false
 		}
@@ -534,21 +597,21 @@ func monitorAffinePrice(node ast.Node, params billingexpr.TokenParams) ([5]float
 	case *ast.CallNode:
 		name, ok := node.Callee.(*ast.IdentifierNode)
 		if ok && name.Value == "tier" && len(node.Arguments) == 2 {
-			return monitorAffinePrice(node.Arguments[1], params)
+			return monitorAffinePrice(node.Arguments[1], params, request)
 		}
 	case *ast.ConditionalNode:
 		condition := node.Cond.String() + ` ? tier("true", p * 0) : tier("false", p * 0)`
-		_, trace, err := billingexpr.RunExpr(condition, params)
+		_, trace, err := billingexpr.RunExprWithRequest(condition, params, request)
 		if err != nil {
 			return value, false
 		}
 		if trace.MatchedTier == "true" {
-			return monitorAffinePrice(node.Exp1, params)
+			return monitorAffinePrice(node.Exp1, params, request)
 		}
-		return monitorAffinePrice(node.Exp2, params)
+		return monitorAffinePrice(node.Exp2, params, request)
 	case *ast.BinaryNode:
-		left, lok := monitorAffinePrice(node.Left, params)
-		right, rok := monitorAffinePrice(node.Right, params)
+		left, lok := monitorAffinePrice(node.Left, params, request)
+		right, rok := monitorAffinePrice(node.Right, params, request)
 		if !lok || !rok {
 			return value, false
 		}

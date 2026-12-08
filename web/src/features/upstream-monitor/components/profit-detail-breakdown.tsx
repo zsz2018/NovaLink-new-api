@@ -14,6 +14,7 @@ import { formatNumber, formatTimestamp } from '@/lib/format'
 import {
   formatProfitAmount,
   formatProfitPercent,
+  formatProfitTime,
   profitMargin,
 } from '../lib/profit'
 import { formatMonitorMessage } from '../lib/task-messages'
@@ -34,6 +35,16 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const detail = props.detail
   const currency = detail.scenario.currency
+  const hasTimeTiers = detail.tier_samples?.some(
+    (sample) => sample.pricing_time
+  )
+  const tierTableLabel = hasTimeTiers
+    ? t('Profit by pricing tier')
+    : t('Profit at tier boundaries')
+  const summaryLabel =
+    detail.row.pricing_time && detail.row.status === 'ready'
+      ? t('Lowest-margin pricing period')
+      : t('Scenario result')
   const priceSource = detail.upstream?.price_source ?? detail.row.price_source
   const estimated =
     detail.row.estimated ||
@@ -111,6 +122,7 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
     ),
     {
       context_tokens: detail.context_tokens,
+      pricing_time: detail.row.pricing_time,
       local_tier: detail.local?.tier || detail.row.local_tier,
       upstream_tier: detail.upstream?.tier || detail.row.upstream_tier,
       components: detail.components,
@@ -192,8 +204,19 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           })}
         </p>
       )}
-      <section className='space-y-3' aria-label={t('Scenario result')}>
-        <h3 className='font-medium'>{t('Scenario result')}</h3>
+      <section className='space-y-3' aria-label={summaryLabel}>
+        <h3 className='font-medium'>{summaryLabel}</h3>
+        {detail.row.pricing_time && (
+          <p className='text-muted-foreground text-xs'>
+            {[
+              detail.row.local_tier,
+              upstreamTier(detail.row.upstream_tier),
+              formatProfitTime(detail.row.pricing_time, locale),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        )}
         <dl className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
           {[
             [t('Scenario net revenue'), money(detail.row.revenue)],
@@ -225,21 +248,36 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
         />
       )}
       {!!detail.tier_samples?.length && (
-        <section
-          className='space-y-3'
-          aria-label={t('Profit at tier boundaries')}
-        >
-          <h3 className='font-medium'>{t('Profit at tier boundaries')}</h3>
+        <section className='space-y-3' aria-label={tierTableLabel}>
+          <h3 className='font-medium'>{tierTableLabel}</h3>
           <p className='text-muted-foreground text-xs'>
-            {t(
-              'Each row compares both sides at the same input length near a pricing threshold. Output, cache usage, and request count stay unchanged. These scenarios are alternatives and are not added together.'
-            )}
+            {hasTimeTiers
+              ? t(
+                  'Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.'
+                )
+              : t(
+                  'Each row compares both sides at the same input length near a pricing threshold. Output, cache usage, and request count stay unchanged. These scenarios are alternatives and are not added together.'
+                )}
           </p>
           <StaticDataTable
             data={detail.tier_samples}
-            getRowKey={(sample) => sample.input_tokens}
-            tableProps={{ 'aria-label': t('Profit at tier boundaries') }}
+            getRowKey={(sample) =>
+              `${sample.input_tokens}:${sample.pricing_time?.unix ?? ''}`
+            }
+            tableProps={{ 'aria-label': tierTableLabel }}
             columns={[
+              ...(hasTimeTiers
+                ? [
+                    {
+                      id: 'time',
+                      header: t('Representative time'),
+                      cell: (sample: MonitorProfitTierSample) =>
+                        sample.pricing_time
+                          ? formatProfitTime(sample.pricing_time, locale)
+                          : '—',
+                    },
+                  ]
+                : []),
               {
                 id: 'context',
                 header: t('Full input context'),
@@ -327,6 +365,9 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           let label = `${t('Full input context')} · ${formatNumber(group.context_tokens, locale)}`
           if (group.local_tier || group.upstream_tier) {
             label += ` · ${group.local_tier || '—'} / ${upstreamTier(group.upstream_tier)}`
+          }
+          if (group.pricing_time) {
+            label += ` · ${formatProfitTime(group.pricing_time, locale)}`
           }
           return (
             <div key={label} className='space-y-2'>

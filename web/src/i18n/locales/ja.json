@@ -1,8 +1,13 @@
 {
   "translation": {
+    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "各行は同じ時刻と使用量で双方の料金を比較します。表示時刻は各料金の組み合わせが適用される例です。",
+    "Local and upstream billing units differ": "自サイトと上流の課金単位が異なります",
+    "Lowest-margin pricing period": "粗利率が最も低い時間帯",
     "Model directory": "モデル一覧",
     "Directory coverage": "モデル一覧の対象範囲",
     "Directory sort parameters": "モデル一覧の並べ替えパラメーター",
+    "Profit by pricing tier": "料金区分別の利益",
+    "Representative time": "代表時刻",
     "Verified model directory": "モデル一覧は検証済みです",
     "Verified model count": "検証済みモデル数",
     "All upstream groups": "すべての上流グループ",
