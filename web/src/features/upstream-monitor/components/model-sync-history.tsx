@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/collapsible'
 import { formatTimestamp } from '@/lib/format'
 
+import { monitorChannelStatus, monitorChannelStatuses } from '../lib/bindings'
 import { formatMonitorModelSyncReason } from '../lib/task-messages'
 import type { MonitorState } from '../types'
 import { ModelSyncRetention } from './model-sync-retention'
@@ -61,39 +62,9 @@ export function MonitorChannelStatus(props: {
   syncPaused?: boolean
 }) {
   const { t } = useTranslation()
-  if (props.status === 3 && props.syncPaused) {
-    return (
-      <StatusBadge
-        label={t('Paused by model sync')}
-        variant='warning'
-        copyable={false}
-      />
-    )
-  }
-  if (props.status === 1) {
-    return (
-      <StatusBadge label={t('Enabled')} variant='success' copyable={false} />
-    )
-  }
-  if (props.status === 2) {
-    return (
-      <StatusBadge
-        label={t('Manual Disabled')}
-        variant='warning'
-        copyable={false}
-      />
-    )
-  }
-  if (props.status === 3) {
-    return (
-      <StatusBadge
-        label={t('Auto Disabled')}
-        variant='danger'
-        copyable={false}
-      />
-    )
-  }
-  return <StatusBadge label={t('Unknown')} copyable={false} />
+  const status = monitorChannelStatus(props.status, props.syncPaused)
+  const { labelKey, variant } = monitorChannelStatuses[status]
+  return <StatusBadge label={t(labelKey)} variant={variant} copyable={false} />
 }
 
 export function ModelSyncHistory(props: {

@@ -13,6 +13,24 @@ export type MonitorBindingScope = Pick<
   'channel_id' | 'account_id' | 'upstream_group'
 >
 
+export const monitorChannelStatuses = {
+  enabled: { labelKey: 'Enabled', variant: 'success' },
+  manualDisabled: { labelKey: 'Manual Disabled', variant: 'warning' },
+  autoDisabled: { labelKey: 'Auto Disabled', variant: 'danger' },
+  syncPaused: { labelKey: 'Paused by model sync', variant: 'warning' },
+  unknown: { labelKey: 'Unknown', variant: 'neutral' },
+} as const
+
+export function monitorChannelStatus(
+  status?: number,
+  syncPaused?: boolean
+): keyof typeof monitorChannelStatuses {
+  if (status === 1) return 'enabled'
+  if (status === 2) return 'manualDisabled'
+  if (status === 3) return syncPaused ? 'syncPaused' : 'autoDisabled'
+  return 'unknown'
+}
+
 export function monitorDetectionStatus(
   state: MonitorState,
   binding: MonitorBinding,

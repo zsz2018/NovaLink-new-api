@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -7,6 +7,7 @@ import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   Tooltip,
   TooltipContent,
@@ -19,6 +20,8 @@ import {
   monitorBindingConflicts,
   monitorBindingKey,
   monitorBindingRelationships,
+  monitorChannelStatus,
+  monitorChannelStatuses,
   monitorDetectionStatus,
   retainBindingModelSync,
 } from '../lib/bindings'
@@ -32,6 +35,7 @@ import type {
   SaveMonitorConfig,
 } from '../types'
 import { BindingDialog } from './binding-dialog'
+import { MonitorSelect } from './form-fields'
 import { ModelSyncDialog } from './model-sync-dialog'
 import { ModelSyncAction, MonitorChannelStatus } from './model-sync-history'
 
@@ -78,6 +82,11 @@ export function BindingsPanel(props: {
     version: number
   } | null>(null)
   const [pending, setPending] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const [search, setSearch] = useState('')
+  const [accountFilter, setAccountFilter] = useState('')
+  const [groupFilter, setGroupFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
   const config = props.state.config
   const relationships = monitorBindingRelationships(config.bindings)
   const conflicts = monitorBindingConflicts(config.bindings)
@@ -92,10 +101,12 @@ export function BindingsPanel(props: {
       latestChecks.set(event.policy_id, event)
     }
   }
-  const channel = (item: MonitorBinding) =>
-    props.state.channels.find((channel) => channel.id === item.channel_id)
-  const account = (item: MonitorBinding) =>
-    config.accounts.find((account) => account.id === item.account_id)
+  const channelsByID = new Map(
+    props.state.channels.map((item) => [item.id, item])
+  )
+  const accountsByID = new Map(config.accounts.map((item) => [item.id, item]))
+  const channel = (item: MonitorBinding) => channelsByID.get(item.channel_id)
+  const account = (item: MonitorBinding) => accountsByID.get(item.account_id)
   const groupLabel = (item: MonitorBinding) =>
     monitorGroupLabel(
       item.upstream_group,
@@ -106,6 +117,56 @@ export function BindingsPanel(props: {
     )
   const policyFor = (item: MonitorBinding) =>
     relationships.get(monitorBindingKey(item))?.model_sync
+
+  const accountOptions = new Map<string, string>()
+  const groupOptions = new Map<string, string>()
+  for (const item of config.bindings) {
+    accountOptions.set(item.account_id, account(item)?.name ?? item.account_id)
+    if (accountFilter && item.account_id !== accountFilter) continue
+    const label = groupLabel(item)
+    const previous = groupOptions.get(item.upstream_group)
+    groupOptions.set(
+      item.upstream_group,
+      previous !== undefined && previous !== label ? item.upstream_group : label
+    )
+  }
+  if (accountFilter && !accountOptions.has(accountFilter)) {
+    accountOptions.set(
+      accountFilter,
+      accountsByID.get(accountFilter)?.name ?? accountFilter
+    )
+  }
+  if (groupFilter && !groupOptions.has(groupFilter)) {
+    groupOptions.set(groupFilter, groupFilter)
+  }
+
+  const keyword = search.trim().toLowerCase()
+  const visibleBindings = config.bindings.filter((item) => {
+    if (accountFilter && item.account_id !== accountFilter) return false
+    if (groupFilter && item.upstream_group !== groupFilter) return false
+    const local = channel(item)
+    if (
+      statusFilter &&
+      monitorChannelStatus(local?.status, local?.model_sync_paused) !==
+        statusFilter
+    ) {
+      return false
+    }
+    if (!keyword) return true
+    const models = item.local_model
+      ? [item.local_model]
+      : (local?.models.split(',') ?? [])
+    return [
+      local?.name,
+      String(item.channel_id),
+      ...models,
+      item.upstream_model,
+      policyFor(item)?.token_id,
+    ].some((value) => value?.toLowerCase().includes(keyword))
+  })
+  const hasFilters = Boolean(
+    search || accountFilter || groupFilter || statusFilter
+  )
   const staleRemoval = remove !== null && remove.version !== config.version
   let deleteDescription = t(
     'This removes the cost association. The channel remains available.'
@@ -146,7 +207,75 @@ export function BindingsPanel(props: {
   }
   return (
     <section className='space-y-3'>
-      <div className='flex justify-end'>
+      <div className='flex flex-wrap items-center justify-end gap-2'>
+        <div
+          role='group'
+          aria-label={t('Filters')}
+          className='grid min-w-0 flex-1 basis-full gap-2 sm:grid-cols-2 lg:basis-auto lg:grid-cols-4'
+        >
+          <Input
+            ref={searchRef}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t('Search channel, model, or token ID...')}
+            aria-label={t('Search channel, model, or token ID...')}
+          />
+          <MonitorSelect
+            value={accountFilter}
+            onChange={(value) => {
+              setAccountFilter(value)
+              setGroupFilter('')
+            }}
+            label={t('Upstream accounts')}
+            options={[
+              { value: '', label: t('All upstream accounts') },
+              ...Array.from(accountOptions, ([value, label]) => ({
+                value,
+                label,
+              })),
+            ]}
+          />
+          <MonitorSelect
+            value={groupFilter}
+            onChange={setGroupFilter}
+            label={t('Upstream groups')}
+            options={[
+              { value: '', label: t('All upstream groups') },
+              ...Array.from(groupOptions, ([value, label]) => ({
+                value,
+                label,
+              })),
+            ]}
+          />
+          <MonitorSelect
+            value={statusFilter}
+            onChange={setStatusFilter}
+            label={t('Channel status')}
+            options={[
+              { value: '', label: t('All statuses') },
+              ...Object.entries(monitorChannelStatuses).map(
+                ([value, status]) => ({
+                  value,
+                  label: t(status.labelKey),
+                })
+              ),
+            ]}
+          />
+        </div>
+        {hasFilters && (
+          <Button
+            variant='outline'
+            onClick={() => {
+              setSearch('')
+              setAccountFilter('')
+              setGroupFilter('')
+              setStatusFilter('')
+              searchRef.current?.focus()
+            }}
+          >
+            {t('Reset')}
+          </Button>
+        )}
         <Button
           disabled={
             !props.state.channels.length || !props.state.config.accounts.length
@@ -169,11 +298,15 @@ export function BindingsPanel(props: {
         </Alert>
       )}
       <StaticDataTable
-        data={props.state.config.bindings}
+        data={visibleBindings}
         getRowKey={(item) => item.id}
-        emptyContent={t(
-          'Bind a channel to an upstream account and group to compare its cost.'
-        )}
+        emptyContent={
+          config.bindings.length
+            ? t('No matching results')
+            : t(
+                'Bind a channel to an upstream account and group to compare its cost.'
+              )
+        }
         columns={[
           {
             id: 'channel',
