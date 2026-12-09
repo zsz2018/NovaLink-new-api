@@ -21,6 +21,7 @@ import z from 'zod'
 
 import { Redemptions } from '@/features/redemption-codes'
 import { REDEMPTION_FILTER_VALUES } from '@/features/redemption-codes/constants'
+import { redemptionKindSchema } from '@/features/redemption-codes/types'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -29,6 +30,7 @@ const redemptionsSearchSchema = z.object({
   pageSize: z.number().optional().catch(10),
   filter: z.string().optional().catch(''),
   status: z.array(z.enum(REDEMPTION_FILTER_VALUES)).optional().catch([]),
+  kind: redemptionKindSchema.optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/_authenticated/redemption-codes/')({

@@ -22,11 +22,15 @@ import { z } from 'zod'
 // Redemption Schema & Types
 // ============================================================================
 
+export const redemptionKindSchema = z.enum(['recharge', 'gift'])
+export type RedemptionKind = z.infer<typeof redemptionKindSchema>
+
 export const redemptionSchema = z.object({
   id: z.number(),
   user_id: z.number(),
   name: z.string(),
   key: z.string(),
+  kind: z.union([redemptionKindSchema, z.literal('')]).optional(),
   status: z.number(), // 1: enabled, 2: disabled, 3: used
   quota: z.number(),
   created_time: z.number(),
@@ -50,6 +54,7 @@ export interface ApiResponse<T = unknown> {
 export interface GetRedemptionsParams {
   p?: number
   page_size?: number
+  kind?: RedemptionKind
 }
 
 export interface GetRedemptionsResponse {
@@ -63,20 +68,20 @@ export interface GetRedemptionsResponse {
   }
 }
 
-export interface SearchRedemptionsParams {
+export interface SearchRedemptionsParams extends GetRedemptionsParams {
   keyword?: string
   status?: string
-  p?: number
-  page_size?: number
 }
 
 export interface RedemptionFormData {
-  id?: number
   name: string
   quota: number
   expired_time: number
-  count?: number // Only for create
-  status?: number // Only for status update
+}
+
+export interface CreateRedemptionData extends RedemptionFormData {
+  count: number
+  kind: RedemptionKind
 }
 
 // ============================================================================

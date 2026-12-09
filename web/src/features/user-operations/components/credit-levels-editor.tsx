@@ -33,7 +33,7 @@ export function CreditLevelsEditor(props: {
       {props.weightedContribution && (
         <p className='text-muted-foreground text-sm [overflow-wrap:anywhere]'>
           {t(
-            'Verified net wallet top-ups count for 365 days after crediting: your own at 100% and those of direct invitees at 50%. Reaching a higher threshold can upgrade your level immediately. Automatic downgrades happen at the annual review.'
+            'Verified net online top-ups and recharge code redemptions count for 365 days after crediting: your own at 100% and those of direct invitees at 50%. Gift codes are excluded. Reaching a higher threshold can upgrade your level immediately. Automatic downgrades happen at the annual review.'
           )}
         </p>
       )}

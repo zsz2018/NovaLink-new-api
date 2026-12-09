@@ -17,6 +17,7 @@ import {
 } from '@/stores/system-config-store'
 
 import { AffiliateRewardsCard } from '../components/affiliate-rewards-card'
+import { useRedemption } from '../hooks/use-redemption'
 
 const originalAdapter = api.defaults.adapter
 const originalConfig = useSystemConfigStore.getState().config
@@ -284,6 +285,8 @@ const annualProgress: UserAnnualLevelProgress = {
   effective_purchase_quota: 375_000.5,
   next_level_remaining_quota: 124_999.5,
   own_purchase_quota: 250_000,
+  own_online_purchase_quota: 150_000,
+  own_redemption_purchase_quota: 100_000,
   direct_invitee_purchase_quota: 250_001,
   direct_invitee_contribution_quota: 125_000.5,
   next_level_quota: 500_000,
@@ -322,11 +325,25 @@ it('opens weighted contribution progress by keyboard even when referral earnings
   expect(
     progress.getByText('Contribution still needed').parentElement
   ).toHaveTextContent('124,999.5')
+  const sources = progress.getByRole('button', {
+    name: /Own eligible top-ups \(100%\)/,
+  })
+  expect(sources).toHaveTextContent('250,000')
+  expect(sources).toHaveAttribute('aria-expanded', 'false')
   expect(
-    progress.getByText('Own verified net top-ups (100%)').parentElement
-  ).toHaveTextContent('250,000')
+    progress.queryByText('Verified online top-ups')
+  ).not.toBeInTheDocument()
+  sources.focus()
+  await user.keyboard('{Enter}')
+  expect(sources).toHaveAttribute('aria-expanded', 'true')
   expect(
-    progress.getByText('Direct invitees’ verified net top-ups').parentElement
+    progress.getByText('Verified online top-ups').parentElement
+  ).toHaveTextContent('150,000')
+  expect(
+    progress.getByText('Recharge code redemptions').parentElement
+  ).toHaveTextContent('100,000')
+  expect(
+    progress.getByText('Direct invitees’ eligible top-ups').parentElement
   ).toHaveTextContent('250,001')
   expect(
     progress.getByText('Direct invitee contribution (50%)').parentElement
@@ -338,6 +355,69 @@ it('opens weighted contribution progress by keyboard even when referral earnings
   ).toBeVisible()
   expect(drawer.queryByText('Earnings active')).not.toBeInTheDocument()
   expect(drawer.queryByText('Invited purchasers')).not.toBeInTheDocument()
+})
+
+it('refreshes the cached contribution after a successful redemption', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  clients.push(client)
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'USD' },
+  })
+  const initial = creditSelf()
+  initial.snapshot.annual_level = {
+    ...annualProgress,
+    own_purchase_quota: 150_000,
+    own_redemption_purchase_quota: 0,
+  }
+  client.setQueryData(['user-credit', 'self'], initial)
+  const updated = creditSelf()
+  updated.snapshot.annual_level = annualProgress
+  api.defaults.adapter = async (config) => {
+    let data: unknown = null
+    if (config.url === '/api/user/topup') data = 100_000
+    if (config.url === '/api/user/credit') data = updated
+    return {
+      data: { success: true, data },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    }
+  }
+
+  function RedeemCode() {
+    const { redeemCode } = useRedemption()
+    return (
+      <button type='button' onClick={() => void redeemCode('recharge-code')}>
+        Redeem code
+      </button>
+    )
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <RedeemCode />
+      <AffiliateRewardsCard
+        user={null}
+        affiliateLink='https://example.test/signup?aff=code'
+        onTransfer={() => {}}
+        commissionBasis='off'
+      />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Redeem code' }))
+  await user.click(screen.getByRole('button', { name: 'Basic' }))
+  const sources = await screen.findByRole('button', {
+    name: /Own eligible top-ups/,
+  })
+  await user.click(sources)
+  await waitFor(() =>
+    expect(
+      screen.getByText('Recharge code redemptions').parentElement
+    ).toHaveTextContent('$0.2')
+  )
 })
 
 it('does not show 100% while a half-quota gap remains, even if the next level name is absent', async () => {
@@ -463,6 +543,41 @@ it('loads annual history on tab activation and paginates it independently', asyn
     ['/api/user/credit/history', { p: 2, page_size: 10 }],
     ['/api/user/credit/history', { p: 1, page_size: 20 }],
   ])
+})
+
+it('labels historical and newly redeemed recharge upgrades in level history', async () => {
+  const levelChange = {
+    effective_at: 1760000000,
+    previous_level_name: 'Basic',
+    level_name: 'Silver',
+    previous_percentage: 0,
+    percentage: 5,
+  }
+  renderReferrals(false, undefined, 'off', undefined, {
+    progress: annualProgress,
+    loadHistory: () => ({
+      items: [
+        { ...levelChange, id: 1, reason: 'redemption_backfill' },
+        { ...levelChange, id: 2, reason: 'redemption_purchase' },
+      ],
+      total: 2,
+    }),
+  })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Basic' }))
+  const drawer = within(
+    await screen.findByRole('dialog', { name: 'Level details' })
+  )
+  await user.click(drawer.getByRole('tab', { name: 'Level change history' }))
+  expect(
+    await drawer.findByRole('cell', { name: 'Historical recharge redemption' })
+  ).toBeVisible()
+  expect(
+    drawer.getByRole('cell', { name: 'Recharge redemption upgrade' })
+  ).toBeVisible()
+  expect(
+    drawer.queryByRole('button', { name: /Open top-up lot/ })
+  ).not.toBeInTheDocument()
 })
 
 it('retries a failed history lookup and opens the exact triggering lot with its frozen rate', async () => {

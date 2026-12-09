@@ -20,7 +20,7 @@ func TestSearchRedemptionsFiltersAndPaginates(t *testing.T) {
 	now := common.GetTimestamp()
 	redemptions := []Redemption{
 		{Id: 1, Name: "alpha-active", Key: "00000000000000000000000000000001", Status: common.RedemptionCodeStatusEnabled, ExpiredTime: 0},
-		{Id: 2, Name: "alpha-future", Key: "00000000000000000000000000000002", Status: common.RedemptionCodeStatusEnabled, ExpiredTime: now + 3600},
+		{Id: 2, Name: "alpha-future", Key: "00000000000000000000000000000002", Kind: RedemptionKindGift, Status: common.RedemptionCodeStatusEnabled, ExpiredTime: now + 3600},
 		{Id: 3, Name: "alpha-expired", Key: "00000000000000000000000000000003", Status: common.RedemptionCodeStatusEnabled, ExpiredTime: now - 10},
 		{Id: 4, Name: "beta-disabled", Key: "00000000000000000000000000000004", Status: common.RedemptionCodeStatusDisabled, ExpiredTime: 0},
 		{Id: 5, Name: "beta-used", Key: "00000000000000000000000000000005", Status: common.RedemptionCodeStatusUsed, ExpiredTime: 0},
@@ -31,6 +31,7 @@ func TestSearchRedemptionsFiltersAndPaginates(t *testing.T) {
 		name      string
 		keyword   string
 		status    string
+		kind      string
 		startIdx  int
 		num       int
 		wantTotal int64
@@ -78,6 +79,21 @@ func TestSearchRedemptionsFiltersAndPaginates(t *testing.T) {
 			wantIds:   []int{5},
 		},
 		{
+			name:      "gift filter applies without search text",
+			kind:      RedemptionKindGift,
+			num:       10,
+			wantTotal: 1,
+			wantIds:   []int{2},
+		},
+		{
+			name:      "recharge filter includes legacy codes and combines with status",
+			kind:      RedemptionKindRecharge,
+			status:    "1",
+			num:       10,
+			wantTotal: 1,
+			wantIds:   []int{1},
+		},
+		{
 			name:      "pagination keeps unpaged total",
 			startIdx:  1,
 			num:       2,
@@ -88,7 +104,7 @@ func TestSearchRedemptionsFiltersAndPaginates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows, total, err := SearchRedemptions(tt.keyword, tt.status, tt.startIdx, tt.num)
+			rows, total, err := SearchRedemptions(tt.keyword, tt.status, tt.kind, tt.startIdx, tt.num)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantTotal, total)
 			gotIds := make([]int, 0, len(rows))
@@ -164,11 +180,38 @@ func TestRedeemRejectsWalletOverflow(t *testing.T) {
 	assert.Equal(t, common.RedemptionCodeStatusEnabled, redemption.Status)
 }
 
+func TestGiftRedemptionPreservesFirstPurchase(t *testing.T) {
+	userID, rechargeKey := setupRedeemFixture(t, 500)
+	giftKey := "10000000000000000000000000000002"
+	gift := Redemption{Name: "gift", Key: giftKey, Kind: RedemptionKindGift, Quota: 500}
+	require.NoError(t, gift.Insert())
+	quota, err := Redeem(giftKey, userID)
+	require.NoError(t, err)
+	assert.Equal(t, 500, quota)
+	var profile UserCreditProfile
+	require.NoError(t, DB.First(&profile, "user_id = ?", userID).Error)
+	assert.Zero(t, profile.PurchasedQuota)
+	assert.Equal(t, 500, profile.RewardPrincipalRemaining)
+	assert.False(t, profile.FirstPurchaseClaimed)
+	var used Redemption
+	require.NoError(t, DB.First(&used, gift.Id).Error)
+	used.Quota = 1
+	require.Error(t, used.Update(false))
+	used.Status = common.RedemptionCodeStatusEnabled
+	require.Error(t, used.Update(true))
+	_, err = Redeem(rechargeKey, userID)
+	require.NoError(t, err)
+	require.NoError(t, DB.First(&profile, "user_id = ?", userID).Error)
+	assert.Equal(t, 500, profile.PurchasedQuota)
+	assert.True(t, profile.FirstPurchaseClaimed)
+}
+
 func TestRedemptionQuotaRejectsWalletOverflow(t *testing.T) {
 	setupRedeemFixture(t, 500)
 
 	redemption := &Redemption{
 		Name:        "overflow-redemption",
+		Kind:        RedemptionKindRecharge,
 		Key:         "10000000000000000000000000000002",
 		Status:      common.RedemptionCodeStatusEnabled,
 		Quota:       common.MaxWalletQuota + 1,

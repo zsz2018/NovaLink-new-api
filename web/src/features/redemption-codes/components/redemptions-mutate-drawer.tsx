@@ -42,6 +42,13 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetClose,
   SheetContent,
@@ -64,15 +71,20 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { addTimeToDate } from '@/lib/time'
 
 import { createRedemption, updateRedemption, getRedemption } from '../api'
-import { SUCCESS_MESSAGES } from '../constants'
+import {
+  SUCCESS_MESSAGES,
+  getRedemptionKindLabel,
+  getRedemptionKindOptions,
+} from '../constants'
 import {
   getRedemptionFormSchema,
+  type RedemptionFormInput,
   type RedemptionFormValues,
   REDEMPTION_FORM_DEFAULT_VALUES,
   transformFormDataToPayload,
   transformRedemptionToFormDefaults,
 } from '../lib'
-import type { Redemption } from '../types'
+import { redemptionKindSchema, type Redemption } from '../types'
 import {
   RedemptionsExportDialog,
   type RedemptionExportData,
@@ -105,7 +117,7 @@ export function RedemptionsMutateDrawer({
     null
   )
 
-  const form = useForm<RedemptionFormValues>({
+  const form = useForm<RedemptionFormInput, unknown, RedemptionFormValues>({
     resolver: zodResolver(getRedemptionFormSchema(t)),
     defaultValues: REDEMPTION_FORM_DEFAULT_VALUES,
   })
@@ -194,7 +206,11 @@ export function RedemptionsMutateDrawer({
         }
       } else {
         // Create mode
-        const result = await createRedemption(basePayload)
+        const result = await createRedemption({
+          ...basePayload,
+          kind: data.kind,
+          count: data.count || 1,
+        })
         if (result.success) {
           const count = result.data?.length || 0
           toast.success(
@@ -291,6 +307,50 @@ export function RedemptionsMutateDrawer({
                 className='contents'
               >
                 <SideDrawerSection>
+                  <FormField
+                    control={form.control}
+                    name='kind'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Redemption type')}</FormLabel>
+                        <Select
+                          value={field.value}
+                          disabled={isUpdate || isSubmitting}
+                          onValueChange={(value) => {
+                            const kind = redemptionKindSchema.safeParse(value)
+                            if (kind.success) field.onChange(kind.data)
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger className='w-full'>
+                              <SelectValue>
+                                {field.value
+                                  ? getRedemptionKindLabel(t, field.value)
+                                  : t('Select a redemption type')}
+                              </SelectValue>
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {getRedemptionKindOptions(t).map((option) => (
+                              <SelectItem
+                                key={option.value}
+                                value={option.value}
+                              >
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormDescription>
+                          {t(
+                            'Recharge codes count toward level contributions and first-purchase eligibility. Gift codes only credit wallet quota.'
+                          )}{' '}
+                          {t('Redemption type cannot be changed')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                   <FormField
                     control={form.control}
                     name='name'

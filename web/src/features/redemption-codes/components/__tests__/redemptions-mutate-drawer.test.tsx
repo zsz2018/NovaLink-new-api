@@ -242,8 +242,8 @@ describe('redemption drawer', () => {
     }
   )
 
-  test('keeps the original quota when another field changes', async () => {
-    const original = redemption(1)
+  test('keeps a gift type immutable when another field changes', async () => {
+    const original: Redemption = { ...redemption(1), kind: 'gift' }
     const updates: Array<Record<string, unknown>> = []
     apiClient.get = async () => ({ data: { success: true, data: original } })
     apiClient.put = async (_url, data) => {
@@ -255,6 +255,9 @@ describe('redemption drawer', () => {
     await renderDrawer(original)
     await waitForLoadedForm()
     expect(getControlByLabel('Quota (USD)').value).toBe('1')
+    const kind = screen.getByRole('combobox', { name: 'Redemption type' })
+    expect(kind).toBeDisabled()
+    expect(kind).toHaveTextContent('Gift code')
 
     changeInput(getControlByLabel('Name'), 'renamed')
     submitForm()
@@ -262,6 +265,7 @@ describe('redemption drawer', () => {
 
     expect(updates[0]?.name).toBe('renamed')
     expect(updates[0]?.quota).toBe(500001)
+    expect(updates[0]).not.toHaveProperty('kind')
   })
 
   test('recalculates quota when the quota field changes', async () => {

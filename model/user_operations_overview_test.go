@@ -132,8 +132,9 @@ func TestUserOperationsOverviewDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Create(&SubscriptionOrder{UserId: 101, TradeNo: "ops-subscription", Status: common.TopUpStatusSuccess, Money: 20, CompleteTime: start + 100}).Error)
 				codes := []Redemption{
 					{Key: "history-code", Name: "sale", Quota: 50, UsedUserId: 101, Status: common.RedemptionCodeStatusUsed, RedeemedTime: start - 100},
-					{Key: "period-code", Name: "sale", Quota: 300, UsedUserId: 101, Status: common.RedemptionCodeStatusUsed, RedeemedTime: start + 200},
-					{Key: "unused-code", Quota: 1000, UsedUserId: 101, Status: common.RedemptionCodeStatusEnabled, RedeemedTime: start + 200},
+					{Key: "period-code", Name: "sale", Quota: 300, UsedUserId: 101, Status: common.RedemptionCodeStatusDisabled, RedeemedTime: start + 200},
+					{Key: "unused-code", Quota: 1000, Status: common.RedemptionCodeStatusEnabled},
+					{Key: "gift-code", Kind: RedemptionKindGift, Quota: 1000, UsedUserId: 101, Status: common.RedemptionCodeStatusUsed, RedeemedTime: start + 200},
 				}
 				require.NoError(t, db.Create(&codes).Error)
 				require.NoError(t, db.Delete(&codes[0]).Error)

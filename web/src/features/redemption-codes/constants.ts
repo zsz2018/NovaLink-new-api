@@ -20,6 +20,22 @@ import type { TFunction } from 'i18next'
 
 import type { StatusBadgeProps } from '@/components/status-badge'
 
+import { redemptionKindSchema, type RedemptionKind } from './types'
+
+export function getRedemptionKindLabel(
+  t: TFunction,
+  kind: RedemptionKind | '' | undefined
+): string {
+  return kind === 'gift' ? t('Gift code') : t('Recharge code')
+}
+
+export function getRedemptionKindOptions(t: TFunction) {
+  return redemptionKindSchema.options.map((value) => ({
+    value,
+    label: getRedemptionKindLabel(t, value),
+  }))
+}
+
 // ============================================================================
 // Redemption Status Configuration
 // ============================================================================

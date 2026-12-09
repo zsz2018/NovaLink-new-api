@@ -1,6 +1,13 @@
+import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -87,11 +94,7 @@ export function WalletContributionProgress(props: {
             : [t('Contribution still needed'), quota(gap)],
           [t('Next annual review'), review],
           [
-            t('Own verified net top-ups (100%)'),
-            quota(progress.own_purchase_quota),
-          ],
-          [
-            t('Direct invitees’ verified net top-ups'),
+            t('Direct invitees’ eligible top-ups'),
             quota(progress.direct_invitee_purchase_quota),
           ],
           [
@@ -105,6 +108,44 @@ export function WalletContributionProgress(props: {
           </div>
         ))}
       </dl>
+      <Collapsible className='min-w-0 border-t pt-3'>
+        <CollapsibleTrigger
+          render={<Button variant='ghost' />}
+          className='group h-auto w-full min-w-0 justify-between gap-2 px-0 py-1 text-start whitespace-normal'
+        >
+          <span className='min-w-0 [overflow-wrap:anywhere]'>
+            <span className='text-muted-foreground block text-xs'>
+              {t('Own eligible top-ups (100%)')}
+            </span>
+            <span className='mt-1 block tabular-nums'>
+              {quota(progress.own_purchase_quota)}
+            </span>
+          </span>
+          <ChevronDown
+            aria-hidden='true'
+            className='text-muted-foreground size-4 shrink-0 group-data-[panel-open]:rotate-180'
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <dl className='grid min-w-0 gap-x-4 gap-y-3 pt-2 text-sm sm:grid-cols-2'>
+            {[
+              [
+                t('Verified online top-ups'),
+                quota(progress.own_online_purchase_quota),
+              ],
+              [
+                t('Recharge code redemptions'),
+                quota(progress.own_redemption_purchase_quota),
+              ],
+            ].map(([label, value]) => (
+              <div key={label} className='min-w-0 [overflow-wrap:anywhere]'>
+                <dt className='text-muted-foreground text-xs'>{label}</dt>
+                <dd className='mt-1 font-medium tabular-nums'>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </CollapsibleContent>
+      </Collapsible>
       {progress.retained_until_review && (
         <p className='text-muted-foreground text-sm'>
           {t('Your current level is retained until the next annual review.')}

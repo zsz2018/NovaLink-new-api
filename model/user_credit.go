@@ -450,7 +450,7 @@ func historicalUserPurchaseQuota(tx *gorm.DB, userID int, excludeKind string, ex
 		}
 	}
 	var redemptionTotal decimal.Decimal
-	query = tx.Unscoped().Model(&Redemption{}).Where("used_user_id = ? AND status = ? AND quota > 0", userID, common.RedemptionCodeStatusUsed)
+	query = successfulWalletRedemptions(tx).Where("used_user_id = ?", userID)
 	if excludeKind == "redemption" {
 		query = query.Where("id <> ?", excludeID)
 	}

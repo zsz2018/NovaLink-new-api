@@ -15,7 +15,7 @@ import (
 
 func GetAllRedemptions(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	redemptions, total, err := model.GetAllRedemptions(pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	redemptions, total, err := model.SearchRedemptions("", c.Query("status"), c.Query("kind"), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -30,7 +30,7 @@ func SearchRedemptions(c *gin.Context) {
 	keyword := c.Query("keyword")
 	status := c.Query("status")
 	pageInfo := common.GetPageQuery(c)
-	redemptions, total, err := model.SearchRedemptions(keyword, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	redemptions, total, err := model.SearchRedemptions(keyword, status, c.Query("kind"), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -72,6 +72,10 @@ func AddRedemption(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if redemption.Kind != model.RedemptionKindRecharge && redemption.Kind != model.RedemptionKindGift {
+		common.ApiErrorT(c, "Select a valid redemption type")
+		return
+	}
 	if utf8.RuneCountInString(redemption.Name) == 0 || utf8.RuneCountInString(redemption.Name) > 20 {
 		common.ApiErrorT(c, "Redemption code name length must be between 1-20")
 		return
@@ -102,6 +106,7 @@ func AddRedemption(c *gin.Context) {
 		cleanRedemption := model.Redemption{
 			UserId:      c.GetInt("id"),
 			Name:        redemption.Name,
+			Kind:        redemption.Kind,
 			Key:         key,
 			CreatedTime: common.GetTimestamp(),
 			Quota:       redemption.Quota,
@@ -118,6 +123,7 @@ func AddRedemption(c *gin.Context) {
 	recordManageAudit(c, "redemption.create", map[string]any{
 		"name":  redemption.Name,
 		"count": redemption.Count,
+		"kind":  redemption.Kind,
 		"quota": logger.FormatQuota(redemption.Quota),
 	})
 	c.JSON(http.StatusOK, gin.H{
@@ -155,6 +161,14 @@ func UpdateRedemption(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if redemption.Kind != "" && redemption.Kind != cleanRedemption.Kind {
+		common.ApiErrorT(c, "Redemption type cannot be changed")
+		return
+	}
+	if cleanRedemption.UsedUserId != 0 || cleanRedemption.RedeemedTime != 0 || cleanRedemption.Status == common.RedemptionCodeStatusUsed {
+		common.ApiErrorT(c, "Used redemption codes cannot be edited")
+		return
+	}
 	if statusOnly == "" {
 		if redemption.Quota <= 0 {
 			common.ApiErrorT(c, "Redemption quota must be positive")
@@ -176,7 +190,7 @@ func UpdateRedemption(c *gin.Context) {
 	if statusOnly != "" {
 		cleanRedemption.Status = redemption.Status
 	}
-	err = cleanRedemption.Update()
+	err = cleanRedemption.Update(statusOnly != "")
 	if err != nil {
 		common.ApiError(c, err)
 		return

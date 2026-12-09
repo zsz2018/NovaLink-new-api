@@ -78,6 +78,8 @@ type UserAnnualLevelProgress struct {
 	LevelsEnabled                  bool     `json:"levels_enabled"`
 	ContributionRuleVersion        int      `json:"contribution_rule_version"`
 	OwnPurchaseQuota               int      `json:"own_purchase_quota"`
+	OwnOnlinePurchaseQuota         int      `json:"own_online_purchase_quota"`
+	OwnRedemptionPurchaseQuota     int      `json:"own_redemption_purchase_quota"`
 	DirectInviteePurchaseQuota     int      `json:"direct_invitee_purchase_quota"`
 	DirectInviteeContributionQuota float64  `json:"direct_invitee_contribution_quota"`
 	EffectivePurchaseQuota         float64  `json:"effective_purchase_quota"`
@@ -126,10 +128,22 @@ func captureAnnualLevelWeightedCutoff(tx *gorm.DB, at int64) (*annualLevelWeight
 func InitAnnualUserLevels() error {
 	if common.IsMasterNode {
 		epoch := UserAnnualLevelEpoch{ID: 1}
-		return DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&epoch).Error
+		if err := DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&epoch).Error; err != nil {
+			return err
+		}
+		return initializeAnnualRedemptionContributions(common.GetTimestamp())
 	}
-	_, err := readAnnualLevelEpoch(DB)
-	return err
+	if _, err := readAnnualLevelEpoch(DB); err != nil {
+		return err
+	}
+	var rollout UserLevelRedemptionRollout
+	if err := DB.Take(&rollout, 1).Error; err != nil {
+		return err
+	}
+	if !rollout.Complete {
+		return errors.New("annual redemption contribution rollout is incomplete")
+	}
+	return nil
 }
 
 func readAnnualLevelEpoch(tx *gorm.DB) (UserAnnualLevelEpoch, error) {
@@ -344,7 +358,7 @@ func initializeAnnualLevelWithTx(tx *gorm.DB, state *UserAnnualLevelState, confi
 	if startedAt == epoch.StartedAt && (weightedPublication || !weighted) {
 		amounts, err = seed.initialAmounts(tx, state.UserID, startedAt, weighted)
 	} else {
-		amounts, err = annualLevelWindowAmounts(tx, state.UserID, startedAt, false, state.readOnly, state.unseeded, weighted, cutoff)
+		amounts, err = annualLevelAmountsInWindow(tx, state.UserID, startedAt, false, state.readOnly, state.unseeded, weighted, cutoff, false, true)
 	}
 	if err != nil {
 		return err
@@ -424,21 +438,57 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 	apply := func(when int64, reason, key string, recalculate, boundary bool) error {
 		if recalculate {
 			weighted := config.ContributionRuleVersion == annualLevelWeightedRule
-			amounts, err := annualLevelWindowAmounts(tx, userID, when, boundary, readOnly, state.unseeded, weighted, config.contributionReceiptCutoff)
+			amounts, err := annualLevelAmountsInWindow(tx, userID, when, boundary, readOnly, state.unseeded, weighted, config.contributionReceiptCutoff, false, reason == "policy_change")
 			if err != nil {
 				return err
 			}
-			annualLevelRecalculate(config, &state, amounts.halfQuota(weighted), reason != "policy_change")
+			previous := state.AutomaticLevelID
+			annualLevelRecalculate(config, &state, amounts.halfQuota(weighted), reason == "annual_review")
+			if reason == annualLevelRedemptionBackfill && previous == state.AutomaticLevelID {
+				return nil
+			}
 		}
 		return saveAnnualLevelHistoryWithTx(tx, &state, annualEffectiveLevel(config, state, override), when, reason, key, 0)
 	}
+	// The import is one annual event. Keeping it in replay lets a lazy or
+	// restarted assessment retain the resulting level through its next review.
+	var backfillAt int64
+	if err := read.Model(&UserLevelRedemptionContribution{}).Select("effective_at").
+		Where("(buyer_id = ? OR inviter_id = ?) AND backfilled = ? AND before_publication = ? AND effective_at BETWEEN ? AND ? AND expires_at > effective_at",
+			userID, userID, true, false, max(state.EvaluatedAt, startedAt), at).
+		Limit(1).Scan(&backfillAt).Error; err != nil {
+		return state, config, err
+	}
+	applyBackfill := func() error {
+		when := backfillAt
+		backfillAt = 0
+		if config.ContributionRuleVersion != annualLevelWeightedRule {
+			return nil
+		}
+		return apply(when, annualLevelRedemptionBackfill, annualLevelRedemptionBackfill, true, false)
+	}
+	advanceThrough := func(through int64, includeBackfillAtBoundary bool) error {
+		for annualLevelBoundary(state.Year+1) <= through {
+			boundary := annualLevelBoundary(state.Year + 1)
+			if backfillAt > 0 && backfillAt < boundary {
+				if err := applyBackfill(); err != nil {
+					return err
+				}
+			}
+			state.Year++
+			if err := apply(boundary, "annual_review", fmt.Sprintf("year:%d", state.Year), true, true); err != nil {
+				return err
+			}
+		}
+		if backfillAt > 0 && (backfillAt < through || (includeBackfillAtBoundary && backfillAt == through)) {
+			return applyBackfill()
+		}
+		return nil
+	}
 	for i, revision := range revisions {
 		if i > 0 {
-			for annualLevelBoundary(state.Year+1) <= revision.EffectiveAt {
-				state.Year++
-				if err := apply(annualLevelBoundary(state.Year), "annual_review", fmt.Sprintf("year:%d", state.Year), true, true); err != nil {
-					return state, config, err
-				}
+			if err := advanceThrough(revision.EffectiveAt, false); err != nil {
+				return state, config, err
 			}
 		}
 		previous := config
@@ -457,11 +507,8 @@ func replayAnnualLevelWithTx(tx *gorm.DB, userID int, at int64, override string,
 			}
 		}
 	}
-	for state.Year < annualLevelYear(at) {
-		state.Year++
-		if err := apply(annualLevelBoundary(state.Year), "annual_review", fmt.Sprintf("year:%d", state.Year), true, true); err != nil {
-			return state, config, err
-		}
+	if err := advanceThrough(at, true); err != nil {
+		return state, config, err
 	}
 	state.EvaluatedAt = at
 	if readOnly {
@@ -482,7 +529,8 @@ func annualLevelProgressWithTx(tx *gorm.DB, userID int, at int64, config UserCre
 		directQuota /= 2
 	}
 	progress := UserAnnualLevelProgress{
-		LevelsEnabled: config.Enabled, ContributionRuleVersion: config.ContributionRuleVersion, OwnPurchaseQuota: amounts.Own,
+		LevelsEnabled: config.Enabled, ContributionRuleVersion: config.ContributionRuleVersion, OwnPurchaseQuota: amounts.own(),
+		OwnOnlinePurchaseQuota: amounts.OwnOnline, OwnRedemptionPurchaseQuota: amounts.OwnRedemption,
 		DirectInviteePurchaseQuota: min(amounts.Direct, common.MaxWalletQuota), DirectInviteeContributionQuota: directQuota,
 		EffectivePurchaseQuota: float64(halfQuota) / 2, RetainedUntilReview: annualLevelRetained(config, state, halfQuota),
 		NextReviewAt: annualLevelBoundary(state.Year + 1), HistorySince: state.historySince,
@@ -503,6 +551,10 @@ func annualLevelProgressWithTx(tx *gorm.DB, userID int, at int64, config UserCre
 }
 
 func updateAnnualLevelAfterContributionWithTx(tx *gorm.DB, state *UserAnnualLevelState, config UserCreditConfig, override string, at int64, topUpID int, lotID int64) error {
+	return updateAnnualLevelAfterPurchaseWithTx(tx, state, config, override, at, "purchase", fmt.Sprintf("topup:%d", topUpID), lotID)
+}
+
+func updateAnnualLevelAfterPurchaseWithTx(tx *gorm.DB, state *UserAnnualLevelState, config UserCreditConfig, override string, at int64, reason, key string, lotID int64) error {
 	at = max(at, state.EvaluatedAt)
 	weighted := config.ContributionRuleVersion == annualLevelWeightedRule
 	amounts, err := annualLevelWindowAmounts(tx, state.UserID, at, false, false, nil, weighted, config.contributionReceiptCutoff)
@@ -519,7 +571,7 @@ func updateAnnualLevelAfterContributionWithTx(tx *gorm.DB, state *UserAnnualLeve
 	}
 	state.EvaluatedAt = at
 	state.AutomaticLevelID = config.Levels[candidate].ID
-	if err := saveAnnualLevelHistoryWithTx(tx, state, annualEffectiveLevel(config, *state, override), at, "purchase", fmt.Sprintf("topup:%d", topUpID), lotID); err != nil {
+	if err := saveAnnualLevelHistoryWithTx(tx, state, annualEffectiveLevel(config, *state, override), at, reason, key, lotID); err != nil {
 		return err
 	}
 	return tx.Save(state).Error

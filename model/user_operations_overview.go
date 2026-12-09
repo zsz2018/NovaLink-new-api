@@ -145,10 +145,6 @@ func userOperationsWalletPurchases() *gorm.DB {
 		Select("t.id, t.user_id, t.complete_time AS timestamp, "+expression+" AS quota", PaymentProviderAlipayDirect, PaymentProviderCreem, PaymentProviderStripe, common.QuotaPerUnit, common.QuotaPerUnit)
 }
 
-func successfulWalletRedemptions(db *gorm.DB) *gorm.DB {
-	return db.Unscoped().Model(&Redemption{}).Where("status = ? AND used_user_id > 0 AND quota > 0 AND redeemed_time > 0", common.RedemptionCodeStatusUsed)
-}
-
 func GetUserOperationsOverview(period UserOperationsRange) (*UserOperationsOverview, error) {
 	if period.Start < 0 || period.End <= period.Start || period.End-period.Start > 732*86400 || period.TimezoneOffset < -840 || period.TimezoneOffset > 840 {
 		return nil, errors.New("Invalid statistics date range")

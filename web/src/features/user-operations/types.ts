@@ -114,6 +114,8 @@ export interface WeightedContributionProgress extends AnnualLevelProgress {
   contribution_rule_version: 1
   levels_enabled: boolean
   own_purchase_quota: number
+  own_online_purchase_quota: number
+  own_redemption_purchase_quota: number
   direct_invitee_purchase_quota: number
   direct_invitee_contribution_quota: number
   next_level_quota: number | null
@@ -132,6 +134,8 @@ export interface UserLevelChange {
     | 'initial'
     | 'annual_review'
     | 'purchase'
+    | 'redemption_backfill'
+    | 'redemption_purchase'
     | 'admin_override'
     | 'policy_change'
   previous_level_name: string

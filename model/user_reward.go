@@ -158,7 +158,7 @@ func historicalQualifyingPurchase(tx *gorm.DB, userID int, kind string, sourceID
 	if count > 0 {
 		return true, nil
 	}
-	query = tx.Unscoped().Model(&Redemption{}).Where("used_user_id = ? AND status = ? AND quota >= ?", userID, common.RedemptionCodeStatusUsed, minimum)
+	query = successfulWalletRedemptions(tx).Where("used_user_id = ? AND quota >= ?", userID, minimum)
 	if kind == "redemption" {
 		query = query.Where("id <> ?", sourceID)
 	}
