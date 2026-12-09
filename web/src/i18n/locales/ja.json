@@ -1,8 +1,8 @@
 {
   "translation": {
-    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "各行は同じ時刻と使用量で双方の料金を比較します。表示時刻は各料金の組み合わせが適用される例です。",
+    "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "各行では同じ使用量で両方の価格を比較します。料金区分の条件を照合できる場合は、重なる範囲を比較します。",
     "Local and upstream billing units differ": "自サイトと上流の課金単位が異なります",
-    "Lowest-margin pricing period": "粗利率が最も低い時間帯",
+    "Lowest-margin tier combination": "粗利率が最も低い料金の組み合わせ",
     "Redemption type": "引換コードの種類",
     "Recharge code": "チャージコード",
     "Gift code": "ギフトコード",
@@ -26,7 +26,6 @@
     "Directory coverage": "モデル一覧の対象範囲",
     "Directory sort parameters": "モデル一覧の並べ替えパラメーター",
     "Profit by pricing tier": "料金区分別の利益",
-    "Representative time": "代表時刻",
     "Verified model directory": "モデル一覧は検証済みです",
     "Verified model count": "検証済みモデル数",
     "All upstream groups": "すべての上流グループ",

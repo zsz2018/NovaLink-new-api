@@ -3,25 +3,7 @@ import type { TFunction } from 'i18next'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
-import type { MonitorProfitRow, MonitorProfitTime } from '../types'
-
-export function formatProfitTime(
-  time: MonitorProfitTime,
-  locale: Intl.LocalesArgument
-): string {
-  try {
-    const clock = new Intl.DateTimeFormat(locale, {
-      timeZone: time.timezone,
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).format(time.unix * 1_000)
-    return `${clock} (${time.timezone})`
-  } catch {
-    return '—'
-  }
-}
+import type { MonitorProfitRow } from '../types'
 
 export function formatProfitAmount(
   value: number | null | undefined,

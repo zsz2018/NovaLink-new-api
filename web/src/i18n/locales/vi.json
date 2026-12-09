@@ -1,8 +1,8 @@
 {
   "translation": {
-    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "Mỗi dòng so sánh giá hai bên tại cùng thời điểm và mức sử dụng. Thời điểm hiển thị là ví dụ khi từng tổ hợp giá được áp dụng.",
+    "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "Mỗi dòng dùng cùng mức sử dụng cho cả hai mức giá. Khi đối chiếu được điều kiện của các bậc, phép so sánh dùng các khoảng giao nhau.",
     "Local and upstream billing units differ": "Đơn vị tính phí của trang web và nhà cung cấp khác nhau",
-    "Lowest-margin pricing period": "Khung giờ có biên lợi nhuận gộp thấp nhất",
+    "Lowest-margin tier combination": "Tổ hợp bậc giá có biên lợi nhuận gộp thấp nhất",
     "Redemption type": "Loại mã đổi",
     "Recharge code": "Mã nạp tiền",
     "Gift code": "Mã quà tặng",
@@ -26,7 +26,6 @@
     "Directory coverage": "Phạm vi danh mục",
     "Directory sort parameters": "Tham số sắp xếp danh mục",
     "Profit by pricing tier": "Lợi nhuận theo bậc giá",
-    "Representative time": "Thời điểm đại diện",
     "Verified model directory": "Danh mục mô hình đã xác minh",
     "Verified model count": "Số mô hình đã xác minh",
     "All upstream groups": "Tất cả nhóm nguồn cung",

@@ -1,8 +1,8 @@
 {
   "translation": {
-    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "В каждой строке цены сравниваются для одинакового времени и объёма использования. Указанное время показывает пример действия каждой комбинации тарифов.",
+    "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "В каждой строке обе цены рассчитаны для одинакового объёма использования. Если условия тарифов сопоставимы, сравниваются пересекающиеся диапазоны.",
     "Local and upstream billing units differ": "Единицы тарификации сайта и поставщика различаются",
-    "Lowest-margin pricing period": "Период с наименьшей валовой маржой",
+    "Lowest-margin tier combination": "Сочетание тарифов с наименьшей валовой маржой",
     "Redemption type": "Тип кода активации",
     "Recharge code": "Код пополнения",
     "Gift code": "Подарочный код",
@@ -26,7 +26,6 @@
     "Directory coverage": "Охват каталога",
     "Directory sort parameters": "Параметры сортировки каталога",
     "Profit by pricing tier": "Прибыль по тарифным уровням",
-    "Representative time": "Пример времени",
     "Verified model directory": "Каталог моделей проверен",
     "Verified model count": "Количество проверенных моделей",
     "All upstream groups": "Все группы поставщика",

@@ -419,13 +419,8 @@ export interface MonitorProfitRow {
   snapshot_id: string
   captured_at: number
   tier_samples?: MonitorProfitTierSample[]
-  pricing_time?: MonitorProfitTime
+  compared_tiers?: boolean
   operating?: MonitorOperatingResult
-}
-
-export interface MonitorProfitTime {
-  unix: number
-  timezone: string
 }
 
 export interface MonitorOperatingResult {
@@ -504,8 +499,8 @@ export type MonitorProfitTierSample = Pick<
   | 'status'
   | 'reason'
   | 'operating'
-  | 'pricing_time'
 > & {
+  alternative?: number
   input_tokens: number
   context_tokens: number
   components?: MonitorProfitComponent[]

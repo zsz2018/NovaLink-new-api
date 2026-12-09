@@ -1,8 +1,8 @@
 {
   "translation": {
-    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "每列按相同時間與用量比較雙方價格。表中的時間是各級距組合生效的範例。",
+    "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "每列按相同用量比較雙方價格。級距條件可對齊時，按重疊範圍配對。",
     "Local and upstream billing units differ": "本站與上游的計費單位不同",
-    "Lowest-margin pricing period": "最低毛利率時段",
+    "Lowest-margin tier combination": "最低毛利率級距組合",
     "Redemption type": "兌換碼類型",
     "Recharge code": "儲值碼",
     "Gift code": "贈送碼",
@@ -26,7 +26,6 @@
     "Directory coverage": "目錄涵蓋範圍",
     "Directory sort parameters": "目錄排序參數",
     "Profit by pricing tier": "分級距利潤",
-    "Representative time": "代表時間",
     "Verified model directory": "模型目錄已驗證",
     "Verified model count": "已驗證模型數",
     "All upstream groups": "全部上游群組",

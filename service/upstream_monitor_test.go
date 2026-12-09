@@ -4386,7 +4386,10 @@ func TestMonitorUnboundCoverageAndConfirmedSnapshotOutsideHistoryLimit(t *testin
 }
 
 func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing.T) {
-	db := monitorTestDB(t)
+	runMonitorDatabaseMatrix(t, verifyMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce)
+}
+
+func verifyMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing.T, db *gorm.DB) {
 	previousRatios := ratio_setting.GroupRatio2JSONString()
 	common.OptionMapRWMutex.Lock()
 	previousOptions := common.OptionMap
@@ -4460,27 +4463,23 @@ func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing
 	require.NoError(t, runMonitorRepricing(t.Context()))
 	history, err = monitorRepricingHistory()
 	require.NoError(t, err)
-	require.Len(t, history, 4)
+	require.Len(t, history, 3)
 	boundary := slices.IndexFunc(history, func(event monitorRepricingHistoryRow) bool { return event.SnapshotID == "boundary" })
 	require.NotEqual(t, -1, boundary)
 	assert.Equal(t, restoredRatio, history[boundary].NewRatio)
 	require.NotNil(t, history[boundary].AfterMargin)
 	assert.GreaterOrEqual(t, *history[boundary].AfterMargin, 0.08)
-	blocked := slices.IndexFunc(history, func(event monitorRepricingHistoryRow) bool { return event.SnapshotID == "missing" })
-	require.NotEqual(t, -1, blocked)
-	assert.Equal(t, "blocked", history[blocked].Action)
-	assert.Equal(t, "A required upstream unit price is unknown", history[blocked].Reason)
-	assert.Equal(t, "repriced", history[blocked].LimitingModel)
-	assert.Equal(t, "long / context > 1000", history[blocked].LimitingTier)
-	assert.Equal(t, restoredRatio, history[blocked].NewRatio)
+	var missingEventCount int64
+	require.NoError(t, db.Model(&model.MonitorRepricingEvent{}).Where("snapshot_id = ?", "missing").Count(&missingEventCount).Error)
+	assert.Zero(t, missingEventCount, "an unknown upstream price does not produce a change record")
 	assert.Equal(t, restoredRatio, ratio_setting.GetGroupRatio("repricing"))
 
 	// Local pricing gaps belong to the live warning even when an upstream quote changes.
 	const missingInputPrice = "Configure an input price before converting this model."
 	require.NoError(t, db.Create(&model.Ability{Group: channel.Group, Model: "unpriced", ChannelId: channel.Id, Enabled: true}).Error)
-	require.NoError(t, db.Create(&model.MonitorRepricingEvent{
-		ID: "old-local-gap", DecisionKey: "old-local-gap", Group: channel.Group,
-		Action: "blocked", Reason: missingInputPrice, OldRatio: restoredRatio, NewRatio: restoredRatio,
+	require.NoError(t, db.Create(&[]model.MonitorRepricingEvent{
+		{ID: "old-blocked", DecisionKey: "old-blocked", Group: channel.Group, Action: "blocked", Reason: "A displayed model price tier cannot be verified", OldRatio: restoredRatio, NewRatio: restoredRatio},
+		{ID: "old-unchanged", DecisionKey: "old-unchanged", Group: channel.Group, Action: "unchanged", OldRatio: restoredRatio, NewRatio: restoredRatio},
 	}).Error)
 	capture("local-gap", 7, new(0.06*0.92/1001), true)
 	require.NoError(t, runMonitorRepricing(t.Context()))
@@ -4488,10 +4487,10 @@ func TestMonitorRepricingUsesDisplayedTierFloorAndConsumesCaptureOnce(t *testing
 	require.NoError(t, runMonitorRepricing(t.Context()))
 	state, err := MonitorState()
 	require.NoError(t, err)
-	require.Len(t, state["repricing_history"], 4)
+	require.Len(t, state["repricing_history"], 3)
 	var eventCount int64
 	require.NoError(t, db.Model(&model.MonitorRepricingEvent{}).Count(&eventCount).Error)
-	assert.EqualValues(t, 5, eventCount, "new captures do not persist a local pricing warning")
+	assert.EqualValues(t, 5, eventCount, "only the three applied changes and the two previously stored entries exist")
 	rows := state["profit_rows"].([]MonitorProfitRow)
 	unpriced := slices.IndexFunc(rows, func(row MonitorProfitRow) bool { return row.LocalModel == "unpriced" })
 	require.NotEqual(t, -1, unpriced)
@@ -5123,68 +5122,66 @@ func TestMonitorRejectsInvalidTierRules(t *testing.T) {
 	require.EqualError(t, validateMonitorExtraction(config.Flows[0].Extraction, config.Sites[0]), "Invalid upstream price tiers")
 }
 
-func TestMonitorProfitMatchesPricingPeriodsAgainstTheSameScenario(t *testing.T) {
-	scenario := MonitorScenario{InputTokens: 50_000, Requests: 1, USDExchange: 1, RevenueFactor: 1, FeeBearer: "other"}
+func TestMonitorProfitAlignsQuotedTiersWhenConditionsOverlap(t *testing.T) {
+	scenario := MonitorScenario{InputTokens: 10_000, OutputTokens: 10_000, Requests: 1, USDExchange: 1, RevenueFactor: 1, FeeBearer: "other"}
 	account := MonitorAccount{PurchaseFactor: 1, FeeRate: 0.018, FeeBearer: "self"}
 	site := MonitorSite{Currency: "CNY", FXRate: 1}
-	price := MonitorModelPrice{Currency: "CNY", BillingUnit: "expression", IncludesGroup: new(false), BillingExpression: `hour("Asia/Shanghai") >= 8 && hour("Asia/Shanghai") < 22 ? tier("peak", p * 2) : tier("off-peak", p)`}
+	const baseSale = `tier("base", p * 4 + c * 12 + cr * 0.4)`
+	const basePurchase = `tier("base", p * 4.5 + c * 13.5)`
+	const calendarQuote = `((day("Asia/Shanghai") >= 1 && day("Asia/Shanghai") <= 3) || day("Asia/Shanghai") == 15) && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)) ? tier("peak", p * 9 + c * 27 + cr * 0.3) : tier("off_peak", p * 4.5 + c * 13.5 + cr * 0.15)`
+	const localQuote = `param("speed") == "fast" ? tier("fast", p * 6 + c * 12) : tier("standard", p * 4 + c * 12)`
 	for _, tc := range []struct {
-		name, sale string
-		pairs      []string
-		margin     float64
+		name, local, upstream string
+		want                  map[string]float64
+		minMargin             float64
 	}{
-		{"flat sale", `tier("base", p * 2)`, []string{"base / off-peak", "base / peak"}, 0.491},
-		{"different time boundaries", `hour("Asia/Shanghai") >= 10 && hour("Asia/Shanghai") < 22 ? tier("day", p * 3) : tier("night", p * 2)`, []string{"night / off-peak", "night / peak", "day / peak"}, 0.491},
-		{"same threshold cannot pair opposite periods", `hour("Asia/Shanghai") >= 8 && hour("Asia/Shanghai") < 22 ? tier("day", p * 3) : tier("night", p * 2)`, []string{"night / off-peak", "day / peak"}, 1 - 0.006108/0.018},
+		{"one sale price against calendar prices", baseSale, calendarQuote, map[string]float64{"base / peak": 0.0219888, "base / off_peak": 0.0109944}, -0.14525},
+		{"multiple sale prices against one purchase price", localQuote, basePurchase, map[string]float64{"fast / base": 0.0109944, "standard / base": 0.0109944}, 0.427375},
+		{"unrelated conditions retain all pairs", localQuote, calendarQuote, map[string]float64{"fast / peak": 0.0219888, "fast / off_peak": 0.0109944, "standard / peak": 0.0219888, "standard / off_peak": 0.0109944}, -0.14525},
+		{"same request condition matches only corresponding tiers", localQuote,
+			`!(param("speed") == "fast") ? tier("cheap", p * 4.5 + c * 13.5) : tier("premium", p * 9 + c * 27)`,
+			map[string]float64{"fast / premium": 0.0219888, "standard / cheap": 0.0109944}, 1 - 0.0219888/0.0216},
+		{"different values of the same request field exclude the conflicting pair", localQuote,
+			`"slow" == param("speed") ? tier("premium", p * 9 + c * 27) : tier("cheap", p * 4.5 + c * 13.5)`,
+			map[string]float64{"fast / cheap": 0.0109944, "standard / premium": 0.0219888, "standard / cheap": 0.0109944}, -0.14525},
+		{"different context thresholds keep every overlapping interval",
+			`len <= 10000 ? tier("short", p * 4 + c * 12) : tier("long", p * 6 + c * 12)`,
+			`len > 20000 ? tier("premium", p * 9 + c * 27) : tier("cheap", p * 4.5 + c * 13.5)`,
+			map[string]float64{"short / cheap": 0.0109944, "long / cheap": 0.0109944, "long / premium": 0.0219888}, 1 - 0.0219888/0.0216},
+		{"time windows with different boundaries align at overlaps",
+			`hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 18 ? tier("day", p * 6 + c * 12) : tier("night", p * 4 + c * 12)`,
+			`hour("Asia/Shanghai") >= 10 && hour("Asia/Shanghai") < 16 ? tier("peak", p * 9 + c * 27) : tier("off_peak", p * 4.5 + c * 13.5)`,
+			map[string]float64{"day / peak": 0.0219888, "day / off_peak": 0.0109944, "night / off_peak": 0.0109944}, 1 - 0.0219888/0.0216},
+		{"request multiplier is part of the price", `tier("base", p * 4 + c * 12) * (header("speed") == "fast" ? 2 : 1)`, basePurchase, nil, 0.427375},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			price := MonitorModelPrice{Currency: "CNY", BillingUnit: "expression", IncludesGroup: new(false), BillingExpression: tc.upstream}
 			row := MonitorProfitRow{LocalRatio: 0.12, UpstreamRatio: new(0.06), Status: "pending", SnapshotID: "verified"}
-			samples := monitorCompareProfit(&row, scenario, account, site, price, tc.sale, nil, true)
-			require.Len(t, samples, len(tc.pairs))
-			for i, sample := range samples {
-				assert.Equal(t, tc.pairs[i], sample.LocalTier+" / "+sample.UpstreamTier)
-				assert.Equal(t, scenario.InputTokens, sample.InputTokens)
-				assert.Equal(t, "ready", sample.Status)
-				require.NotNil(t, sample.PricingTime)
-				require.NotNil(t, sample.Components[0].Cost)
-				assert.InDelta(t, *sample.Cost, *sample.Components[0].Cost, 1e-12)
+			row.TierSamples = monitorCompareProfit(&row, scenario, account, site, price, tc.local, nil, true)
+			require.Equal(t, "ready", row.Status, row.Reason)
+			assert.True(t, row.ComparedTiers)
+			require.NotNil(t, row.Margin)
+			assert.InDelta(t, tc.minMargin, *row.Margin, 1e-12)
+			if tc.want == nil {
+				require.Len(t, row.TierSamples, 2)
+				require.NotNil(t, row.TierSamples[0].Revenue)
+				require.NotNil(t, row.TierSamples[1].Revenue)
+				assert.InDelta(t, 2**row.TierSamples[1].Revenue, *row.TierSamples[0].Revenue, 1e-12)
+				return
 			}
-			require.Equal(t, "ready", row.Status)
-			require.NotNil(t, row.PricingTime)
-			assert.Equal(t, "peak", row.UpstreamTier)
-			assert.InDelta(t, tc.margin, *row.Margin, 1e-12)
-			row.TierSamples = samples
-			_, margin, _, err := monitorGroupFloor([]MonitorProfitRow{row}, "", 0, false)
+			require.Len(t, row.TierSamples, len(tc.want))
+			for _, sample := range row.TierSamples {
+				key := sample.LocalTier + " / " + sample.UpstreamTier
+				require.Contains(t, tc.want, key)
+				assert.Equal(t, scenario.InputTokens, sample.InputTokens)
+				require.NotNil(t, sample.Cost)
+				assert.InDelta(t, tc.want[key], *sample.Cost, 1e-12)
+			}
+			_, margin, _, err := monitorGroupFloor([]MonitorProfitRow{row}, "", 0.45, false)
 			require.NoError(t, err)
-			assert.InDelta(t, tc.margin, margin, 1e-12)
+			assert.InDelta(t, tc.minMargin, margin, 1e-12)
 		})
 	}
-}
-
-func TestMonitorProfitCombinesClockRulesAndInputThresholds(t *testing.T) {
-	scenario := MonitorScenario{InputTokens: 100, Requests: 1, USDExchange: 1, RevenueFactor: 1, FeeBearer: "other"}
-	account := MonitorAccount{PurchaseFactor: 1, FeeBearer: "other"}
-	site := MonitorSite{Currency: "USD", FXRate: 1}
-	price := MonitorModelPrice{Currency: "USD", BillingUnit: "expression", IncludesGroup: new(true), BillingExpression: `hour("Asia/Shanghai") >= 22 || hour("Asia/Shanghai") < 8 ? tier("night", p) : tier("day", p * 3)`}
-	row := MonitorProfitRow{LocalRatio: 1, Status: "pending", SnapshotID: "verified"}
-	local := model.ModelPricingEntry{ModelName: "test", ModelPricingDescription: model.ModelPricingDescription{Effective: model.PricingValues{
-		"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `len <= 100 ? tier("short", p * 2) : tier("long", p * 4)`,
-	}}}
-	detail := monitorExplainProfit(row, scenario, account, site, &price, local)
-	require.Len(t, detail.TierSamples, 4)
-	assert.Equal(t, "day", detail.Row.UpstreamTier)
-	require.NotNil(t, detail.PerMillionContext)
-	assert.InDelta(t, -0.5, *detail.PerMillionContext.Margin, 1e-12)
-	for i, pair := range []string{"short / night", "short / day", "long / night", "long / day"} {
-		sample := detail.TierSamples[i]
-		assert.Equal(t, pair, sample.LocalTier+" / "+sample.UpstreamTier)
-	}
-
-	price.BillingExpression = `day("Asia/Shanghai") == 1 ? tier("sale", p) : tier("regular", p * 3)`
-	detail = monitorExplainProfit(row, scenario, account, site, &price, local)
-	assert.Equal(t, "pending", detail.Row.Status)
-	assert.Nil(t, detail.Row.Margin)
-	assert.Equal(t, "Upstream billing needs unsupported scenario input", detail.Row.Reason)
 }
 
 func TestMonitorProfitKeepsMixedBillingUnitsPendingPerPeriod(t *testing.T) {
@@ -5195,10 +5192,10 @@ func TestMonitorProfitKeepsMixedBillingUnitsPendingPerPeriod(t *testing.T) {
 	row := MonitorProfitRow{LocalRatio: 1, Status: "pending", SnapshotID: "verified"}
 	row.TierSamples = monitorCompareProfit(&row, scenario, account, site, price, `tier("base", p * 2)`, nil, false)
 	require.Len(t, row.TierSamples, 2)
-	assert.Equal(t, "ready", row.TierSamples[0].Status)
-	assert.Equal(t, "call", row.TierSamples[1].UpstreamTier)
-	assert.Equal(t, "pending", row.TierSamples[1].Status)
-	assert.Nil(t, row.TierSamples[1].Margin)
+	assert.Equal(t, "ready", row.TierSamples[1].Status)
+	assert.Equal(t, "call", row.TierSamples[0].UpstreamTier)
+	assert.Equal(t, "pending", row.TierSamples[0].Status)
+	assert.Nil(t, row.TierSamples[0].Margin)
 	assert.Equal(t, "pending", row.Status)
 	assert.Nil(t, row.Margin)
 	_, _, _, err := monitorGroupFloor([]MonitorProfitRow{row}, "", 0, false)

@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"errors"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -464,19 +463,19 @@ func (token *MonitorTokenGroup) UnmarshalJSON(data []byte) error {
 }
 
 type MonitorScenario struct {
-	Currency              string  `json:"currency"`
-	USDExchange           float64 `json:"usd_exchange"`
-	InputTokens           int     `json:"input_tokens"` // uncached text tokens
-	OutputTokens          int     `json:"output_tokens"`
-	CacheRead             int     `json:"cache_read"`
-	CacheWrite            int     `json:"cache_write"`
-	Requests              int     `json:"requests"`
-	RevenueFactor         float64 `json:"revenue_factor"` // actual receipts / issued face value
-	IncludeOperatingCosts bool    `json:"include_operating_costs,omitempty"`
-	FeeRate               float64 `json:"fee_rate"`
-	FeeBearer             string  `json:"fee_bearer"`
-	UserGroup             string  `json:"user_group"` // optional special group price
-	pricingTime           time.Time
+	Currency               string  `json:"currency"`
+	USDExchange            float64 `json:"usd_exchange"`
+	InputTokens            int     `json:"input_tokens"` // uncached text tokens
+	OutputTokens           int     `json:"output_tokens"`
+	CacheRead              int     `json:"cache_read"`
+	CacheWrite             int     `json:"cache_write"`
+	Requests               int     `json:"requests"`
+	RevenueFactor          float64 `json:"revenue_factor"` // actual receipts / issued face value
+	IncludeOperatingCosts  bool    `json:"include_operating_costs,omitempty"`
+	FeeRate                float64 `json:"fee_rate"`
+	FeeBearer              string  `json:"fee_bearer"`
+	UserGroup              string  `json:"user_group"` // optional special group price
+	saleVars, purchaseVars map[string]bool
 }
 
 type MonitorBalance struct {
@@ -652,11 +651,11 @@ type MonitorProfitRow struct {
 	SnapshotID    string                    `json:"snapshot_id"`
 	CapturedAt    int64                     `json:"captured_at"`
 	TierSamples   []MonitorProfitTierSample `json:"tier_samples,omitempty"`
-	PricingTime   *MonitorProfitTime        `json:"pricing_time,omitempty"`
+	ComparedTiers bool                      `json:"compared_tiers,omitempty"`
 	Estimated     bool                      `json:"estimated"`
 	PriceSource   *MonitorPriceSource       `json:"price_source,omitempty"`
 	Operating     *MonitorOperatingResult   `json:"operating,omitempty"`
 	nominalSale   *float64
 	specialRatio  bool
-	pricingTime   time.Time
+	comparison    *monitorTierComparison
 }

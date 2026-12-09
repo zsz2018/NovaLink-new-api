@@ -171,9 +171,6 @@ func monitorScenarioExpression(expression string, scenario MonitorScenario, upst
 		case *ast.VariableDeclaratorNode, *ast.MemberNode, *ast.PredicateNode, *ast.ArrayNode, *ast.MapNode:
 			return true
 		case *ast.IdentifierNode:
-			if !scenario.pricingTime.IsZero() && slices.Contains([]string{"hour", "minute", "weekday"}, value.Value) {
-				return false
-			}
 			return !slices.Contains([]string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "tier", "fixed", "max", "min", "abs", "ceil", "floor"}, value.Value)
 		}
 		return false
@@ -183,7 +180,14 @@ func monitorScenarioExpression(expression string, scenario MonitorScenario, upst
 	if err := validateMonitorScenarioQuantities(scenario); err != nil {
 		return 0, billingexpr.TraceResult{}, err
 	}
-	value, trace, err := billingexpr.RunExprWithRequest(expression, monitorExpressionParams(expression, scenario), billingexpr.RequestInput{EvaluationTime: scenario.pricingTime})
+	vars := scenario.saleVars
+	if upstream {
+		vars = scenario.purchaseVars
+	}
+	if vars == nil {
+		vars = billingexpr.UsedVars(expression)
+	}
+	value, trace, err := billingexpr.RunExpr(expression, monitorExpressionParams(vars, scenario))
 	if err != nil || !monitorFinite(value) {
 		return 0, trace, errors.New(evaluationMessage)
 	}
@@ -194,8 +198,7 @@ func monitorScenarioExpression(expression string, scenario MonitorScenario, upst
 	return cost, trace, nil
 }
 
-func monitorExpressionParams(expression string, scenario MonitorScenario) billingexpr.TokenParams {
-	vars := billingexpr.UsedVars(expression)
+func monitorExpressionParams(vars map[string]bool, scenario MonitorScenario) billingexpr.TokenParams {
 	p := float64(scenario.InputTokens)
 	if !vars["cr"] {
 		p += float64(scenario.CacheRead)

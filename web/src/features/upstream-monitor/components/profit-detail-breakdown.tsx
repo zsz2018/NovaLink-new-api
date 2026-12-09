@@ -14,7 +14,6 @@ import { formatNumber, formatTimestamp } from '@/lib/format'
 import {
   formatProfitAmount,
   formatProfitPercent,
-  formatProfitTime,
   profitMargin,
 } from '../lib/profit'
 import { formatMonitorMessage } from '../lib/task-messages'
@@ -35,15 +34,13 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const detail = props.detail
   const currency = detail.scenario.currency
-  const hasTimeTiers = detail.tier_samples?.some(
-    (sample) => sample.pricing_time
-  )
-  const tierTableLabel = hasTimeTiers
+  const comparesQuotedTiers = detail.row.compared_tiers === true
+  const tierTableLabel = comparesQuotedTiers
     ? t('Profit by pricing tier')
     : t('Profit at tier boundaries')
   const summaryLabel =
-    detail.row.pricing_time && detail.row.status === 'ready'
-      ? t('Lowest-margin pricing period')
+    comparesQuotedTiers && detail.row.status === 'ready'
+      ? t('Lowest-margin tier combination')
       : t('Scenario result')
   const priceSource = detail.upstream?.price_source ?? detail.row.price_source
   const estimated =
@@ -122,13 +119,12 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
     ),
     {
       context_tokens: detail.context_tokens,
-      pricing_time: detail.row.pricing_time,
       local_tier: detail.local?.tier || detail.row.local_tier,
       upstream_tier: detail.upstream?.tier || detail.row.upstream_tier,
       components: detail.components,
     },
   ]
-    .filter((group) => {
+    .flatMap((group) => {
       const key = JSON.stringify([
         group.local_tier,
         group.upstream_tier,
@@ -138,9 +134,9 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           part.upstream_unit_price,
         ]),
       ])
-      if (seenUnits.has(key)) return false
+      if (seenUnits.has(key)) return []
       seenUnits.add(key)
-      return true
+      return [{ ...group, key }]
     })
     .sort((a, b) => a.context_tokens - b.context_tokens)
 
@@ -206,13 +202,9 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
       )}
       <section className='space-y-3' aria-label={summaryLabel}>
         <h3 className='font-medium'>{summaryLabel}</h3>
-        {detail.row.pricing_time && (
+        {comparesQuotedTiers && (
           <p className='text-muted-foreground text-xs'>
-            {[
-              detail.row.local_tier,
-              upstreamTier(detail.row.upstream_tier),
-              formatProfitTime(detail.row.pricing_time, locale),
-            ]
+            {[detail.row.local_tier, upstreamTier(detail.row.upstream_tier)]
               .filter(Boolean)
               .join(' · ')}
           </p>
@@ -251,9 +243,9 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
         <section className='space-y-3' aria-label={tierTableLabel}>
           <h3 className='font-medium'>{tierTableLabel}</h3>
           <p className='text-muted-foreground text-xs'>
-            {hasTimeTiers
+            {comparesQuotedTiers
               ? t(
-                  'Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.'
+                  'Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.'
                 )
               : t(
                   'Each row compares both sides at the same input length near a pricing threshold. Output, cache usage, and request count stay unchanged. These scenarios are alternatives and are not added together.'
@@ -262,22 +254,10 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           <StaticDataTable
             data={detail.tier_samples}
             getRowKey={(sample) =>
-              `${sample.input_tokens}:${sample.pricing_time?.unix ?? ''}`
+              `${sample.input_tokens}:${sample.local_tier ?? ''}:${sample.upstream_tier ?? ''}:${sample.alternative ?? ''}`
             }
             tableProps={{ 'aria-label': tierTableLabel }}
             columns={[
-              ...(hasTimeTiers
-                ? [
-                    {
-                      id: 'time',
-                      header: t('Representative time'),
-                      cell: (sample: MonitorProfitTierSample) =>
-                        sample.pricing_time
-                          ? formatProfitTime(sample.pricing_time, locale)
-                          : '—',
-                    },
-                  ]
-                : []),
               {
                 id: 'context',
                 header: t('Full input context'),
@@ -366,11 +346,8 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           if (group.local_tier || group.upstream_tier) {
             label += ` · ${group.local_tier || '—'} / ${upstreamTier(group.upstream_tier)}`
           }
-          if (group.pricing_time) {
-            label += ` · ${formatProfitTime(group.pricing_time, locale)}`
-          }
           return (
-            <div key={label} className='space-y-2'>
+            <div key={group.key} className='space-y-2'>
               {unitGroups.length > 1 && (
                 <h4 className='text-sm font-medium'>{label}</h4>
               )}
@@ -456,6 +433,7 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           title={t('Local sale calculation')}
           otherFeeBearer={t('User')}
           side={detail.local}
+          compared={comparesQuotedTiers}
         />
         <ProfitSide
           title={
@@ -465,6 +443,7 @@ export function ProfitDetailBreakdown(props: { detail: MonitorProfitDetail }) {
           }
           otherFeeBearer={t('Upstream site')}
           side={detail.upstream}
+          compared={comparesQuotedTiers}
           estimated={estimated}
         />
       </div>
@@ -477,6 +456,7 @@ function ProfitSide(props: {
   otherFeeBearer: string
   side?: MonitorProfitSide
   estimated?: boolean
+  compared?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -621,7 +601,9 @@ function ProfitSide(props: {
                             : `> ${number(tier.input_threshold)}`}
                         </p>
                         {matched && (
-                          <Badge variant='outline'>{t('Matched')}</Badge>
+                          <Badge variant='outline'>
+                            {props.compared ? t('Selected') : t('Matched')}
+                          </Badge>
                         )}
                       </div>
                     )
@@ -663,7 +645,9 @@ function ProfitSide(props: {
                     <div className='space-y-1'>
                       <span>{tier.label}</span>
                       {uniqueExpressionMatch && tier.label === side.tier && (
-                        <Badge variant='outline'>{t('Matched')}</Badge>
+                        <Badge variant='outline'>
+                          {props.compared ? t('Selected') : t('Matched')}
+                        </Badge>
                       )}
                     </div>
                   ),

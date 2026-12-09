@@ -445,10 +445,10 @@ describe('group repricing', () => {
         created_at: 100,
       },
       {
-        group: 'other',
+        group: 'standard',
         snapshot_id: 'unavailable',
         action: 'blocked',
-        reason: 'Other group decision',
+        reason: 'Unverified upstream price',
         old_ratio: 2,
         new_ratio: 2,
         threshold: 0.1,
@@ -504,7 +504,9 @@ describe('group repricing', () => {
     expect(within(event).getByText(/"group_ratio": 0\.5/)).toHaveTextContent(
       '"group_ratio": 0.6'
     )
-    expect(history.queryByText('Other group decision')).not.toBeInTheDocument()
+    expect(
+      history.queryByText('Unverified upstream price')
+    ).not.toBeInTheDocument()
     await user.click(history.getByRole('button', { name: 'Previous snapshot' }))
     expect(onSnapshot).toHaveBeenCalledExactlyOnceWith('previous')
   })
@@ -541,10 +543,8 @@ describe('profit comparisons', () => {
     ).not.toBeInTheDocument()
   })
 
-  test('time tiers with identical usage show their own margins and label the summary', () => {
-    const peak = { unix: 1736035200, timezone: 'Asia/Shanghai' }
-    const offPeak = { unix: 1736006400, timezone: 'Asia/Shanghai' }
-    const row = { ...baseRow, pricing_time: peak, upstream_tier: 'Peak' }
+  test('quoted tiers show both margins without a representative time', () => {
+    const row = { ...baseRow, compared_tiers: true, upstream_tier: 'Peak' }
     const state = stateWithRows([row])
     const samples = [
       { ...row, input_tokens: 50_000, context_tokens: 50_000, margin: 0.491 },
@@ -552,7 +552,6 @@ describe('profit comparisons', () => {
         ...row,
         input_tokens: 50_000,
         context_tokens: 50_000,
-        pricing_time: offPeak,
         upstream_tier: 'Off-peak',
         margin: 0.746,
       },
@@ -572,9 +571,6 @@ describe('profit comparisons', () => {
     const table = within(
       screen.getByRole('table', { name: 'Profit by pricing tier' })
     )
-    expect(
-      table.getByRole('columnheader', { name: 'Representative time' })
-    ).toBeVisible()
     expect(table.getByRole('row', { name: /\/ Peak/ })).toHaveTextContent(
       '49.1%'
     )
@@ -582,7 +578,10 @@ describe('profit comparisons', () => {
       '74.6%'
     )
     expect(
-      screen.getByRole('region', { name: 'Lowest-margin pricing period' })
+      table.queryByRole('columnheader', { name: 'Representative time' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('region', { name: 'Lowest-margin tier combination' })
     ).toBeVisible()
   })
 

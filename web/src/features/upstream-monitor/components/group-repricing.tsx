@@ -313,7 +313,12 @@ function RepricingHistory(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const events = (props.state.repricing_history ?? [])
-    .filter((event) => event.group === props.group)
+    .filter(
+      (event) =>
+        event.group === props.group &&
+        (event.action === 'raised' || event.action === 'lowered') &&
+        event.old_ratio !== event.new_ratio
+    )
     .sort((left, right) => right.created_at - left.created_at)
   const title = t('Group repricing history')
   const actions = {

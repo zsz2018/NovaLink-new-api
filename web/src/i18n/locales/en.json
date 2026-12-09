@@ -1,8 +1,8 @@
 {
   "translation": {
-    "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.": "Each row compares both sides at the same time and usage. The displayed times are examples of when each pricing combination applies.",
+    "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.",
     "Local and upstream billing units differ": "Local and upstream billing units differ",
-    "Lowest-margin pricing period": "Lowest-margin pricing period",
+    "Lowest-margin tier combination": "Lowest-margin tier combination",
     "Redemption type": "Redemption type",
     "Recharge code": "Recharge code",
     "Gift code": "Gift code",
@@ -26,7 +26,6 @@
     "Directory coverage": "Directory coverage",
     "Directory sort parameters": "Directory sort parameters",
     "Profit by pricing tier": "Profit by pricing tier",
-    "Representative time": "Representative time",
     "Verified model directory": "Verified model directory",
     "Verified model count": "Verified model count",
     "All upstream groups": "All upstream groups",

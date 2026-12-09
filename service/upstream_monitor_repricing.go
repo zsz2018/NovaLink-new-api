@@ -164,10 +164,42 @@ func evaluateMonitorRepricing(tx *gorm.DB, config MonitorConfig, jobs []model.Mo
 		}
 		changes := monitorQuoteChanges(currentRows, group, current, previous, currentData, previousData)
 		event = monitorRepricingCandidate(event, currentRows, previousRows, len(changes) > 0, ambiguous)
-		// The live pricing warning already shows local configuration gaps.
-		if event.Action == "blocked" && slices.Contains(monitorMissingLocalPriceReasons, event.Reason) {
+		// A failed check or no-op is not a group ratio change.
+		if event.Action != "raised" && event.Action != "lowered" {
 			continue
 		}
+		candidateRatios := maps.Clone(ratios)
+		var verified []MonitorProfitRow
+		var margin float64
+		var floorErr error
+		for attempt := range 2 {
+			candidateRatios[group] = event.NewRatio
+			verified, err = monitorProfitRowsWithRatios(tx, config, slices.Collect(maps.Values(current)), nil, nil, operating, candidateRatios)
+			if err != nil {
+				return nil, err
+			}
+			_, margin, _, floorErr = monitorGroupFloor(verified, group, event.Threshold, event.IncludeOperating)
+			if floorErr != nil || margin >= event.Threshold || attempt == 1 {
+				break
+			}
+			// Try the next decimal step when rounding leaves a tier below the floor.
+			next := nextMonitorRepricingRatio(event.NewRatio)
+			if next <= event.NewRatio || next > maxMonitorRepricingRatio || (event.Action == "lowered" && next >= oldRatio) {
+				break
+			}
+			event.NewRatio = next
+		}
+		if floorErr != nil || margin < event.Threshold {
+			continue
+		}
+		event.AfterMargin = &margin
+		models := make(map[string]bool)
+		for _, row := range verified {
+			if row.LocalGroup == group {
+				models[row.LocalModel] = true
+			}
+		}
+		event.AffectedModels = slices.Sorted(maps.Keys(models))
 		if len(changes) > 0 {
 			encoded, err := common.Marshal(changes)
 			if err != nil {
@@ -175,44 +207,7 @@ func evaluateMonitorRepricing(tx *gorm.DB, config MonitorConfig, jobs []model.Mo
 			}
 			event.QuoteChanges = model.LongText(encoded)
 		}
-		if event.Action == "raised" || event.Action == "lowered" {
-			candidateRatios := maps.Clone(ratios)
-			var verified []MonitorProfitRow
-			var margin float64
-			var floorErr error
-			for attempt := range 2 {
-				candidateRatios[group] = event.NewRatio
-				verified, err = monitorProfitRowsWithRatios(tx, config, slices.Collect(maps.Values(current)), nil, nil, operating, candidateRatios)
-				if err != nil {
-					return nil, err
-				}
-				_, margin, _, floorErr = monitorGroupFloor(verified, group, event.Threshold, event.IncludeOperating)
-				if floorErr != nil || margin >= event.Threshold || attempt == 1 {
-					break
-				}
-				// Try the next decimal step when rounding leaves a tier below the floor.
-				next := nextMonitorRepricingRatio(event.NewRatio)
-				if next <= event.NewRatio || next > maxMonitorRepricingRatio || (event.Action == "lowered" && next >= oldRatio) {
-					break
-				}
-				event.NewRatio = next
-			}
-			if floorErr != nil || margin < event.Threshold {
-				event.Action, event.Reason, event.NewRatio, event.AfterMargin = "blocked", "Candidate group ratio did not pass the final per-model margin verification", oldRatio, event.BeforeMargin
-			} else {
-				event.AfterMargin = &margin
-				models := make(map[string]bool)
-				for _, row := range verified {
-					if row.LocalGroup == group {
-						models[row.LocalModel] = true
-					}
-				}
-				event.AffectedModels = slices.Sorted(maps.Keys(models))
-			}
-		}
-		if len(changes) > 0 || event.Action != "unchanged" {
-			events = append(events, event)
-		}
+		events = append(events, event)
 	}
 	return events, nil
 }
@@ -421,7 +416,7 @@ func monitorGroupFloor(rows []MonitorProfitRow, group string, threshold float64,
 
 func monitorRepricingHistory() ([]monitorRepricingHistoryRow, error) {
 	var events []model.MonitorRepricingEvent
-	if err := model.DB.Where("NOT (action = ? AND reason IN ?)", "blocked", monitorMissingLocalPriceReasons).
+	if err := model.DB.Where("action IN ? AND old_ratio <> new_ratio", []string{"raised", "lowered"}).
 		Order("created_at desc, id desc").Limit(200).Find(&events).Error; err != nil {
 		return nil, err
 	}
