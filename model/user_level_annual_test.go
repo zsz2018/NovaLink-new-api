@@ -40,7 +40,7 @@ func useAnnualLevelTestDB(t *testing.T, extraModels ...any) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
-	legacyModels := []any{&User{}, &UserCreditConfigRecord{}, &UserCreditProfile{}, &UserCreditPurchase{}, &UserReferralSequence{}, &UserReferralEntry{}, &TopUp{}, &PaymentReceipt{}}
+	legacyModels := []any{&User{}, &UserCreditConfigRecord{}, &UserCreditProfile{}, &UserCreditPurchase{}, &UserReferralSequence{}, &UserReferralEntry{}, &TopUp{}, &PaymentReceipt{}, &UserInvitation{}, &Redemption{}}
 	legacyModels = append(legacyModels, extraModels...)
 	models := append(legacyModels, annualLevelTestModels()...)
 	for _, table := range models {
@@ -68,7 +68,7 @@ func useAnnualLevelTestDB(t *testing.T, extraModels ...any) *gorm.DB {
 }
 
 func annualLevelTestModels() []any {
-	return []any{&UserAnnualLevelEpoch{}, &UserAnnualLevelRetention{}, &UserLevelPolicyRevision{}, &UserAnnualLevelState{}, &UserLevelHistory{}, &UserLevelContribution{}, &UserLevelContributionCorrection{}}
+	return []any{&UserAnnualLevelEpoch{}, &UserAnnualLevelRetention{}, &UserLevelPolicyRevision{}, &UserAnnualLevelState{}, &UserLevelHistory{}, &UserLevelContribution{}, &UserLevelContributionCorrection{}, &UserLevelRedemptionContribution{}, &UserLevelRedemptionRollout{}}
 }
 
 func migrateAnnualLevelTestDB(t *testing.T, db *gorm.DB) {
@@ -579,8 +579,8 @@ func TestAnnualWeightedProgressKeepsHalfQuotaUntilThreshold(t *testing.T) {
 }
 
 func TestAnnualWeightedWalletCallbackAndRefund(t *testing.T) {
-	db := useAnnualLevelTestDB(t, &UserInvitation{}, &UserReward{}, &UserReferralPurchaseEvent{}, &UserReferralModeChange{},
-		&WalletPurchaseLot{}, &UserQuotaAdjustmentSync{}, &Redemption{}, &Log{})
+	db := useAnnualLevelTestDB(t, &UserReward{}, &UserReferralPurchaseEvent{}, &UserReferralModeChange{},
+		&WalletPurchaseLot{}, &UserQuotaAdjustmentSync{}, &Log{})
 	migrateAnnualLevelTestDB(t, db)
 	oldUnit, oldRedis, oldLogDB := common.QuotaPerUnit, common.RedisEnabled, LOG_DB
 	oldWalletEpoch := walletCommissionCutover.Swap(0)
@@ -693,4 +693,165 @@ func TestAnnualWeightedWalletCallbackAndRefund(t *testing.T) {
 	}
 	progress(2, "plus", 51, 101)
 	progress(3, "plus", 101, 0)
+}
+
+func TestAnnualRedemptionUpgradeBackfillsRetainedPrincipal(t *testing.T) {
+	db := useAnnualLevelTestDB(t, &UserReferralPurchaseEvent{}, &UserReward{})
+	rolloutAt := annualLevelBoundary(2028)
+	startedAt := rolloutAt - 100
+	originalAt := rolloutAt - 1000
+	config := annualLevelTestConfig()
+	config.ContributionRuleVersion = annualLevelWeightedRule
+	for id := 1; id <= 4; id++ {
+		key := fmt.Sprintf("upgrade-%d", id)
+		require.NoError(t, db.Create(&User{Id: id, Username: key, AffCode: key, CreatedAt: originalAt - 10, InviterId: 2}).Error)
+	}
+	require.NoError(t, db.Create(&[]UserInvitation{
+		{InviteeID: 1, InviterID: 2, CreatedAt: originalAt - 1},
+		{InviteeID: 3, InviterID: 2, CreatedAt: originalAt + 1},
+	}).Error)
+	_, _, _ = recordAnnualTestRecharge(t, db, 1, 1, 0, 30, originalAt, originalAt, "1")
+
+	// Represent the released schema before the Kind column and the new tables.
+	require.NoError(t, db.Migrator().DropColumn(&Redemption{}, "Kind"))
+	legacy := []Redemption{
+		{Id: 1, Key: "legacy-used-deleted", Quota: 40, UsedUserId: 1, RedeemedTime: originalAt, DeletedAt: gorm.DeletedAt{Time: time.Unix(startedAt, 0), Valid: true}},
+		{Id: 2, Key: "legacy-no-purchase", Quota: 110, UsedUserId: 3, RedeemedTime: originalAt},
+		{Id: 3, Key: "legacy-expired", Quota: 110, UsedUserId: 4, RedeemedTime: rolloutAt - annualLevelLifetime},
+	}
+	for i := range legacy {
+		legacy[i].Status = common.RedemptionCodeStatusUsed
+	}
+	// Released administrators could toggle the status of a consumed code.
+	legacy[1].Status = common.RedemptionCodeStatusDisabled
+	require.NoError(t, db.Omit("Kind").Create(&legacy).Error)
+	require.NoError(t, db.Create(&UserCreditPurchase{UserID: 1, SourceKind: "redemption", SourceID: 1, SourceKey: "redemption:1", CreditedQuota: 210, CreatedAt: originalAt, ReferralInviterID: 4}).Error)
+	legacyAnnual := annualLevelTestModels()[:7]
+	require.NoError(t, db.AutoMigrate(legacyAnnual...))
+	epoch, err := captureAnnualLevelActivation(db, startedAt)
+	require.NoError(t, err)
+	config.contributionReceiptCutoff = annualLevelActivationCutoff(epoch)
+	require.NoError(t, db.Create(&epoch).Error)
+	require.NoError(t, saveUserLevelPolicyRevisionWithTx(db, 0, startedAt, config))
+	seed, err := readAnnualLevelSeed(db, 1, epoch, true)
+	require.NoError(t, err)
+	require.NoError(t, seedAnnualLevelContributionsWithTx(db, seed))
+	require.NoError(t, db.Create(&[]UserAnnualLevelState{
+		{UserID: 1, Year: annualLevelYear(startedAt), EvaluatedAt: startedAt, AutomaticLevelID: "base", LevelID: "base"},
+		{UserID: 2, Year: annualLevelYear(startedAt), EvaluatedAt: startedAt, AutomaticLevelID: "base", LevelID: "base"},
+	}).Error)
+
+	require.NoError(t, db.AutoMigrate(&Redemption{}))
+	migrateAnnualLevelTestDB(t, db)
+	require.NoError(t, db.Create(&Redemption{Id: 4, Key: "gift-never-counts", Kind: RedemptionKindGift, Status: common.RedemptionCodeStatusUsed, Quota: 999, UsedUserId: 4, RedeemedTime: originalAt}).Error)
+	// Run twice and retain first-rollout timestamps even on a later restart.
+	require.NoError(t, initializeAnnualRedemptionContributions(rolloutAt))
+	require.NoError(t, initializeAnnualRedemptionContributions(rolloutAt+1))
+
+	var facts []UserLevelRedemptionContribution
+	require.NoError(t, db.Order("redemption_id").Find(&facts).Error)
+	require.Len(t, facts, 3)
+	assert.Equal(t, UserLevelRedemptionContribution{RedemptionID: 1, BuyerID: 1, InviterID: 2, Quota: 210, RedeemedAt: originalAt, EffectiveAt: rolloutAt, ExpiresAt: originalAt + annualLevelLifetime, Backfilled: true}, facts[0])
+	assert.Equal(t, 110, facts[1].Quota)
+	assert.Zero(t, facts[1].InviterID)
+	assert.Equal(t, rolloutAt, facts[2].ExpiresAt)
+	var histories []UserLevelHistory
+	require.NoError(t, db.Where("reason = ?", annualLevelRedemptionBackfill).Order("user_id").Find(&histories).Error)
+	require.Len(t, histories, 2)
+	assert.Equal(t, "top", histories[0].LevelID)
+	assert.Equal(t, "plus", histories[1].LevelID)
+	assert.Equal(t, rolloutAt, histories[0].EffectiveAt)
+	assert.Equal(t, rolloutAt, histories[1].EffectiveAt)
+
+	for _, tc := range []struct {
+		userID                     int
+		at                         int64
+		level                      string
+		online, redemption, direct int
+	}{
+		{1, rolloutAt, "top", 30, 210, 0},
+		{2, rolloutAt, "plus", 0, 0, 210},
+		{3, rolloutAt, "plus", 0, 110, 0},
+		{4, rolloutAt, "base", 0, 0, 0},
+		{3, originalAt + annualLevelLifetime, "plus", 0, 0, 0},
+		{3, annualLevelBoundary(2029), "base", 0, 0, 0},
+	} {
+		state, policy, err := evaluateAnnualLevelWithTx(db, tc.userID, tc.at, "")
+		require.NoError(t, err)
+		progress, err := annualLevelProgressWithTx(db, tc.userID, tc.at, policy, state)
+		require.NoError(t, err)
+		assert.Equal(t, tc.level, state.LevelID)
+		assert.Equal(t, tc.online, progress.OwnOnlinePurchaseQuota)
+		assert.Equal(t, tc.redemption, progress.OwnRedemptionPurchaseQuota)
+		assert.Equal(t, tc.online+tc.redemption, progress.OwnPurchaseQuota)
+		assert.Equal(t, tc.direct, progress.DirectInviteePurchaseQuota)
+		assert.Equal(t, float64(tc.direct)/2, progress.DirectInviteeContributionQuota)
+	}
+	for table, want := range map[any]int64{&PaymentReceipt{}: 1, &UserReferralPurchaseEvent{}: 0, &UserReferralEntry{}: 0, &UserReward{}: 0} {
+		var count int64
+		require.NoError(t, db.Model(table).Count(&count).Error)
+		assert.Equal(t, want, count)
+	}
+}
+
+func TestAnnualRedemptionPurchasesBeforeAndAfterPublication(t *testing.T) {
+	db := useAnnualLevelTestDB(t, &UserReward{}, &UserReferralPurchaseEvent{}, &UserReferralModeChange{})
+	migrateAnnualLevelTestDB(t, db)
+	require.NoError(t, InitAnnualUserLevels())
+	at := common.GetTimestamp()
+	for id := 1; id <= 2; id++ {
+		key := fmt.Sprintf("new-%d", id)
+		require.NoError(t, db.Create(&User{Id: id, Username: key, AffCode: key, CreatedAt: at - 100}).Error)
+	}
+	require.NoError(t, db.Create(&UserInvitation{InviterID: 2, InviteeID: 1, CreatedAt: at - 100}).Error)
+	record := func(id, quota int, when int64) {
+		t.Helper()
+		r := Redemption{Id: id, Kind: RedemptionKindRecharge, Quota: quota, UsedUserId: 1, Status: common.RedemptionCodeStatusUsed, RedeemedTime: when}
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if err := lockRedemptionContributionParticipantsWithTx(tx, r, when); err != nil {
+				return err
+			}
+			if err := tx.Create(&UserCreditPurchase{UserID: 1, SourceKind: "redemption", SourceID: id, SourceKey: fmt.Sprintf("redemption:%d", id), CreditedQuota: quota, CreatedAt: when}).Error; err != nil {
+				return err
+			}
+			if err := recordRedemptionContributionWithTx(tx, r, when); err != nil {
+				return err
+			}
+			return recordRedemptionContributionWithTx(tx, r, when)
+		}, annualLevelWriteOptions()))
+	}
+	record(1, 101, at)
+	var states int64
+	require.NoError(t, db.Model(&UserAnnualLevelState{}).Count(&states).Error)
+	assert.Zero(t, states)
+
+	config := DefaultUserCreditConfig()
+	config.Referral.Mode = UserReferralModeOff
+	config.Enabled = true
+	config.Levels = []UserCreditLevel{{ID: "base", Name: "Base"}, {ID: "plus", Name: "Plus", MinReferralPurchaseQuota: 100}, {ID: "top", Name: "Top", MinReferralPurchaseQuota: 200}}
+	_, _, err := saveUserCreditConfig(config, "", false, true)
+	require.NoError(t, err)
+	epoch, err := readAnnualLevelEpoch(db)
+	require.NoError(t, err)
+	// A retained buyer's current inviter also applies to a live redemption.
+	require.NoError(t, db.Where("invitee_id = ?", 1).Delete(&UserInvitation{}).Error)
+	require.NoError(t, db.Model(&User{}).Where("id = ?", 1).Update("inviter_id", 2).Error)
+	record(2, 100, epoch.StartedAt)
+
+	var histories []UserLevelHistory
+	require.NoError(t, db.Order("user_id, id").Find(&histories).Error)
+	require.Len(t, histories, 4)
+	assert.Equal(t, "plus", histories[0].LevelID)
+	assert.Equal(t, "initial", histories[0].Reason)
+	assert.Equal(t, "top", histories[1].LevelID)
+	assert.Equal(t, annualLevelRedemptionPurchase, histories[1].Reason)
+	assert.Equal(t, "base", histories[2].LevelID)
+	assert.Equal(t, "plus", histories[3].LevelID)
+	assert.Equal(t, annualLevelRedemptionPurchase, histories[3].Reason)
+	state, policy, err := evaluateAnnualLevelWithTx(db, 2, epoch.StartedAt, "")
+	require.NoError(t, err)
+	progress, err := annualLevelProgressWithTx(db, 2, epoch.StartedAt, policy, state)
+	require.NoError(t, err)
+	assert.Equal(t, 100.5, progress.DirectInviteeContributionQuota)
+	assert.Equal(t, 100.5, progress.EffectivePurchaseQuota)
 }

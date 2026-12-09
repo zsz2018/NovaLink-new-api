@@ -52,11 +52,11 @@ function captureDownloads() {
       revokeObjectURL: vi.fn(),
     })
   )
-  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
-    function (this: HTMLAnchorElement) {
-      downloads.push({ filename: this.download, blob: currentBlob })
-    }
-  )
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement
+  ) {
+    downloads.push({ filename: this.download, blob: currentBlob })
+  })
   return downloads
 }
 
@@ -188,7 +188,7 @@ test('successful batch creation opens export with returned codes and the configu
       usdExchangeRate: 7.2,
     },
   })
-  vi.spyOn(api, 'post').mockResolvedValue({
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: ['createdA', 'createdB'] },
   })
   render(<CreateDrawer />)
@@ -205,6 +205,10 @@ test('successful batch creation opens export with returned codes and the configu
     target: { value: '2000' },
   })
   await user.click(
+    within(createDialog).getByRole('combobox', { name: 'Redemption type' })
+  )
+  await user.click(await screen.findByRole('option', { name: 'Recharge code' }))
+  await user.click(
     within(createDialog).getByRole('button', { name: 'Save changes' })
   )
   const exportDialog = await screen.findByRole('dialog', {
@@ -212,6 +216,10 @@ test('successful batch creation opens export with returned codes and the configu
   })
   expect(exportDialog).toHaveTextContent(
     'Successfully created 2 redemption codes'
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/redemption/',
+    expect.objectContaining({ count: 2, kind: 'recharge' })
   )
   await waitFor(() =>
     expect(
@@ -236,16 +244,35 @@ test('successful batch creation opens export with returned codes and the configu
   )
 })
 
-test('failed creation does not open a success export dialog', async () => {
+test('creation requires an explicit type before sending a request', async () => {
   const user = userEvent.setup()
-  vi.spyOn(api, 'post').mockResolvedValue({
+  const post = vi.spyOn(api, 'post')
+  render(<CreateDrawer />)
+  const kind = screen.getByRole('combobox', { name: 'Redemption type' })
+  expect(kind).toHaveTextContent('Select a redemption type')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(kind).toHaveAttribute('aria-invalid', 'true'))
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('failed gift creation does not open a success export dialog', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: false, message: 'Creation failed' },
   })
   render(<CreateDrawer />)
   fireEvent.change(screen.getByLabelText('Name'), {
     target: { value: 'batch' },
   })
+  await user.click(screen.getByRole('combobox', { name: 'Redemption type' }))
+  await user.click(await screen.findByRole('option', { name: 'Gift code' }))
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/redemption/',
+      expect.objectContaining({ count: 1, kind: 'gift' })
+    )
+  )
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
   )

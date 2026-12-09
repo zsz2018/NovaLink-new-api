@@ -1435,7 +1435,7 @@ it('shows registered invitation and effective invitation rankings separately', a
   for (const [label, explanation] of [
     [
       'First and repeat purchases',
-      'First and repeat purchases use lifetime wallet purchase and valid redemption history — Subscriptions are excluded — A user can make both a first and repeat purchase during the period',
+      'First and repeat purchases use lifetime wallet purchase and recharge code redemption history. Gift codes and subscriptions are excluded. A user can make both a first and repeat purchase during the period.',
     ],
     [
       'Registration cohort usage retention',

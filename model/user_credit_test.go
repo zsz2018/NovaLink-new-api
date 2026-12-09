@@ -503,7 +503,7 @@ func TestUserCreditCore(t *testing.T) {
 		_, err = SaveUserCreditConfig(config)
 		require.NoError(t, err)
 		user := creditCoreUser(t, "merged-sources")
-		code := Redemption{Name: "purchased", Key: "merged-purchase-code", Status: common.RedemptionCodeStatusEnabled, Quota: 200}
+		code := Redemption{Name: "purchased", Key: "merged-purchase-code", Kind: RedemptionKindRecharge, Status: common.RedemptionCodeStatusEnabled, Quota: 200}
 		require.NoError(t, code.Insert())
 		_, err = Redeem(code.Key, user.Id)
 		require.NoError(t, err)

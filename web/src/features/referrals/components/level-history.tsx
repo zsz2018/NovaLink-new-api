@@ -27,6 +27,8 @@ export function LevelHistory(props: { historySince: number }) {
     initial: t('Initial assessment'),
     annual_review: t('Annual review'),
     purchase: t('Top-up upgrade'),
+    redemption_backfill: t('Historical recharge redemption'),
+    redemption_purchase: t('Recharge redemption upgrade'),
     admin_override: t('Administrator override'),
     policy_change: t('Policy change'),
   }

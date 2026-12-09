@@ -50,6 +50,13 @@ export function CreditRulesEditor(props: {
               >
                 <CardHeader className='min-w-0 [overflow-wrap:anywhere]'>
                   <CardTitle>{title}</CardTitle>
+                  {kind === 'first_purchase' && (
+                    <p className='text-muted-foreground text-sm'>
+                      {t(
+                        'Online wallet purchases and recharge code redemptions share one lifetime first-purchase reward. Gift codes do not qualify.'
+                      )}
+                    </p>
+                  )}
                 </CardHeader>
                 <CardContent className='grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] items-stretch gap-x-4 gap-y-2'>
                   <ConfigField

@@ -21,6 +21,7 @@ import { api } from '@/lib/api'
 import type {
   Redemption,
   ApiResponse,
+  CreateRedemptionData,
   GetRedemptionsParams,
   GetRedemptionsResponse,
   SearchRedemptionsParams,
@@ -35,19 +36,25 @@ import type {
 export async function getRedemptions(
   params: GetRedemptionsParams = {}
 ): Promise<GetRedemptionsResponse> {
-  const { p = 1, page_size = 10 } = params
-  const res = await api.get(`/api/redemption/?p=${p}&page_size=${page_size}`)
+  const { p = 1, page_size = 10, kind } = params
+  const query = new URLSearchParams({
+    p: String(p),
+    page_size: String(page_size),
+  })
+  if (kind) query.set('kind', kind)
+  const res = await api.get(`/api/redemption/?${query}`)
   return res.data
 }
 
-// Search redemption codes by keyword
+// Search redemption codes by keyword and filters
 export async function searchRedemptions(
   params: SearchRedemptionsParams
 ): Promise<GetRedemptionsResponse> {
-  const { keyword = '', status = '', p = 1, page_size = 10 } = params
+  const { keyword = '', status = '', kind, p = 1, page_size = 10 } = params
   const queryParams = new URLSearchParams()
   queryParams.set('keyword', keyword)
   if (status) queryParams.set('status', status)
+  if (kind) queryParams.set('kind', kind)
   queryParams.set('p', String(p))
   queryParams.set('page_size', String(page_size))
   const res = await api.get(`/api/redemption/search?${queryParams.toString()}`)
@@ -64,7 +71,7 @@ export async function getRedemption(
 
 // Create redemption code(s)
 export async function createRedemption(
-  data: RedemptionFormData
+  data: CreateRedemptionData
 ): Promise<ApiResponse<string[]>> {
   const res = await api.post('/api/redemption/', data)
   return res.data

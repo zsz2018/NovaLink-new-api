@@ -102,7 +102,9 @@ export function PaymentsPanel(props: {
             {t('Redemption code receipts')}
           </CardTitle>
           <CardDescription>
-            {t('Counted on the redemption date at the credited amount')}
+            {t(
+              'Recharge code receipts are counted on the redemption date at the credited amount. Gift codes are excluded.'
+            )}
           </CardDescription>
         </CardHeader>
         <CardContent className='space-y-4'>

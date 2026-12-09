@@ -35,6 +35,7 @@ import { getRedemptions, searchRedemptions } from '../api'
 import {
   ERROR_MESSAGES,
   REDEMPTION_STATUS,
+  getRedemptionKindOptions,
   getRedemptionStatusOptions,
 } from '../constants'
 import { isRedemptionExpired } from '../lib'
@@ -58,6 +59,8 @@ export function RedemptionsTable() {
   const columns = useRedemptionsColumns()
   const { refreshTrigger } = useRedemptions()
   const isMobile = useMediaQuery('(max-width: 640px)')
+  const search = route.useSearch()
+  const kind = search.kind
 
   const {
     globalFilter,
@@ -68,11 +71,20 @@ export function RedemptionsTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
+    search,
     navigate: route.useNavigate(),
     pagination: { defaultPage: 1, defaultPageSize: isMobile ? 10 : 20 },
     globalFilter: { enabled: true, key: 'filter' },
-    columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
+    columnFilters: [
+      { columnId: 'status', searchKey: 'status', type: 'array' },
+      {
+        columnId: 'kind',
+        searchKey: 'kind',
+        type: 'array',
+        serialize: (value) => (Array.isArray(value) ? value[0] : undefined),
+        deserialize: (value) => (value ? [value] : []),
+      },
+    ],
   })
   const statusFilter =
     (columnFilters.find((filter) => filter.id === 'status')?.value as
@@ -88,6 +100,7 @@ export function RedemptionsTable() {
       pagination.pageSize,
       globalFilter,
       statusFilterValue,
+      kind,
       refreshTrigger,
     ],
     queryFn: async () => {
@@ -96,6 +109,7 @@ export function RedemptionsTable() {
       const params = {
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
+        kind,
       }
 
       const result =
@@ -173,6 +187,12 @@ export function RedemptionsTable() {
         searchPlaceholder: t('Filter by name or ID...'),
         searchDebounceMs: 500,
         filters: [
+          {
+            columnId: 'kind',
+            title: t('Redemption type'),
+            options: getRedemptionKindOptions(t),
+            singleSelect: true,
+          },
           {
             columnId: 'status',
             title: t('Status'),

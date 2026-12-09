@@ -49,12 +49,16 @@ func (c *annualLevelWeightedCutoff) includes(fact UserLevelContribution, purchas
 }
 
 type annualLevelAmounts struct {
-	Own, Direct int
+	OwnOnline, OwnRedemption, Direct int
+}
+
+func (a annualLevelAmounts) own() int {
+	return min(a.OwnOnline+a.OwnRedemption, common.MaxWalletQuota)
 }
 
 func (a annualLevelAmounts) halfQuota(weighted bool) int64 {
 	if weighted {
-		return min(2*int64(a.Own)+int64(a.Direct), 2*common.MaxWalletQuota)
+		return min(2*int64(a.own())+int64(a.Direct), 2*common.MaxWalletQuota)
 	}
 	return 2 * int64(min(a.Direct, common.MaxWalletQuota))
 }
@@ -82,14 +86,14 @@ func annualLevelInitialAmounts(tx *gorm.DB, userID int, epoch UserAnnualLevelEpo
 }
 
 func (seed *annualLevelSeed) initialAmounts(tx *gorm.DB, userID int, at int64, weighted bool) (annualLevelAmounts, error) {
-	return annualLevelAmountsInWindow(tx, userID, at, false, true, seed, weighted, nil, true)
+	return annualLevelAmountsInWindow(tx, userID, at, false, true, seed, weighted, nil, true, false)
 }
 
 func annualLevelWindowAmounts(tx *gorm.DB, userID int, at int64, boundary, readOnly bool, seed *annualLevelSeed, weighted bool, cutoff *annualLevelWeightedCutoff) (annualLevelAmounts, error) {
-	return annualLevelAmountsInWindow(tx, userID, at, boundary, readOnly, seed, weighted, cutoff, false)
+	return annualLevelAmountsInWindow(tx, userID, at, boundary, readOnly, seed, weighted, cutoff, false, false)
 }
 
-func annualLevelAmountsInWindow(tx *gorm.DB, userID int, at int64, boundary, readOnly bool, seed *annualLevelSeed, weighted bool, cutoff *annualLevelWeightedCutoff, publicationOnly bool) (annualLevelAmounts, error) {
+func annualLevelAmountsInWindow(tx *gorm.DB, userID int, at int64, boundary, readOnly bool, seed *annualLevelSeed, weighted bool, cutoff *annualLevelWeightedCutoff, publicationOnly, beforeSameSecondBackfill bool) (annualLevelAmounts, error) {
 	if userID <= 0 {
 		return annualLevelAmounts{}, nil
 	}
@@ -183,9 +187,28 @@ func annualLevelAmountsInWindow(tx *gorm.DB, userID int, at int64, boundary, rea
 	}
 	for id, quota := range net {
 		if own[id] {
-			amounts.Own += min(quota, common.MaxWalletQuota-amounts.Own)
+			amounts.OwnOnline += min(quota, common.MaxWalletQuota-amounts.OwnOnline)
 		} else {
 			amounts.Direct += min(quota, directLimit-amounts.Direct)
+		}
+	}
+	if weighted {
+		var redemptions []UserLevelRedemptionContribution
+		query := read.Where("expires_at > ? AND effective_at <= ? AND (buyer_id = ? OR inviter_id = ?)", at, effectiveThrough, userID, userID)
+		if publicationOnly {
+			query = query.Where("before_publication = ?", true)
+		} else if beforeSameSecondBackfill {
+			query = query.Where("(effective_at < ? OR backfilled = ? OR before_publication = ?)", at, false, true)
+		}
+		if err := query.Find(&redemptions).Error; err != nil {
+			return annualLevelAmounts{}, err
+		}
+		for _, fact := range redemptions {
+			if fact.BuyerID == userID {
+				amounts.OwnRedemption += min(fact.Quota, common.MaxWalletQuota-amounts.OwnRedemption)
+			} else {
+				amounts.Direct += min(fact.Quota, directLimit-amounts.Direct)
+			}
 		}
 	}
 	return amounts, nil

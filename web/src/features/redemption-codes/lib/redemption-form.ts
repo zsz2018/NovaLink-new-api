@@ -25,7 +25,11 @@ import {
   REDEMPTION_VALIDATION,
   getRedemptionFormErrorMessages,
 } from '../constants'
-import type { RedemptionFormData, Redemption } from '../types'
+import {
+  redemptionKindSchema,
+  type RedemptionFormData,
+  type Redemption,
+} from '../types'
 
 // ============================================================================
 // Form Schema (use getRedemptionFormSchema(t) in components for i18n messages)
@@ -34,6 +38,11 @@ import type { RedemptionFormData, Redemption } from '../types'
 export function getRedemptionFormSchema(t: TFunction) {
   const msg = getRedemptionFormErrorMessages(t)
   return z.object({
+    kind: redemptionKindSchema.nullable().transform((kind, ctx) => {
+      if (kind !== null) return kind
+      ctx.addIssue({ code: 'custom', message: t('Select a redemption type') })
+      return z.NEVER
+    }),
     name: z
       .string()
       .min(REDEMPTION_VALIDATION.NAME_MIN_LENGTH, msg.NAME_LENGTH_INVALID)
@@ -48,18 +57,19 @@ export function getRedemptionFormSchema(t: TFunction) {
   })
 }
 
-export type RedemptionFormValues = {
-  name: string
-  quota_dollars: number
-  expired_time: Date | null
-  count?: number
-}
+export type RedemptionFormInput = z.input<
+  ReturnType<typeof getRedemptionFormSchema>
+>
+export type RedemptionFormValues = z.infer<
+  ReturnType<typeof getRedemptionFormSchema>
+>
 
 // ============================================================================
 // Form Defaults
 // ============================================================================
 
-export const REDEMPTION_FORM_DEFAULT_VALUES: RedemptionFormValues = {
+export const REDEMPTION_FORM_DEFAULT_VALUES: RedemptionFormInput = {
+  kind: null,
   name: '',
   quota_dollars: 10,
   expired_time: null,
@@ -82,7 +92,6 @@ export function transformFormDataToPayload(
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : 0,
-    count: data.count || 1,
   }
 }
 
@@ -91,8 +100,9 @@ export function transformFormDataToPayload(
  */
 export function transformRedemptionToFormDefaults(
   redemption: Redemption
-): RedemptionFormValues {
+): RedemptionFormInput {
   return {
+    kind: redemption.kind || 'recharge',
     name: redemption.name,
     quota_dollars: quotaUnitsToEditableAmount(redemption.quota),
     expired_time:
