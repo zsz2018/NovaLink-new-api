@@ -475,7 +475,7 @@ describe('channel model sync', () => {
     expect(
       screen.queryByText(/Manual and scheduled runs/)
     ).not.toBeInTheDocument()
-    await user.tab()
+    screen.getByRole('button', { name: 'Add binding' }).focus()
     await user.tab()
     expect(badge).toHaveFocus()
     expect(await screen.findByRole('tooltip')).toHaveTextContent(

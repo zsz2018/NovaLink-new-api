@@ -148,6 +148,213 @@ function state(): MonitorState {
   }
 }
 
+function filterState(): MonitorState {
+  const input = state()
+  input.channels = [
+    { id: 1, name: 'OpenAI 主渠道', group: 'default', models: '', status: 1 },
+    { id: 2, name: 'Manual channel', group: 'default', models: '', status: 2 },
+    {
+      id: 3,
+      name: 'Auto channel',
+      group: 'default',
+      models: 'a,batch-model',
+      status: 3,
+    },
+    {
+      id: 4,
+      name: 'Paused channel',
+      group: 'default',
+      models: '',
+      status: 3,
+      model_sync_paused: true,
+    },
+  ]
+  input.config.bindings = [
+    representative,
+    sibling,
+    {
+      ...representative,
+      id: 'manual',
+      channel_id: 2,
+      upstream_group: 'shop-b',
+      model_sync: undefined,
+    },
+    {
+      ...representative,
+      id: 'auto',
+      channel_id: 3,
+      account_id: 'other',
+      local_model: '',
+      model_sync: undefined,
+    },
+    {
+      ...representative,
+      id: 'paused',
+      channel_id: 4,
+      account_id: 'other',
+      upstream_model: 'paused-upstream',
+      model_sync: undefined,
+    },
+    {
+      ...representative,
+      id: 'missing',
+      channel_id: 99,
+      account_id: 'retired-account',
+      upstream_group: 'retired-group',
+      model_sync: undefined,
+    },
+  ]
+  return input
+}
+
+describe('cost binding filters', () => {
+  test.each([
+    ['  OPENAI 主渠道  ', 2],
+    ['local-other', 1],
+    ['PAUSED-UPSTREAM', 1],
+    ['batch-model', 1],
+    ['42', 2],
+    ['99', 1],
+  ])(
+    'searching for %s displays %i matching mappings',
+    async (keyword, count) => {
+      const user = userEvent.setup()
+      render(<BindingsPanel state={filterState()} onSave={vi.fn()} />)
+      await user.type(
+        screen.getByRole('textbox', {
+          name: 'Search channel, model, or token ID...',
+        }),
+        keyword
+      )
+      expect(
+        within(screen.getByRole('table')).getAllByRole('row')
+      ).toHaveLength(count + 1)
+    }
+  )
+
+  test('account and group filters combine with search and reset restores every mapping', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    render(<BindingsPanel state={filterState()} onSave={onSave} />)
+    const table = within(screen.getByRole('table'))
+    const search = screen.getByRole('textbox', {
+      name: 'Search channel, model, or token ID...',
+    })
+    expect(
+      screen.queryByRole('button', { name: 'Reset' })
+    ).not.toBeInTheDocument()
+    await user.click(
+      screen.getByRole('combobox', { name: 'Upstream accounts' })
+    )
+    await user.click(screen.getByRole('option', { name: 'BeeAPI' }))
+    expect(table.getAllByRole('row')).toHaveLength(4)
+    await user.click(screen.getByRole('combobox', { name: 'Upstream groups' }))
+    expect(
+      screen.queryByRole('option', { name: 'retired-group' })
+    ).not.toBeInTheDocument()
+    await user.click(
+      screen.getByRole('option', { name: 'shop-a (Shared display name)' })
+    )
+    expect(table.getAllByRole('row')).toHaveLength(3)
+    await user.type(search, 'local-other')
+    expect(table.getAllByRole('row')).toHaveLength(2)
+    expect(
+      table.getByRole('cell', { name: 'local-other → Channel mapping' })
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(search).toHaveValue('')
+    expect(search).toHaveFocus()
+    expect(table.getAllByRole('row')).toHaveLength(7)
+    expect(
+      screen.getByRole('combobox', { name: 'Upstream accounts' })
+    ).toHaveTextContent('All upstream accounts')
+    expect(
+      screen.getByRole('combobox', { name: 'Upstream groups' })
+    ).toHaveTextContent('All upstream groups')
+    expect(
+      screen.getByRole('combobox', { name: 'Channel status' })
+    ).toHaveTextContent('All statuses')
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  test('changing accounts clears the previous group and shows that account’s groups', async () => {
+    const user = userEvent.setup()
+    render(<BindingsPanel state={filterState()} onSave={vi.fn()} />)
+    await user.click(screen.getByRole('combobox', { name: 'Upstream groups' }))
+    await user.click(
+      screen.getByRole('option', { name: 'shop-b (Shared display name)' })
+    )
+    await user.click(
+      screen.getByRole('combobox', { name: 'Upstream accounts' })
+    )
+    await user.click(screen.getByRole('option', { name: 'Other upstream' }))
+    expect(
+      screen.getByRole('combobox', { name: 'Upstream groups' })
+    ).toHaveTextContent('All upstream groups')
+    expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(
+      3
+    )
+  })
+
+  test.each([
+    ['Enabled', 2],
+    ['Manual Disabled', 1],
+    ['Auto Disabled', 1],
+    ['Paused by model sync', 1],
+    ['Unknown', 1],
+  ])(
+    'selecting %s only displays channels with that visible status',
+    async (label, count) => {
+      const user = userEvent.setup()
+      render(<BindingsPanel state={filterState()} onSave={vi.fn()} />)
+      await user.click(screen.getByRole('combobox', { name: 'Channel status' }))
+      await user.click(screen.getByRole('option', { name: label }))
+      const table = within(screen.getByRole('table'))
+      expect(table.getAllByRole('row')).toHaveLength(count + 1)
+      expect(table.getAllByText(label, { exact: true })).toHaveLength(count)
+    }
+  )
+
+  test('unknown accounts and groups remain selectable and unmatched searches show a recoverable empty state', async () => {
+    const user = userEvent.setup()
+    render(<BindingsPanel state={filterState()} onSave={vi.fn()} />)
+    await user.click(
+      screen.getByRole('combobox', { name: 'Upstream accounts' })
+    )
+    await user.click(screen.getByRole('option', { name: 'retired-account' }))
+    await user.click(screen.getByRole('combobox', { name: 'Upstream groups' }))
+    await user.click(screen.getByRole('option', { name: 'retired-group' }))
+    const table = within(screen.getByRole('table'))
+    expect(table.getByRole('cell', { name: '99 Unknown' })).toBeVisible()
+    await user.type(
+      screen.getByRole('textbox', {
+        name: 'Search channel, model, or token ID...',
+      }),
+      'missing-model'
+    )
+    expect(table.getByText('No matching results')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add binding' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(table.getAllByRole('row')).toHaveLength(7)
+  })
+
+  test('an empty configuration shows binding setup guidance and labelled responsive filter controls', () => {
+    render(<BindingsPanel state={state()} onSave={vi.fn()} />)
+    expect(
+      screen.getByText(
+        'Bind a channel to an upstream account and group to compare its cost.'
+      )
+    ).toBeVisible()
+    expect(screen.getByRole('group', { name: 'Filters' })).toHaveClass(
+      'min-w-0',
+      'basis-full',
+      'sm:grid-cols-2',
+      'lg:grid-cols-4'
+    )
+    expect(screen.getAllByRole('combobox')).toHaveLength(3)
+  })
+})
+
 describe('cost binding selectors', () => {
   test('saved groups append distinct display names while preserving codes and missing-name fallbacks', () => {
     const input = state()
