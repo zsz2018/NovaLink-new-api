@@ -780,7 +780,7 @@ func verifyAPITokenAudit(t *testing.T) {
 	tokenRoutes.PUT("/", UpdateToken)
 	tokenRoutes.DELETE("/:id", DeleteToken)
 	tokenRoutes.POST("/batch", DeleteTokenBatch)
-	tokenRoutes.POST("/batch/keys", GetTokenKeysBatch)
+	tokenRoutes.POST("/batch/keys", middleware.DisableCache(), GetTokenKeysBatch)
 	tokenRoutes.POST("/:id/key", func(c *gin.Context) {
 		if c.GetHeader("X-Test-Limit") != "" {
 			c.AbortWithStatusJSON(429, gin.H{"success": false})
@@ -923,6 +923,7 @@ func verifyAPITokenAudit(t *testing.T) {
 				var created model.Token
 				require.NoError(t, model.DB.Where("user_id = ? AND name = ?", user.Id, "created").First(&created).Error)
 				assert.JSONEq(t, fmt.Sprintf(`{"id":%d,"name":"created"}`, created.Id), string(params))
+				assert.JSONEq(t, fmt.Sprintf(`{"id":%d}`, created.Id), string(decodeAPIResponse(t, response).Data))
 				assert.NotContains(t, string(params), created.Key)
 			} else if tc.params == `{}` {
 				assert.Empty(t, operation.Other.Op.Params)
@@ -936,6 +937,10 @@ func verifyAPITokenAudit(t *testing.T) {
 			}
 			if tc.action == "token.key_view" && tc.success {
 				assert.Contains(t, response.Body.String(), owned.GetFullKey())
+			}
+			if tc.action == "token.key_view_batch" {
+				assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+				assert.NotContains(t, response.Body.String(), foreign.Key)
 			}
 		})
 	}

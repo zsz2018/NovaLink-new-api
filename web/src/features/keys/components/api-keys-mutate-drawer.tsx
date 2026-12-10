@@ -75,6 +75,7 @@ import { cn } from '@/lib/utils'
 
 import {
   createApiKey,
+  fetchTokenKeysBatch,
   updateApiKey,
   getApiKey,
   getTokenAutoGroups,
@@ -94,6 +95,10 @@ import {
 } from './api-key-group-combobox'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
+import {
+  ApiKeysCreatedDialog,
+  type CreatedApiKey,
+} from './dialogs/api-keys-created-dialog'
 
 type ApiKeyMutateDrawerProps = {
   open: boolean
@@ -112,6 +117,7 @@ export function ApiKeysMutateDrawer({
   const { triggerRefresh } = useApiKeys()
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [createdKeys, setCreatedKeys] = useState<CreatedApiKey[]>([])
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [initializedTarget, setInitializedTarget] = useState<string | null>(
     null
@@ -304,37 +310,47 @@ export function ApiKeysMutateDrawer({
         } else {
           handleServerError(result, t(ERROR_MESSAGES.UPDATE_FAILED))
         }
-      } else {
-        // Create mode - handle batch creation
-        const count = data.tokenCount || 1
-        let successCount = 0
+        return
+      }
 
+      const keys: CreatedApiKey[] = []
+      const count = data.tokenCount || 1
+      try {
         for (let i = 0; i < count; i++) {
-          const result = await createApiKey({
-            ...basePayload,
-            name:
-              i === 0 && data.name
-                ? data.name
-                : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`,
-          })
-          if (result.success) {
-            successCount++
-          } else {
-            handleServerError(result, t(ERROR_MESSAGES.CREATE_FAILED))
-            break
+          const name =
+            i === 0 && data.name
+              ? data.name
+              : `${data.name || 'default'}-${Math.random().toString(36).slice(2, 8)}`
+          const result = await createApiKey({ ...basePayload, name })
+          requireServerSuccess(result)
+          keys.push({ id: result.data?.id, name })
+        }
+      } catch (error) {
+        handleServerError(error, t(ERROR_MESSAGES.CREATE_FAILED))
+      }
+      if (keys.length === 0) return
+
+      // Fetch exact created IDs through the existing owner-checked key-view API.
+      const batchLimit = 100
+      try {
+        for (let offset = 0; offset < keys.length; offset += batchLimit) {
+          const batch = keys.slice(offset, offset + batchLimit)
+          const ids = batch.flatMap((entry) => (entry.id ? [entry.id] : []))
+          if (ids.length === 0) continue
+
+          const result = requireServerSuccess(await fetchTokenKeysBatch(ids))
+          for (const entry of batch) {
+            const key = entry.id && result.data?.keys[entry.id]
+            if (key) entry.key = `sk-${key}`
           }
         }
-
-        if (successCount > 0) {
-          toast.success(
-            t('Successfully created {{count}} API Key(s)', {
-              count: successCount,
-            })
-          )
-          onOpenChange(false)
-          triggerRefresh()
-        }
+      } catch (error) {
+        handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
       }
+
+      onOpenChange(false)
+      setCreatedKeys(keys)
+      triggerRefresh()
     } catch (error) {
       handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
     } finally {
@@ -369,11 +385,25 @@ export function ApiKeysMutateDrawer({
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
   const autoGroupsMode = form.watch('auto_groups_mode')
   const unlimitedQuota = form.watch('unlimited_quota')
+  const isCreating = !isUpdate && isSubmitting
+
+  if (createdKeys.length > 0) {
+    return (
+      <ApiKeysCreatedDialog
+        keys={createdKeys}
+        onClose={() => setCreatedKeys([])}
+      />
+    )
+  }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => !isCreating && onOpenChange(nextOpen)}
+    >
       <SheetContent
         className={sideDrawerContentClassName('max-w-none sm:!max-w-[620px]')}
+        showCloseButton={!isCreating}
       >
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
@@ -780,6 +810,7 @@ export function ApiKeysMutateDrawer({
         </Form>
         <SheetFooter className={sideDrawerFooterClassName()}>
           <SheetClose
+            disabled={isCreating}
             render={<Button variant='outline' className='w-full sm:w-auto' />}
           >
             {t('Close')}
