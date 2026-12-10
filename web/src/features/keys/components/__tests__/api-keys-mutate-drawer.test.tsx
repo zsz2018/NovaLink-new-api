@@ -16,8 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import type { StatusData } from '@/lib/status-query'
 
 import type { ApiKey } from '../../types'
 
@@ -28,6 +38,8 @@ const { QueryClient, QueryClientProvider } =
 const { api } = await import('@/lib/api')
 const { ApiKeysProvider } = await import('../api-keys-provider')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
+const { ApiKeysPrimaryButtons } = await import('../api-keys-primary-buttons')
+const { ApiKeysDialogs } = await import('../api-keys-dialogs')
 
 const i18n = createInstance()
 await i18n.use(initReactI18next).init({
@@ -79,21 +91,34 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
     }
   }
   apiClient.post = async (url, data) => {
+    if (url === '/api/token/batch/keys') {
+      const { ids } = data as { ids: number[] }
+      return {
+        data: {
+          success: true,
+          data: {
+            keys: Object.fromEntries(
+              ids.map((id) => [id, `test-only-key-${id}`])
+            ),
+          },
+        },
+      }
+    }
     expect(url).toBe('/api/token/')
     expect(data && typeof data === 'object').toBeTruthy()
     createdPayloads.push(data as Record<string, unknown>)
-    return { data: { success: true, data: {} } }
+    return { data: { success: true, data: { id: createdPayloads.length } } }
   }
 }
 
-async function renderCreateDrawer(): Promise<void> {
+async function renderCreateDrawer(status: StatusData = {}): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   const freshAt = Date.now() + 60_000
   queryClient.setQueryData(
     ['status'],
-    { default_use_auto_group: true },
+    { default_use_auto_group: true, ...status },
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
@@ -127,11 +152,13 @@ async function renderCreateDrawer(): Promise<void> {
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
         <ApiKeysProvider>
-          <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          <ApiKeysPrimaryButtons />
+          <ApiKeysDialogs />
         </ApiKeysProvider>
       </I18nextProvider>
     </QueryClientProvider>
   )
+  fireEvent.click(screen.getByRole('button', { name: 'Create API Key' }))
   await waitFor(
     () => {
       const saveButton = findButton('Save changes', false)
@@ -278,6 +305,129 @@ describe('API keys mutate drawer Auto group integration', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.auto_groups).toEqual(['vip'])
+  })
+})
+
+describe('API key creation results', () => {
+  test('keeps other routes in the dropdown and copies only the selected URL', async () => {
+    const user = userEvent.setup()
+    installApiFixtures([])
+    const post = vi.spyOn(apiClient, 'post')
+    const regionalUrl = 'https://asia.example.com/gateway/openai/v1/'
+    await renderCreateDrawer({
+      api_info_enabled: true,
+      api_info: [
+        {
+          route: 'Global',
+          url: 'https://api.example.com/v1',
+          description: 'Worldwide access',
+        },
+        {
+          route: 'Asia',
+          url: regionalUrl,
+          description: 'Regional access',
+        },
+      ],
+    })
+
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'test')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'API Key created successfully',
+    })
+    const content = within(dialog)
+    const keyList = content.getByRole('list')
+    const key = 'sk-test-only-key-1'
+    expect(within(keyList).getByText('test')).toBeVisible()
+    expect(within(keyList).getByText(key)).toBeVisible()
+    const picker = content.getByRole('combobox', { name: 'API Addresses' })
+    expect(picker).toHaveTextContent('https://api.example.com/v1')
+    expect(picker).toHaveAttribute('aria-expanded', 'false')
+    expect(content.queryByText(regionalUrl)).toBeNull()
+    expect(post).toHaveBeenCalledWith('/api/token/batch/keys', { ids: [1] })
+    expect(await navigator.clipboard.readText()).toBe('')
+
+    await user.click(content.getByRole('button', { name: 'Copy API key' }))
+    expect(await navigator.clipboard.readText()).toBe(key)
+    picker.focus()
+    await user.keyboard('{Enter}')
+    const listbox = await screen.findByRole('listbox')
+    expect(picker).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      within(listbox).getByRole('option', { selected: true })
+    ).toHaveTextContent('Worldwide access')
+    expect(
+      within(listbox).getByRole('option', { name: /Regional access/ })
+    ).toHaveTextContent(regionalUrl)
+    await user.keyboard('{ArrowDown}{Enter}')
+    await waitFor(() =>
+      expect(picker).toHaveAttribute('aria-expanded', 'false')
+    )
+    expect(picker).toHaveTextContent(regionalUrl)
+    expect(content.getByText(/Regional access/)).toBeVisible()
+    expect(content.queryByText(/Worldwide access/)).toBeNull()
+    expect(await navigator.clipboard.readText()).toBe(key)
+    await user.click(content.getByRole('button', { name: 'Copy API URL' }))
+    expect(await navigator.clipboard.readText()).toBe(regionalUrl)
+    expect(Object.values(localStorage).join('')).not.toContain(key)
+    expect(Object.values(sessionStorage).join('')).not.toContain(key)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByText(key)).not.toBeInTheDocument())
+    post.mockRestore()
+  })
+
+  test('shows each successful key when a later create fails during a batch', async () => {
+    const created: Array<Record<string, unknown>> = []
+    installApiFixtures(created)
+    const postFixture = apiClient.post
+    apiClient.post = async (url, data) => {
+      if (url === '/api/token/' && created.length === 2) {
+        throw new Error('Network error')
+      }
+      return postFixture(url, data)
+    }
+    await renderCreateDrawer()
+
+    changeInput(getControlByLabel('Name'), 'batch')
+    changeInput(getControlByLabel('Quantity'), '3')
+    fireEvent.click(findButton('Save changes', true))
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Successfully created 2 API Key(s)',
+    })
+    const [keys] = within(dialog).getAllByRole('list')
+    expect(within(keys).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(keys).getByText('sk-test-only-key-1')).toBeVisible()
+    expect(within(keys).getByText('sk-test-only-key-2')).toBeVisible()
+  })
+
+  test('offers the API address and list recovery when the key lookup fails', async () => {
+    const created: Array<Record<string, unknown>> = []
+    installApiFixtures(created)
+    const postFixture = apiClient.post
+    apiClient.post = async (url, data) => {
+      if (url === '/api/token/batch/keys') {
+        return { data: { success: false, message: 'Lookup failed' } }
+      }
+      return postFixture(url, data)
+    }
+    await renderCreateDrawer({ server_address: 'https://gateway.example.com' })
+
+    changeInput(getControlByLabel('Name'), 'created-without-reveal')
+    fireEvent.click(findButton('Save changes', true))
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'API Key created successfully',
+    })
+    const content = within(dialog)
+    expect(content.getByText('created-without-reveal')).toBeVisible()
+    expect(dialog).toHaveAccessibleDescription(
+      'If a key is missing here, copy it from the API key list.'
+    )
+    expect(content.queryByRole('button', { name: 'Copy API key' })).toBeNull()
+    expect(content.getByText('https://gateway.example.com')).toBeVisible()
+    expect(created).toHaveLength(1)
   })
 })
 
