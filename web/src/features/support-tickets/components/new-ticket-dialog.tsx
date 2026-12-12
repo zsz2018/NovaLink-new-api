@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useId, useRef, useState } from 'react'
+import { useId, useRef } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -41,7 +41,6 @@ export function NewTicketDialog(props: {
   const isMounted = useRef<HTMLFormElement>(null)
   const userId = useAuthStore((state) => state.auth.user?.id)
   const queryClient = useQueryClient()
-  const [requestError, setRequestError] = useState(false)
   const form = useForm<CreateTicket>({
     resolver: zodResolver(createTicketSchema),
     defaultValues: {
@@ -62,8 +61,11 @@ export function NewTicketDialog(props: {
           source.message === REQUEST_ERROR
       )
       if (fieldError) {
-        form.resetField('request_id')
-        setRequestError(true)
+        form.setError(
+          'request_id',
+          { type: 'server', message: REQUEST_ERROR },
+          { shouldFocus: true }
+        )
         void queryClient.resetQueries({
           queryKey: ticketKeys('personal', userId).requests,
         })
@@ -115,7 +117,6 @@ export function NewTicketDialog(props: {
           ref={isMounted}
           className='flex flex-col gap-4'
           onSubmit={form.handleSubmit(async (values) => {
-            setRequestError(false)
             try {
               const ticket = await mutation.mutateAsync(values)
               form.reset()
@@ -138,7 +139,6 @@ export function NewTicketDialog(props: {
                     onChange={(value) => {
                       if (value !== 'api_error') {
                         form.resetField('request_id')
-                        setRequestError(false)
                       }
                       field.onChange(value)
                     }}
@@ -163,11 +163,7 @@ export function NewTicketDialog(props: {
             )}
           />
           {props.open && category === 'api_error' && (
-            <TicketRequestField
-              disabled={mutation.isPending}
-              error={requestError ? t(REQUEST_ERROR) : undefined}
-              onSelectionChange={() => setRequestError(false)}
-            />
+            <TicketRequestField disabled={mutation.isPending} />
           )}
           {form.formState.errors.root?.server?.message && (
             <p role='alert' className='text-destructive text-sm'>

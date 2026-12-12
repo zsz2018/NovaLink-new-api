@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
-import { useMemo, type ReactElement } from 'react'
+import { useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -14,6 +14,8 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { LogsFilterInput } from '@/features/usage-logs/components/logs-filter-toolbar'
 import { LOG_TYPE_ENUM } from '@/features/usage-logs/constants'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { formatTimestampToDate } from '@/lib/format'
@@ -21,6 +23,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { listTicketRequests, ticketKeys } from '../api'
+import { ticketRequestIdSchema } from '../lib/tickets'
 import type { TicketRequest } from '../types'
 
 export function TicketRequestSummary(props: { request: TicketRequest }) {
@@ -76,10 +79,16 @@ export function TicketRequestPicker(props: {
   const { t } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 767px)')
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const searchId = useId()
+  const searchInput = useRef<HTMLInputElement>(null)
+  const [draftId, setDraftId] = useState('')
+  const [requestId, setRequestId] = useState('')
+  const search = ticketRequestIdSchema.safeParse(draftId)
   const query = useInfiniteQuery({
-    queryKey: ticketKeys('personal', userId).requests,
+    queryKey: [...ticketKeys('personal', userId).requests, requestId],
     enabled: props.open && userId !== undefined,
-    queryFn: ({ pageParam, signal }) => listTicketRequests(pageParam, signal),
+    queryFn: ({ pageParam, signal }) =>
+      listTicketRequests(pageParam, signal, requestId),
     initialPageParam: 1,
     getNextPageParam: (lastPage, _pages, page) =>
       lastPage.has_more ? page + 1 : undefined,
@@ -179,13 +188,27 @@ export function TicketRequestPicker(props: {
       />
     )
   } else if (query.isSuccess) {
-    results = <EmptyState title={t('No requests found in your usage logs')} />
+    results = (
+      <EmptyState
+        title={
+          requestId
+            ? t('No results found')
+            : t('No requests found in your usage logs')
+        }
+      />
+    )
   }
 
   return (
     <Dialog
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(open) => {
+        if (open) {
+          setDraftId('')
+          setRequestId('')
+        }
+        props.onOpenChange(open)
+      }}
       trigger={props.trigger}
       title={t('Select a request')}
       contentClassName='sm:max-w-4xl'
@@ -204,6 +227,61 @@ export function TicketRequestPicker(props: {
       }
     >
       <div className='grid gap-3'>
+        <form
+          className='grid gap-2'
+          onSubmit={(event) => {
+            event.preventDefault()
+            // React submit events bubble through the portal to the ticket form.
+            event.stopPropagation()
+            if (!search.success) return
+            if (search.data === requestId) void query.refetch()
+            else setRequestId(search.data)
+          }}
+        >
+          <Label htmlFor={searchId}>{t('Filter by request ID')}</Label>
+          <div className='flex flex-wrap items-center gap-2'>
+            <LogsFilterInput
+              id={searchId}
+              ref={searchInput}
+              className='min-w-32 flex-1'
+              value={draftId}
+              onChange={(event) => setDraftId(event.target.value)}
+              dir='ltr'
+              autoCapitalize='off'
+              spellCheck={false}
+              aria-invalid={!search.success}
+              aria-describedby={
+                search.success ? undefined : `${searchId}-error`
+              }
+            />
+            <Button type='submit' size='sm' disabled={!search.success}>
+              {t('Search')}
+            </Button>
+            {(draftId || requestId) && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  setDraftId('')
+                  setRequestId('')
+                  searchInput.current?.focus()
+                }}
+              >
+                {t('Reset')}
+              </Button>
+            )}
+          </div>
+          {!search.success && (
+            <p
+              id={`${searchId}-error`}
+              role='alert'
+              className='text-destructive text-sm'
+            >
+              {t('Invalid support ticket filter')}
+            </p>
+          )}
+        </form>
         {query.isError && (
           <Alert variant='destructive'>
             <AlertDescription>

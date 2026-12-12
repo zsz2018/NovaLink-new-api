@@ -290,7 +290,6 @@ it('opens the log picker from the keyboard and submits the exact request from an
     '/api/support-tickets/requests',
     expect.anything()
   )
-  expect(dialog.getAllByRole('textbox')).toHaveLength(1)
   const trigger = dialog.getByRole('button', { name: 'Select a request' })
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
   trigger.focus()
@@ -353,6 +352,84 @@ it('opens the log picker from the keyboard and submits the exact request from an
   })
 })
 
+it('submits a pasted request ID without opening the picker', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue(listResponse([], 0))
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: ticket } })
+  const user = userEvent.setup()
+  await renderList('/support-tickets')
+  const dialog = await openTicketForm(user)
+  await fillTicketReport(user, dialog)
+  await user.click(
+    dialog.getByRole('textbox', { name: 'Request ID (optional)' })
+  )
+  await user.paste('  Request/é  ')
+  await user.click(dialog.getByRole('button', { name: 'Create ticket' }))
+  expect(
+    await screen.findByRole('heading', { name: 'Opened ticket' })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledWith('/api/support-tickets', {
+    category: 'api_error',
+    body: 'Request failed',
+    request_id: 'Request/é',
+  })
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/support-tickets/requests',
+    expect.anything()
+  )
+})
+
+it('searches beyond loaded pages without submitting the outer form', async () => {
+  const older = { ...failedRequest, request_id: 'Req:older' }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url !== '/api/support-tickets/requests') return listResponse([], 0)
+    const params = config?.params as { request_id?: string } | undefined
+    if (params?.request_id === older.request_id) {
+      return requestResponse([older])
+    }
+    if (params?.request_id) return requestResponse([])
+    return requestResponse([failedRequest], true)
+  })
+  const post = vi.spyOn(api, 'post')
+  const user = userEvent.setup()
+  await renderList('/support-tickets')
+  const dialog = await openTicketForm(user)
+  await fillTicketReport(user, dialog)
+  await user.click(dialog.getByRole('button', { name: 'Select a request' }))
+  const picker = within(
+    await screen.findByRole('dialog', { name: 'Select a request' })
+  )
+  expect(
+    await picker.findByRole('button', { name: 'Select Req:17.1' })
+  ).toBeVisible()
+  const input = picker.getByRole('textbox', { name: 'Filter by request ID' })
+  await user.type(input, 'missing{Enter}')
+  expect(await picker.findByText('No results found')).toBeVisible()
+  expect(
+    picker.queryByRole('button', { name: 'Load older requests' })
+  ).not.toBeInTheDocument()
+  await user.click(picker.getByRole('button', { name: 'Reset' }))
+  expect(input).toHaveValue('')
+  expect(
+    await picker.findByRole('button', { name: 'Select Req:17.1' })
+  ).toBeVisible()
+  await user.type(input, ' Req:older ')
+  await user.click(picker.getByRole('button', { name: 'Search' }))
+  const result = await picker.findByRole('button', { name: 'Select Req:older' })
+  expect(get).toHaveBeenLastCalledWith(
+    '/api/support-tickets/requests',
+    expect.objectContaining({
+      params: { p: 1, request_id: 'Req:older' },
+    })
+  )
+  expect(post).not.toHaveBeenCalled()
+  await user.click(result)
+  expect(
+    dialog.getByRole('textbox', { name: 'Request ID (optional)' })
+  ).toHaveValue('Req:older')
+})
+
 it('wraps a long ID on mobile and preserves the attachment when the picker is dismissed', async () => {
   const matchMedia = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
@@ -403,7 +480,9 @@ it('wraps a long ID on mobile and preserves the attachment when the picker is di
   await user.click(form.getByRole('button', { name: 'Clear' }))
   expect(form.getByText('No request attached')).toBeVisible()
   expect(form.queryByText(request.request_id)).not.toBeInTheDocument()
-  expect(form.getByRole('button', { name: 'Select a request' })).toHaveFocus()
+  expect(
+    form.getByRole('textbox', { name: 'Request ID (optional)' })
+  ).toHaveFocus()
 })
 
 it('clears the selected request when leaving and returning to API error', async () => {
@@ -556,17 +635,17 @@ it('shows an unavailable request as a field error and refreshes the choices', as
   )
   const error = await dialog.findByRole('alert')
   expect(error).toHaveTextContent('Select a request from your usage logs')
-  const trigger = dialog.getByRole('button', { name: 'Select a request' })
-  expect(trigger).toHaveAttribute('aria-invalid', 'true')
-  expect(trigger.getAttribute('aria-describedby')?.split(' ')).toContain(
-    error.id
-  )
-  expect(dialog.getByText('No request attached')).toBeVisible()
-  await user.click(trigger)
+  const input = dialog.getByRole('textbox', { name: 'Request ID (optional)' })
+  expect(input).toHaveValue('Request/é')
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(error.id)
+  await user.click(dialog.getByRole('button', { name: 'Change request' }))
   expect(
     await screen.findByText('No requests found in your usage logs')
   ).toBeVisible()
   await user.keyboard('{Escape}')
+  await user.clear(input)
+  expect(input).toHaveAttribute('aria-invalid', 'false')
   await user.click(dialog.getByRole('button', { name: 'Create ticket' }))
   expect(
     await screen.findByRole('heading', { name: 'Opened ticket' })

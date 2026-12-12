@@ -9775,7 +9775,7 @@
     "Subject": "件名",
     "Message": "メッセージ",
     "Request ID (optional)": "リクエスト ID（任意）",
-    "Choose a request from your usage logs to help support investigate.": "サポートの調査に役立つリクエストを利用ログから選択できます。",
+    "Paste a request ID or choose a request from your usage logs.": "リクエスト ID を貼り付けるか、利用ログからリクエストを選択してください。",
     "No request attached": "関連付けられたリクエストなし",
     "No requests found in your usage logs": "利用ログに選択できるリクエストがありません",
     "Load older requests": "以前のリクエストを読み込む",

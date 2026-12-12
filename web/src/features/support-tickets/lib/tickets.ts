@@ -67,11 +67,19 @@ export const ticketReplySchema = z.object({
   body: ticketBodySchema('Enter a message'),
 })
 
+export const ticketRequestIdSchema = z
+  .string()
+  .trim()
+  .refine(
+    (value) => [...value].length <= 128 && !value.includes('\u0000'),
+    'Invalid support ticket filter'
+  )
+
 export const createTicketSchema = z
   .object({
     category: z.enum(ticketCategories),
     body: ticketBodySchema('Enter a description'),
-    request_id: z.string(),
+    request_id: ticketRequestIdSchema,
   })
   .transform((values) =>
     values.category === 'api_error' ? values : { ...values, request_id: '' }

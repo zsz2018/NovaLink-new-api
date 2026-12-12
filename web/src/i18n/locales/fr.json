@@ -9775,7 +9775,7 @@
     "Subject": "Objet",
     "Message": "Message",
     "Request ID (optional)": "ID de la requête (facultatif)",
-    "Choose a request from your usage logs to help support investigate.": "Choisissez une requête dans votre journal d’utilisation pour aider l’assistance à examiner le problème.",
+    "Paste a request ID or choose a request from your usage logs.": "Collez un ID de requête ou choisissez une requête dans votre journal d’utilisation.",
     "No request attached": "Aucune requête associée",
     "No requests found in your usage logs": "Aucune requête trouvée dans votre journal d’utilisation",
     "Load older requests": "Charger les requêtes plus anciennes",
