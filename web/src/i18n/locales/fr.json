@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Automatic (upstream monitor)": "Automatique (surveillance amont)",
+    "Manually edited": "Modifiée manuellement",
+    "Original announcement text": "Texte original de l’annonce",
+    "Restore original text": "Rétablir le texte original",
+    "Only the public text changes. The original record is preserved. Edited text is shown in all languages.": "Seul le texte public est modifié. Le texte original est conservé. Le texte modifié est affiché dans toutes les langues.",
+    "Announcement text must contain 1 to 50,000 characters": "Le texte de l’annonce doit contenir entre 1 et 50 000 caractères",
+    "Announcement not found": "Annonce introuvable",
     "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "Chaque ligne compare les deux prix pour le même usage. Lorsque les conditions des paliers sont comparables, les plages qui se recoupent sont appariées.",
     "Local and upstream billing units differ": "Les unités de facturation locale et amont diffèrent",
     "Lowest-margin tier combination": "Combinaison à la marge brute la plus faible",

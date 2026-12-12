@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Automatic (upstream monitor)": "Automatic (upstream monitor)",
+    "Manually edited": "Manually edited",
+    "Original announcement text": "Original announcement text",
+    "Restore original text": "Restore original text",
+    "Only the public text changes. The original record is preserved. Edited text is shown in all languages.": "Only the public text changes. The original record is preserved. Edited text is shown in all languages.",
+    "Announcement text must contain 1 to 50,000 characters": "Announcement text must contain 1 to 50,000 characters",
+    "Announcement not found": "Announcement not found",
     "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.",
     "Local and upstream billing units differ": "Local and upstream billing units differ",
     "Lowest-margin tier combination": "Lowest-margin tier combination",

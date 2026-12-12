@@ -131,7 +131,7 @@ func GetOptions(c *gin.Context) {
 		Key:   "CompletionRatioMeta",
 		Value: buildCompletionRatioMetaValue(optionValues),
 	})
-	automatic, err := service.MonitorAnnouncementEntries(c.Request.Context(), i18n.StatedLang(c))
+	automatic, err := service.MonitorAnnouncementEntries(c.Request.Context(), i18n.StatedLang(c), true)
 	if err == nil {
 		var encoded []byte
 		encoded, err = common.Marshal(automatic)

@@ -13,9 +13,10 @@ import (
 // MonitorAnnouncement is one completed monitor batch as seen by site users.
 // Its payload contains only local groups, model names and selling multipliers.
 type MonitorAnnouncement struct {
-	ID        string   `gorm:"type:varchar(64);primaryKey"`
-	CreatedAt int64    `gorm:"index"`
-	Content   LongText `json:"-"`
+	ID              string    `gorm:"type:varchar(64);primaryKey"`
+	CreatedAt       int64     `gorm:"index"`
+	Content         LongText  `json:"-"`
+	DisplayOverride *LongText `json:"-"`
 }
 
 type MonitorModelAvailability struct {
@@ -44,6 +45,21 @@ func RecentMonitorAnnouncements(ctx context.Context, limit int) ([]MonitorAnnoun
 	var announcements []MonitorAnnouncement
 	err := DB.WithContext(ctx).Order("created_at DESC, id DESC").Limit(limit).Find(&announcements).Error
 	return announcements, err
+}
+
+// SetMonitorAnnouncementDisplay changes only the published prose. Nil restores
+// the original batch rendering without changing its facts or publication time.
+func SetMonitorAnnouncementDisplay(ctx context.Context, id string, content *string) error {
+	query := DB.WithContext(ctx).Model(&MonitorAnnouncement{}).Where("id = ?", id)
+	result := query.UpdateColumn("display_override", content)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		// MySQL can report zero affected rows for an unchanged value.
+		return query.Select("id").Take(&MonitorAnnouncement{}).Error
+	}
+	return nil
 }
 
 // MonitorAvailableModels reads distinct local model availability, using the

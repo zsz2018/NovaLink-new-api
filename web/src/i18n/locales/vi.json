@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Automatic (upstream monitor)": "Tự động (giám sát thượng nguồn)",
+    "Manually edited": "Đã chỉnh sửa thủ công",
+    "Original announcement text": "Văn bản thông báo gốc",
+    "Restore original text": "Khôi phục văn bản gốc",
+    "Only the public text changes. The original record is preserved. Edited text is shown in all languages.": "Chỉ thay đổi văn bản công khai. Bản gốc được giữ lại. Văn bản đã chỉnh sửa được hiển thị ở mọi ngôn ngữ.",
+    "Announcement text must contain 1 to 50,000 characters": "Văn bản thông báo phải có từ 1 đến 50.000 ký tự",
+    "Announcement not found": "Không tìm thấy thông báo",
     "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "Mỗi dòng dùng cùng mức sử dụng cho cả hai mức giá. Khi đối chiếu được điều kiện của các bậc, phép so sánh dùng các khoảng giao nhau.",
     "Local and upstream billing units differ": "Đơn vị tính phí của trang web và nhà cung cấp khác nhau",
     "Lowest-margin tier combination": "Tổ hợp bậc giá có biên lợi nhuận gộp thấp nhất",

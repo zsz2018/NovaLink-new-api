@@ -33,12 +33,14 @@ interface AnnouncementDetailModalProps {
     publishDate?: string
     extra?: string
   } | null
+  originalContent?: string
 }
 
 export function AnnouncementDetailModal({
   open,
   onOpenChange,
   announcement,
+  originalContent,
 }: AnnouncementDetailModalProps) {
   const { t } = useTranslation()
   return (
@@ -61,6 +63,14 @@ export function AnnouncementDetailModal({
             <div>
               <h4 className='mb-2 font-medium'>{t('Content')}</h4>
               <RichContent breaks content={announcement.content} />
+            </div>
+          )}
+          {originalContent !== undefined && (
+            <div>
+              <h4 className='mb-2 font-medium'>
+                {t('Original announcement text')}
+              </h4>
+              <RichContent breaks content={originalContent} />
             </div>
           )}
           {announcement?.extra && (

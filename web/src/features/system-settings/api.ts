@@ -44,6 +44,17 @@ export async function updateSystemOption(request: UpdateOptionRequest) {
   return res.data
 }
 
+export async function updateMonitorAnnouncement(
+  id: string,
+  request: { content: string } | { restore: true }
+) {
+  const res = await api.put<UpdateOptionResponse>(
+    `/api/option/monitor-announcements/${encodeURIComponent(id)}`,
+    request
+  )
+  return res.data
+}
+
 export async function updatePasskeyDomains(
   request: UpdatePasskeyDomainsRequest
 ) {
