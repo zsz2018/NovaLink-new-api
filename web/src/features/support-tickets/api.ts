@@ -92,11 +92,16 @@ export async function getTicketRequest(
 
 export async function listTicketRequests(
   page: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  requestId?: string
 ): Promise<TicketRequestPage> {
   const response = await api.get<TicketResponse<TicketRequestPage>>(
     `${ticketEndpoint('personal')}/requests`,
-    { params: { p: page }, signal, disableDuplicate: true }
+    {
+      params: requestId ? { p: page, request_id: requestId } : { p: page },
+      signal,
+      disableDuplicate: true,
+    }
   )
   return requireServerSuccess(response.data).data
 }

@@ -9768,7 +9768,7 @@
     "Subject": "主题",
     "Message": "消息",
     "Request ID (optional)": "请求 ID（可选）",
-    "Choose a request from your usage logs to help support investigate.": "可从使用日志中选择一条请求，帮助客服排查。",
+    "Paste a request ID or choose a request from your usage logs.": "粘贴请求 ID，或从使用日志中选择一条请求。",
     "No request attached": "未关联请求",
     "No requests found in your usage logs": "使用日志中未找到可选请求",
     "Load older requests": "加载更早的请求",

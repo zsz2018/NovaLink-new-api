@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { useFormContext } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -11,6 +11,7 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
 
 import type { CreateTicket } from '../lib/tickets'
 import type { TicketRequest } from '../types'
@@ -19,15 +20,9 @@ import {
   TicketRequestSummary,
 } from './ticket-request-picker'
 
-export function TicketRequestField(props: {
-  disabled: boolean
-  error?: string
-  onSelectionChange: () => void
-}) {
+export function TicketRequestField(props: { disabled: boolean }) {
   const { t } = useTranslation()
-  const { control, setFocus } = useFormContext<CreateTicket>()
-  const errorId = useId()
-  const selectionId = useId()
+  const { control, clearErrors, setFocus } = useFormContext<CreateTicket>()
   const [open, setOpen] = useState(false)
   const [selection, setSelection] = useState<TicketRequest>()
 
@@ -39,20 +34,34 @@ export function TicketRequestField(props: {
         const selected =
           selection?.request_id === field.value ? selection : undefined
         const action = selected ? t('Change request') : t('Select a request')
-        const describedBy = props.error
-          ? `${selectionId} ${errorId}`
-          : selectionId
 
         return (
           <FormItem className='min-w-0'>
             <FormLabel>{t('Request ID (optional)')}</FormLabel>
-            <div id={selectionId}>
+            <FormControl>
+              <Input
+                {...field}
+                dir='ltr'
+                autoComplete='off'
+                autoCapitalize='off'
+                spellCheck={false}
+                readOnly={props.disabled}
+                onChange={(event) => {
+                  setSelection(undefined)
+                  clearErrors('request_id')
+                  field.onChange(event)
+                }}
+              />
+            </FormControl>
+            <div>
               {selected ? (
                 <TicketRequestSummary request={selected} />
               ) : (
-                <p className='text-muted-foreground text-sm'>
-                  {t('No request attached')}
-                </p>
+                !field.value && (
+                  <p className='text-muted-foreground text-sm'>
+                    {t('No request attached')}
+                  </p>
+                )
               )}
             </div>
             <div className='flex flex-wrap gap-2'>
@@ -63,29 +72,21 @@ export function TicketRequestField(props: {
                 onSelect={(request) => {
                   setSelection(request)
                   field.onChange(request.request_id)
-                  props.onSelectionChange()
+                  clearErrors('request_id')
                   setOpen(false)
                 }}
                 trigger={
-                  <FormControl
-                    aria-invalid={Boolean(props.error)}
-                    describedBy={describedBy}
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={props.disabled}
                   >
-                    <Button
-                      ref={field.ref}
-                      onBlur={field.onBlur}
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      aria-label={action}
-                      disabled={props.disabled}
-                    >
-                      {action}
-                    </Button>
-                  </FormControl>
+                    {action}
+                  </Button>
                 }
               />
-              {selected && (
+              {field.value && (
                 <Button
                   type='button'
                   variant='ghost'
@@ -94,7 +95,7 @@ export function TicketRequestField(props: {
                   onClick={() => {
                     setSelection(undefined)
                     field.onChange('')
-                    props.onSelectionChange()
+                    clearErrors('request_id')
                     setFocus('request_id')
                   }}
                 >
@@ -104,12 +105,10 @@ export function TicketRequestField(props: {
             </div>
             <FormDescription>
               {t(
-                'Choose a request from your usage logs to help support investigate.'
+                'Paste a request ID or choose a request from your usage logs.'
               )}
             </FormDescription>
-            <FormMessage id={errorId} role='alert'>
-              {props.error}
-            </FormMessage>
+            <FormMessage role='alert' />
           </FormItem>
         )
       }}

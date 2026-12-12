@@ -174,12 +174,26 @@ func verifySupportTicketRoutes(t *testing.T, dsn string, upgrade bool) {
 	noMore := readSupportTicketResponse[requestOptions](t, request(http.MethodGet, requestPath+"?p=2", otherSession.AccessToken, ""))
 	assert.Equal(t, []map[string]any{}, noMore.Items)
 
+	filtered := readSupportTicketResponse[requestOptions](t, request(http.MethodGet, requestPath+"?request_id=%20request-1%20", ownerSession.AccessToken, ""))
+	assert.Equal(t, earlier.Items, filtered.Items)
+	assert.False(t, filtered.HasMore)
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, requestPath+"?request_id="+strings.Repeat("a", 129), ownerSession.AccessToken, "").Code)
+
 	require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: other.Id, Type: model.LogTypeError, RequestId: "REQUEST-1"}).Error)
 	requestLogs := readSupportTicketResponse[struct {
 		Items []model.Log `json:"items"`
 	}](t, request(http.MethodGet, "/api/log/?request_id=request-1", staffSession.AccessToken, ""))
 	require.Len(t, requestLogs.Items, 1)
 	assert.Equal(t, "request-1", requestLogs.Items[0].RequestId)
+
+	require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: owner.Id, Type: model.LogTypeError, RequestId: "ReQuEsT-1", CreatedAt: 203}).Error)
+	for _, id := range []string{"other-account", "other-log", "request", "REQUEST-1"} {
+		t.Run("no match for "+id, func(t *testing.T) {
+			filtered := readSupportTicketResponse[requestOptions](t, request(http.MethodGet, requestPath+"?request_id="+id, ownerSession.AccessToken, ""))
+			assert.Empty(t, filtered.Items)
+			assert.False(t, filtered.HasMore)
+		})
+	}
 
 	for _, rejected := range []struct{ category, requestID string }{
 		{"api_error", "other-account"}, {"api_error", "other-log"}, {"api_error", "missing"},

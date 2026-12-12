@@ -9768,7 +9768,7 @@
     "Subject": "主旨",
     "Message": "訊息",
     "Request ID (optional)": "請求 ID（選填）",
-    "Choose a request from your usage logs to help support investigate.": "可從使用日誌中選擇一筆請求，協助客服排查。",
+    "Paste a request ID or choose a request from your usage logs.": "貼上請求 ID，或從使用日誌中選擇一筆請求。",
     "No request attached": "未關聯請求",
     "No requests found in your usage logs": "使用日誌中沒有可選的請求",
     "Load older requests": "載入較早的請求",

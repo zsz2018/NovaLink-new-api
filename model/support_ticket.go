@@ -69,8 +69,18 @@ func supportTicketRequestDetails(ctx context.Context, userId int) *gorm.DB {
 		Select("logs.request_id, logs.model_name, logs.created_at, logs.type").Order(order)
 }
 
-func ListSupportTicketRequests(ctx context.Context, userId, page, pageSize int) ([]SupportTicketRequest, error) {
+func ListSupportTicketRequests(ctx context.Context, userId, page, pageSize int, requestId string) ([]SupportTicketRequest, error) {
 	requests := make([]SupportTicketRequest, 0)
+	if requestId != "" {
+		if page != 1 {
+			return requests, nil
+		}
+		request, err := findSupportTicketRequest(ctx, userId, requestId)
+		if request != nil {
+			requests = append(requests, *request)
+		}
+		return requests, err
+	}
 	err := supportTicketRequestDetails(ctx, userId).
 		Offset((page - 1) * pageSize).Limit(pageSize + 1).Find(&requests).Error
 	return requests, err

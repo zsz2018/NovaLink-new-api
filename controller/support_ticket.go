@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	supportTicketSubjectLimit = 120
-	supportTicketBodyLimit    = 4000
-	supportTicketRequestLimit = 64 * 1024
+	supportTicketSubjectLimit   = 120
+	supportTicketBodyLimit      = 4000
+	supportTicketRequestLimit   = 64 * 1024
+	supportTicketRequestIDLimit = 128
 )
 
 type SupportTicketController struct {
@@ -62,7 +63,7 @@ func (handler SupportTicketController) Create(c *gin.Context) {
 	ctx := c.Request.Context()
 	if request.RequestID != "" {
 		invalidRequest := common.NewMessage("Select a request from your usage logs")
-		if request.Category != model.SupportTicketAPIError || !validSupportTicketText(request.RequestID, 128) {
+		if request.Category != model.SupportTicketAPIError || !validSupportTicketText(request.RequestID, supportTicketRequestIDLimit) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, invalidRequest)
 			return
 		}
@@ -101,7 +102,12 @@ func (handler SupportTicketController) ListRequests(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid support ticket filter"))
 		return
 	}
-	requests, err := model.ListSupportTicketRequests(c.Request.Context(), actor.UserId, page, pageSize)
+	requestID := strings.TrimSpace(c.Query("request_id"))
+	if requestID != "" && !validSupportTicketText(requestID, supportTicketRequestIDLimit) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid support ticket filter"))
+		return
+	}
+	requests, err := model.ListSupportTicketRequests(c.Request.Context(), actor.UserId, page, pageSize, requestID)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("support ticket request list failed: %T", err))
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to query logs"))

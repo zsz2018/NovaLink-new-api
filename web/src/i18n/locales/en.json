@@ -9768,7 +9768,7 @@
     "Subject": "Subject",
     "Message": "Message",
     "Request ID (optional)": "Request ID (optional)",
-    "Choose a request from your usage logs to help support investigate.": "Choose a request from your usage logs to help support investigate.",
+    "Paste a request ID or choose a request from your usage logs.": "Paste a request ID or choose a request from your usage logs.",
     "No request attached": "No request attached",
     "No requests found in your usage logs": "No requests found in your usage logs",
     "Load older requests": "Load older requests",

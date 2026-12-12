@@ -9768,7 +9768,7 @@
     "Subject": "Тема",
     "Message": "Сообщение",
     "Request ID (optional)": "ID запроса (необязательно)",
-    "Choose a request from your usage logs to help support investigate.": "Выберите запрос из журнала использования, чтобы помочь службе поддержки разобраться в проблеме.",
+    "Paste a request ID or choose a request from your usage logs.": "Вставьте ID запроса или выберите запрос из журнала использования.",
     "No request attached": "Запрос не прикреплён",
     "No requests found in your usage logs": "В журнале использования нет доступных запросов",
     "Load older requests": "Загрузить более ранние запросы",

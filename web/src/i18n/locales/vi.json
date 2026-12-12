@@ -9768,7 +9768,7 @@
     "Subject": "Tiêu đề",
     "Message": "Nội dung",
     "Request ID (optional)": "ID yêu cầu API (không bắt buộc)",
-    "Choose a request from your usage logs to help support investigate.": "Chọn một yêu cầu trong nhật ký sử dụng để giúp bộ phận hỗ trợ kiểm tra sự cố.",
+    "Paste a request ID or choose a request from your usage logs.": "Dán ID yêu cầu hoặc chọn một yêu cầu trong nhật ký sử dụng.",
     "No request attached": "Chưa đính kèm yêu cầu",
     "No requests found in your usage logs": "Không tìm thấy yêu cầu nào trong nhật ký sử dụng",
     "Load older requests": "Tải các yêu cầu cũ hơn",
