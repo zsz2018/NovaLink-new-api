@@ -247,7 +247,7 @@ describe('ticket conversation', () => {
     expect(patch).not.toHaveBeenCalled()
 
     visibility.mockReturnValue('visible')
-    fireEvent(document, new Event('visibilitychange'))
+    fireEvent(document, new Event('visibilitychange', { bubbles: true }))
     await waitFor(() =>
       expect(patch).toHaveBeenCalledWith(
         '/api/support-tickets/17/completion-read',
