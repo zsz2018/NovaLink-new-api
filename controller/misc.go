@@ -144,7 +144,7 @@ func GetStatus(c *gin.Context) {
 	}
 	common.OptionMapRWMutex.RUnlock()
 	if announcementsEnabled {
-		automatic, err := service.MonitorAnnouncementEntries(c.Request.Context(), i18n.StatedLang(c))
+		automatic, err := service.MonitorAnnouncementEntries(c.Request.Context(), i18n.StatedLang(c), false)
 		if err != nil {
 			common.SysError("Failed to load upstream monitor announcements")
 		}

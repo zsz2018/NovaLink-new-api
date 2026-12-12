@@ -259,6 +259,7 @@ func SetApiRouter(router *gin.Engine) {
 		optionRoute.Use(middleware.RootAuth())
 		{
 			optionRoute.GET("/", controller.GetOptions)
+			optionRoute.PUT("/monitor-announcements/:id", controller.UpdateMonitorAnnouncementDisplay)
 			siteDocs := optionRoute.Group("/site-docs", middleware.DisableCache())
 			siteDocs.GET("/directory", controller.GetAdminSiteDocDirectory)
 			siteDocs.PUT("/directory", controller.SaveAdminSiteDocDirectory)

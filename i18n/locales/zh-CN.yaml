@@ -1,7 +1,7 @@
 # Chinese (Simplified) translations
 # 中文（简体）翻译文件
 
-monitor_announcement.title: "模型价格与可用性变动"
+monitor_announcement.title: "模型价格与可用性变更记录"
 monitor_announcement.group: "分组 {{.Group}}"
 monitor_announcement.repriced: "价格已调整（分组倍率 {{.Before}} → {{.After}}）—— {{.Models}}"
 monitor_announcement.disabled: "已停用模型 —— {{.Models}}"

@@ -4531,7 +4531,7 @@ func TestMonitorAnnouncementsCombineModelSyncAndRepricing(t *testing.T) {
 		StatusBefore: common.ChannelStatusEnabled, StatusAfter: common.ChannelStatusEnabled,
 	}}
 	require.NoError(t, commitMonitorModelSync(t.Context(), job, config, []monitorModelSyncPlan{plan}))
-	entries, err := MonitorAnnouncementEntries(t.Context(), "en")
+	entries, err := MonitorAnnouncementEntries(t.Context(), "en", false)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "the batch has not finished repricing")
 
@@ -4559,7 +4559,7 @@ func TestMonitorAnnouncementsCombineModelSyncAndRepricing(t *testing.T) {
 	})
 	require.NoError(t, model.ApplyMonitorRepricingBatch(t.Context(), callback))
 	require.NoError(t, model.ApplyMonitorRepricingBatch(t.Context(), callback))
-	entries, err = MonitorAnnouncementEntries(t.Context(), "en")
+	entries, err = MonitorAnnouncementEntries(t.Context(), "en", false)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	assert.Equal(t, "monitor:"+job.ID, entries[0]["id"])
@@ -4571,6 +4571,48 @@ func TestMonitorAnnouncementsCombineModelSyncAndRepricing(t *testing.T) {
 		assert.NotContains(t, body, text)
 	}
 	assert.Greater(t, len(body), 500)
+}
+
+func TestMonitorAnnouncementDisplayOverride(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	runMonitorDatabaseMatrix(t, func(t *testing.T, db *gorm.DB) {
+		const raw = `[{"group":"retail","old_ratio":1,"new_ratio":1.25,"repriced":["example-model"]}]`
+		const override = "Correction: see the latest notice for current prices."
+		const id = "example-batch"
+		// Seed a pre-upgrade announcement, then run the schema update twice.
+		require.NoError(t, db.Migrator().DropColumn(&model.MonitorAnnouncement{}, "DisplayOverride"))
+		require.NoError(t, db.Model(&model.MonitorAnnouncement{}).Create(map[string]any{
+			"id": id, "created_at": int64(123), "content": model.LongText(raw),
+		}).Error)
+		for range 2 {
+			require.NoError(t, db.AutoMigrate(&model.MonitorAnnouncement{}))
+		}
+		require.True(t, db.Migrator().HasIndex(&model.MonitorAnnouncement{}, "CreatedAt"))
+		require.Error(t, db.Create(&model.MonitorAnnouncement{ID: id}).Error)
+		before, err := MonitorAnnouncementEntries(t.Context(), "en", true)
+		require.NoError(t, err)
+		require.Len(t, before, 1)
+		assert.Contains(t, before[0]["content"], "1 → 1.25")
+		assert.NotContains(t, before[0], "originalContent")
+		require.ErrorIs(t, model.SetMonitorAnnouncementDisplay(t.Context(), "missing", new(override)), gorm.ErrRecordNotFound)
+		for range 2 {
+			require.NoError(t, model.SetMonitorAnnouncementDisplay(t.Context(), id, new(override)))
+		}
+		admin, err := MonitorAnnouncementEntries(t.Context(), "en", true)
+		require.NoError(t, err)
+		require.Len(t, admin, 1)
+		assert.Equal(t, before[0]["content"], admin[0]["originalContent"])
+		public, err := MonitorAnnouncementEntries(t.Context(), "en", false)
+		require.NoError(t, err)
+		require.Len(t, public, 1)
+		assert.Equal(t, map[string]any{
+			"id": "monitor:" + id, "content": override, "publishDate": before[0]["publishDate"], "type": "warning",
+		}, public[0])
+		require.NoError(t, model.SetMonitorAnnouncementDisplay(t.Context(), id, nil))
+		restored, err := MonitorAnnouncementEntries(t.Context(), "en", true)
+		require.NoError(t, err)
+		assert.Equal(t, before, restored)
+	})
 }
 
 func TestMonitorRepricingOperatingMarginAndNonLimitingPriceDecrease(t *testing.T) {

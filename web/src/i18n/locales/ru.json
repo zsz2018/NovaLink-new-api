@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Automatic (upstream monitor)": "Автоматически (мониторинг поставщиков)",
+    "Manually edited": "Изменено вручную",
+    "Original announcement text": "Исходный текст объявления",
+    "Restore original text": "Восстановить исходный текст",
+    "Only the public text changes. The original record is preserved. Edited text is shown in all languages.": "Меняется только публичный текст. Исходная запись сохраняется. Изменённый текст отображается на всех языках.",
+    "Announcement text must contain 1 to 50,000 characters": "Текст объявления должен содержать от 1 до 50 000 символов",
+    "Announcement not found": "Объявление не найдено",
     "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "В каждой строке обе цены рассчитаны для одинакового объёма использования. Если условия тарифов сопоставимы, сравниваются пересекающиеся диапазоны.",
     "Local and upstream billing units differ": "Единицы тарификации сайта и поставщика различаются",
     "Lowest-margin tier combination": "Сочетание тарифов с наименьшей валовой маржой",

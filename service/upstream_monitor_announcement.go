@@ -15,7 +15,7 @@ import (
 
 // MonitorAnnouncementEntries adapts completed monitor batches to the existing
 // console announcement format without including private procurement data.
-func MonitorAnnouncementEntries(ctx context.Context, lang string) ([]map[string]any, error) {
+func MonitorAnnouncementEntries(ctx context.Context, lang string, includeOriginal bool) ([]map[string]any, error) {
 	const recentLimit = 100
 	stored, err := model.RecentMonitorAnnouncements(ctx, recentLimit)
 	if err != nil {
@@ -52,12 +52,20 @@ func MonitorAnnouncementEntries(ctx context.Context, lang string) ([]map[string]
 				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, "monitor_announcement.enabled", map[string]any{"Models": monitorAnnouncementNames(group.Enabled)}))
 			}
 		}
-		entries = append(entries, map[string]any{
+		original := strings.TrimSpace(body.String())
+		entry := map[string]any{
 			"id":          "monitor:" + item.ID,
-			"content":     strings.TrimSpace(body.String()),
+			"content":     original,
 			"publishDate": time.Unix(item.CreatedAt, 0).UTC().Format(time.RFC3339),
 			"type":        category,
-		})
+		}
+		if item.DisplayOverride != nil {
+			entry["content"] = string(*item.DisplayOverride)
+			if includeOriginal {
+				entry["originalContent"] = original
+			}
+		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }

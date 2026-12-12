@@ -70,6 +70,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { AutomaticAnnouncementEditor } from './automatic-announcement-editor'
 
 type Announcement = {
   id: number
@@ -82,6 +83,7 @@ type Announcement = {
 type AutomaticAnnouncement = AnnouncementItem & {
   id: string
   publishDate: string
+  originalContent?: string
 }
 
 type AnnouncementsSectionProps = {
@@ -154,6 +156,8 @@ export function AnnouncementsSection({
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [showDialog, setShowDialog] = useState(false)
   const [viewingAnnouncement, setViewingAnnouncement] =
+    useState<AutomaticAnnouncement | null>(null)
+  const [editingAutomatic, setEditingAutomatic] =
     useState<AutomaticAnnouncement | null>(null)
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
   const [editingAnnouncement, setEditingAnnouncement] =
@@ -387,6 +391,31 @@ export function AnnouncementsSection({
               cell: (announcement) => announcement.content,
             },
             {
+              id: 'source',
+              header: t('Source'),
+              cell: (announcement) => {
+                if (typeof announcement.id !== 'string') {
+                  return <StatusBadge label={t('Manual')} copyable={false} />
+                }
+                const automatic = announcement as AutomaticAnnouncement
+                return (
+                  <div className='flex flex-col gap-1'>
+                    <StatusBadge
+                      label={t('Automatic (upstream monitor)')}
+                      variant='info'
+                      copyable={false}
+                    />
+                    {automatic.originalContent !== undefined && (
+                      <StatusBadge
+                        label={t('Manually edited')}
+                        copyable={false}
+                      />
+                    )}
+                  </div>
+                )
+              },
+            },
+            {
               id: 'publish-date',
               header: t('Publish Date'),
               cell: (announcement) => (
@@ -435,7 +464,7 @@ export function AnnouncementsSection({
               cell: (announcement) => {
                 if (typeof announcement.id === 'string') {
                   return (
-                    <div className='flex justify-end'>
+                    <div className='flex justify-end gap-1'>
                       <Button
                         variant='ghost'
                         size='sm'
@@ -447,6 +476,16 @@ export function AnnouncementsSection({
                       >
                         {t('View')}
                       </Button>
+                      <StaticRowActions
+                        editLabel={t('Edit')}
+                        deleteLabel={t('Delete')}
+                        menuLabel={t('Open menu')}
+                        onEdit={() =>
+                          setEditingAutomatic(
+                            announcement as AutomaticAnnouncement
+                          )
+                        }
+                      />
                     </div>
                   )
                 }
@@ -472,7 +511,14 @@ export function AnnouncementsSection({
           if (!open) setViewingAnnouncement(null)
         }}
         announcement={viewingAnnouncement}
+        originalContent={viewingAnnouncement?.originalContent}
       />
+      {editingAutomatic && (
+        <AutomaticAnnouncementEditor
+          announcement={editingAutomatic}
+          onClose={() => setEditingAutomatic(null)}
+        />
+      )}
       <Dialog
         open={showDialog}
         onOpenChange={setShowDialog}

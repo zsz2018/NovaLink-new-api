@@ -1,6 +1,6 @@
 # English translations
 
-monitor_announcement.title: "Model pricing and availability update"
+monitor_announcement.title: "Model pricing and availability change log"
 monitor_announcement.group: "Group {{.Group}}"
 monitor_announcement.repriced: "Prices updated (group multiplier {{.Before}} → {{.After}}) — {{.Models}}"
 monitor_announcement.disabled: "Models disabled — {{.Models}}"

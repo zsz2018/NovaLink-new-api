@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Automatic (upstream monitor)": "自动发布（上游监控）",
+    "Manually edited": "已人工编辑",
+    "Original announcement text": "公告原文",
+    "Restore original text": "恢复原文",
+    "Only the public text changes. The original record is preserved. Edited text is shown in all languages.": "仅修改对外展示的正文，原始记录会保留。所有语言均显示编辑后的正文。",
+    "Announcement text must contain 1 to 50,000 characters": "公告正文须为 1 至 50,000 个字符",
+    "Announcement not found": "未找到公告",
     "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "每行按相同用量比较双方价格。档位条件可对齐时，按重叠范围配对。",
     "Local and upstream billing units differ": "本站与上游的计费单位不同",
     "Lowest-margin tier combination": "最低毛利率档位组合",

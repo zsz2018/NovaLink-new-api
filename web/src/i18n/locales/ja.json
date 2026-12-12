@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Automatic (upstream monitor)": "自動公開（上流監視）",
+    "Manually edited": "手動で編集済み",
+    "Original announcement text": "お知らせの原文",
+    "Restore original text": "原文に戻す",
+    "Only the public text changes. The original record is preserved. Edited text is shown in all languages.": "公開する本文のみ変更します。元の記録は保持されます。編集後の本文はすべての言語で表示されます。",
+    "Announcement text must contain 1 to 50,000 characters": "お知らせの本文は1〜50,000文字で入力してください",
+    "Announcement not found": "お知らせが見つかりません",
     "Each row uses the same usage for both prices. Where tier conditions can be aligned, the comparison uses their overlapping ranges.": "各行では同じ使用量で両方の価格を比較します。料金区分の条件を照合できる場合は、重なる範囲を比較します。",
     "Local and upstream billing units differ": "自サイトと上流の課金単位が異なります",
     "Lowest-margin tier combination": "粗利率が最も低い料金の組み合わせ",
