@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "上游令牌已停用或使用动态分组",
     "The upstream token list is incomplete": "上游令牌列表不完整",
     "Upstream monitor confirmed an empty model list": "上游监控已确认模型列表为空",
+    "The bound upstream group is no longer available": "绑定的上游分组已不可用",
     "Upstream token ID": "上游令牌 ID",
     "Upstream token group changed": "上游令牌分组已变更",
     "The backup origin must not also be an additional allowed origin": "备用地址不能同时列入额外允许的来源地址",

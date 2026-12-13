@@ -146,9 +146,10 @@ func verifiedMonitorModelCapture(job model.MonitorJob, snapshot model.MonitorSna
 }
 
 type monitorModelDirectory struct {
-	groups            map[string]map[string]bool
-	unavailableReason string
-	ordinary          bool
+	groups               map[string]map[string]bool
+	unavailableReason    string
+	ordinary             bool
+	completeUsableGroups bool
 }
 
 // Both preview and worker use the same membership map and unavailable reason.
@@ -187,6 +188,9 @@ func monitorCapturedModelInventory(data MonitorData, extraction *MonitorExtracti
 	if extraction.Adapter != "newapi" || !data.ModelInventoryComplete {
 		return directory
 	}
+	// The native, unfiltered NewAPI capture enumerates the account's usable
+	// groups, including those with no models. Ordinary directories may omit groups.
+	directory.completeUsableGroups = len(data.Groups) > 0
 	directory.groups = make(map[string]map[string]bool, len(data.Groups))
 	for _, group := range data.Groups {
 		directory.groups[group.Name] = make(map[string]bool)
@@ -226,13 +230,34 @@ func planMonitorModelSync(ctx context.Context, plan monitorModelSyncPlan, policy
 		event.Action, event.Reason = "skipped", "The channel is disabled outside model synchronization"
 	case token.ID == "":
 		event.Action, event.Reason = "attention", "The bound upstream token was not found"
-	case !token.Enabled || token.Group == "" || token.Group == "auto":
+	case token.Group == "" || token.Group == "auto":
 		event.Action, event.Reason = "attention", "The upstream token is disabled or uses a dynamic group"
 	default:
-		event.ObservedGroup = token.Group
 		groupChanged := token.Group != event.PreviousGroup
 		expected := inventory.groups[token.Group]
+		pausedForMissingGroup := ownedPause && channel.GetOtherInfo()["status_reason"] == model.ChannelStatusReasonMonitorGroupUnavailable
 		switch {
+		case inventory.completeUsableGroups && expected == nil:
+			event.ObservedGroup = token.Group
+			event.Reason = model.ChannelStatusReasonMonitorGroupUnavailable
+			switch {
+			case !policy.Enabled:
+				event.Action = "detected"
+			case pausedForMissingGroup:
+				event.Action = "unchanged"
+			default:
+				event.Action = "paused"
+				event.StatusAfter = common.ChannelStatusAutoDisabled
+			}
+			return plan, nil
+		case !token.Enabled:
+			event.Action, event.Reason = "attention", "The upstream token is disabled or uses a dynamic group"
+			return plan, nil
+		}
+		event.ObservedGroup = token.Group
+		switch {
+		case pausedForMissingGroup && !inventory.completeUsableGroups:
+			event.Action, event.Reason = "attention", inventory.unavailableReason
 		case policy.AllowedModels == nil && expected == nil && inventory.ordinary:
 			event.Action, event.Reason = "attention", inventory.unavailableReason
 		case groupChanged && (!policy.AutoRebind || !policy.Enabled || (policy.AllowedModels == nil && len(expected) == 0)):
@@ -474,7 +499,7 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 					event.Action, event.Reason = "skipped", "Reconfirm the channel and upstream token binding"
 					event.StatusAfter, event.Added, event.Removed, event.ObservedGroup = channel.Status, "", "", ""
 					event.InventoryDifference = ""
-				} else if plan.applyModels || plan.applyGroup || plan.applyAliases || event.StatusBefore != event.StatusAfter {
+				} else if plan.applyModels || plan.applyGroup || plan.applyAliases || event.StatusBefore != event.StatusAfter || event.Action == "paused" {
 					if plan.applyGroup {
 						for i := range config.Bindings {
 							if config.Bindings[i].ChannelID == event.ChannelID {
@@ -489,9 +514,9 @@ func commitMonitorModelSync(ctx context.Context, job model.MonitorJob, config Mo
 						updates["models"] = channel.Models
 					}
 					statusChanged := event.StatusBefore != event.StatusAfter
-					if statusChanged || plan.applyAliases {
+					if statusChanged || event.Action == "paused" || plan.applyAliases {
 						info := channel.GetOtherInfo()
-						if statusChanged {
+						if statusChanged || event.Action == "paused" {
 							channel.Status = event.StatusAfter
 							info["status_reason"] = ""
 							info["status_time"] = event.CreatedAt

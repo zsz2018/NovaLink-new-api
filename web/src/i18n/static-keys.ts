@@ -185,6 +185,7 @@ export const STATIC_I18N_KEYS = [
   'The channel model list disagrees with the captured group',
   'Model synchronization is in detection mode',
   'Upstream monitor confirmed an empty model list',
+  'The bound upstream group is no longer available',
   'The upstream model list has recovered',
   'The destination group already has a matching cost binding',
   'Channel models synchronized',

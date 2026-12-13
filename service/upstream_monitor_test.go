@@ -2355,7 +2355,7 @@ func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
 	assert.Equal(t, map[string]bool{"policy": false}, state["model_sync_confirmations"])
 	require.NoError(t, db.Model(&channel).Update("key", channel.Key).Error)
 
-	queueFrom := func(t *testing.T, backup bool, group string, names ...string) *model.MonitorJob {
+	queueCapture := func(t *testing.T, backup bool, group string, adjust func(*MonitorData), names ...string) *model.MonitorJob {
 		t.Helper()
 		job, err := CreateMonitorJob(MonitorJobRequest{AccountID: "account", Mode: "collect"})
 		require.NoError(t, err)
@@ -2377,6 +2377,9 @@ func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
 		}
 		batch.Data.ModelInventoryComplete, batch.Data.TokenGroupsComplete = true, true
 		batch.Data.TokenGroups = []MonitorTokenGroup{{ID: "99", Group: group, Enabled: true}}
+		if adjust != nil {
+			adjust(&batch.Data)
+		}
 		request := MonitorResultRequest{LeaseToken: execution.LeaseToken, Result: batch}
 		_, err = SubmitMonitorBrowserResult(device, job.ID, request)
 		require.ErrorContains(t, err, "Invalid channel model synchronization evidence")
@@ -2384,6 +2387,10 @@ func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
 		_, err = SubmitMonitorBrowserResult(device, job.ID, request)
 		require.NoError(t, err)
 		return job
+	}
+	queueFrom := func(t *testing.T, backup bool, group string, names ...string) *model.MonitorJob {
+		t.Helper()
+		return queueCapture(t, backup, group, nil, names...)
 	}
 	queue := func(t *testing.T, group string, names ...string) *model.MonitorJob {
 		t.Helper()
@@ -2416,17 +2423,15 @@ func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
 		page, err := MonitorModelSyncHistory(1, 100)
 		require.NoError(t, err)
 		rows := page.Items.([]monitorModelSyncHistoryRow)
-		matches := 0
+		matches := make([]monitorModelSyncHistoryRow, 0, 1)
 		for _, row := range rows {
 			if row.JobID == job.ID {
-				matches++
+				matches = append(matches, row)
 			}
 		}
-		require.Equal(t, 1, matches)
-		require.NotEmpty(t, rows)
-		assert.Equal(t, job.ID, rows[0].JobID)
-		assert.Equal(t, action, rows[0].Action)
-		return rows[0]
+		require.Len(t, matches, 1)
+		assert.Equal(t, action, matches[0].Action)
+		return matches[0]
 	}
 	probe := func(names ...string) MonitorChannelModelProbe {
 		return func(context.Context, *model.Channel) ([]string, error) { return names, nil }
@@ -2456,6 +2461,55 @@ func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
 	assert.Nil(t, event.InventoryDifference)
 	job = queue(t, "standard")
 	process(t, job, func(context.Context, *model.Channel) ([]string, error) { return nil, context.DeadlineExceeded }, "failed", common.ChannelStatusEnabled, "new")
+
+	omitBoundGroup := func(data *MonitorData) {
+		data.Groups = slices.DeleteFunc(data.Groups, func(group MonitorGroup) bool { return group.Name == "standard" })
+	}
+	unreachable := func(context.Context, *model.Channel) ([]string, error) { return nil, context.DeadlineExceeded }
+	job = queueCapture(t, false, "standard", func(data *MonitorData) {
+		omitBoundGroup(data)
+		data.ModelInventoryComplete = false
+	})
+	process(t, job, unreachable, "attention", common.ChannelStatusEnabled, "new")
+
+	job = queueCapture(t, false, "standard", omitBoundGroup)
+	preview, err := PreviewMonitorModelSync(t.Context(), MonitorModelSyncPreviewRequest{Version: config.Version, PolicyID: "policy", Enabled: true}, unreachable, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "paused", preview.Action)
+	assert.Equal(t, "The bound upstream group is no longer available", preview.Reason)
+	preview, err = PreviewMonitorModelSync(t.Context(), MonitorModelSyncPreviewRequest{Version: config.Version, PolicyID: "policy"}, unreachable, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "detected", preview.Action)
+	event = process(t, job, unreachable, "paused", common.ChannelStatusAutoDisabled, "new")
+	assert.Equal(t, "The bound upstream group is no longer available", event.Reason)
+	assert.Equal(t, "standard", event.ObservedGroup)
+	assert.False(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusEnabled, ""))
+
+	job = queueCapture(t, false, "standard", func(data *MonitorData) {
+		data.TokenGroups[0].Enabled = false
+	}, "new")
+	process(t, job, unreachable, "attention", common.ChannelStatusAutoDisabled, "new")
+	job = queue(t, "standard", "new")
+	process(t, job, unreachable, "failed", common.ChannelStatusAutoDisabled, "new")
+	job = queueCapture(t, false, "standard", func(data *MonitorData) {
+		data.ModelInventoryComplete = false
+	}, "new")
+	preview, err = PreviewMonitorModelSync(t.Context(), MonitorModelSyncPreviewRequest{
+		Version: config.Version, PolicyID: "policy", Enabled: true, AllowedModels: &[]string{"new"},
+	}, probe("new"), nil)
+	require.NoError(t, err)
+	assert.Equal(t, "attention", preview.Action)
+	assert.Nil(t, preview.Available)
+	job = queue(t, "standard", "new")
+	process(t, job, probe("new"), "resumed", common.ChannelStatusEnabled, "new")
+
+	job = queueCapture(t, false, "standard", omitBoundGroup)
+	process(t, job, unreachable, "paused", common.ChannelStatusAutoDisabled, "new")
+	require.True(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusManuallyDisabled, ""))
+	job = queue(t, "standard", "new")
+	process(t, job, probe("new"), "skipped", common.ChannelStatusManuallyDisabled, "new")
+	require.True(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusEnabled, ""))
+
 	job = queueFrom(t, true, "standard")
 	process(t, job, probe(), "paused", common.ChannelStatusAutoDisabled, "new")
 	assert.False(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusEnabled, ""))
@@ -2571,7 +2625,7 @@ func verifyMonitorChannelModelSync(t *testing.T, db *gorm.DB) {
 	// A collection stored before the start-time field was added has a NULL value.
 	require.NoError(t, db.Omit("ModelSyncStartedAt").Create(&older).Error)
 	probeAll := probe("back", "selected", "extra")
-	preview, err := PreviewMonitorModelSync(t.Context(), previewRequest, probeAll, nil)
+	preview, err = PreviewMonitorModelSync(t.Context(), previewRequest, probeAll, nil)
 	require.NoError(t, err)
 	assert.Equal(t, MonitorModelSyncPreview{
 		Group: "new-group", Catalogue: []string{"back", "catalogue-only", "extra", "selected"},
