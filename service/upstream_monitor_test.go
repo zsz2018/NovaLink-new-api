@@ -140,7 +140,7 @@ func monitorTestDB(t *testing.T) *gorm.DB {
 		common.IsMasterNode = previousMaster
 		_ = sqlDB.Close()
 	})
-	tables := []any{&model.MonitorConfiguration{}, &model.MonitorDevice{}, &model.MonitorJob{}, &model.MonitorSnapshot{}, &model.MonitorModelSyncEvent{}, &model.MonitorRepricingEvent{}, &model.MonitorAnnouncement{}, &model.User{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.SystemTask{}, &model.SystemTaskLock{}}
+	tables := []any{&model.MonitorConfiguration{}, &model.MonitorDevice{}, &model.MonitorJob{}, &model.MonitorSnapshot{}, &model.MonitorModelSyncEvent{}, &model.MonitorRepricingEvent{}, &model.MonitorAnnouncement{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.SystemTask{}, &model.SystemTaskLock{}}
 	require.NoError(t, db.AutoMigrate(tables...))
 	require.NoError(t, db.AutoMigrate(tables...))
 	for _, table := range tables {

@@ -594,3 +594,109 @@ func TestUpdateWithStatus_PersistsPluginStateAndPollFailures(t *testing.T) {
 	assert.JSONEq(t, `{"req_key":"new"}`, string(reloaded.PrivateData.PluginState))
 	assert.Equal(t, 4, reloaded.PrivateData.PollFailures)
 }
+
+func TestTokenQuotaCycleDatabaseMatrix(t *testing.T) {
+	runTaskDatabaseMatrix(t, func(t *testing.T) {
+		require.NoError(t, DB.AutoMigrate(&User{}, &Token{}))
+		ctx := context.Background()
+		anchor := time.Date(2024, time.January, 31, 14, 34, 50, 0, time.UTC)
+		feb := time.Date(2024, time.January, 31, 16, 0, 0, 0, time.UTC)
+		mar := time.Date(2024, time.February, 29, 16, 0, 0, 0, time.UTC)
+		owner := User{Username: "cycle-owner", Password: "unused", Status: common.UserStatusEnabled, Quota: 1000}
+		require.NoError(t, DB.Create(&owner).Error)
+		token := Token{UserId: owner.Id, Key: "cycle-token", ExpiredTime: -1, UnlimitedQuota: true,
+			QuotaResetAmount: 100, QuotaResetInterval: 1, QuotaResetUnit: "month"}
+		require.NoError(t, token.ConfigureQuotaCycle(nil, anchor))
+		require.NoError(t, DB.Create(&token).Error)
+		assert.Equal(t, feb.Unix(), token.QuotaResetAt)
+		// An older key stored the time of day instead of a calendar cutoff.
+		require.NoError(t, DB.Model(&token).UpdateColumns(map[string]any{
+			"quota_reset_anchor": anchor.Unix(),
+			"quota_reset_at":     time.Date(2024, time.February, 29, 14, 34, 50, 0, time.UTC).Unix(),
+		}).Error)
+		gen, err := ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, 0, 100, feb.Add(-time.Second))
+		require.NoError(t, err)
+		_, err = ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, 0, 0, feb.Add(-time.Second))
+		require.ErrorIs(t, err, ErrTokenQuotaCycleInsufficient)
+		_, err = ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, gen, 1, feb)
+		require.ErrorIs(t, err, ErrTokenQuotaCycleChanged)
+		newGen, err := ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, 0, 40, feb)
+		require.NoError(t, err)
+		assert.NotEqual(t, gen, newGen)
+		require.NoError(t, adjustTokenQuotaCycleWithTx(DB, owner.Id, token.Id, gen, -100, feb.Unix()))
+		require.NoError(t, DB.First(&token, token.Id).Error)
+		assert.Equal(t, 60, token.QuotaCycleRemaining)
+		assert.Equal(t, mar.Unix(), token.QuotaResetAt)
+		projected := token
+		projected.ProjectQuotaCycle(mar)
+		assert.Equal(t, 100, projected.QuotaCycleRemaining)
+		assert.Equal(t, time.Date(2024, time.March, 31, 16, 0, 0, 0, time.UTC).Unix(), projected.QuotaResetAt)
+		assert.Equal(t, 60, token.QuotaCycleRemaining)
+		errs := make(chan error, 2)
+		var requests sync.WaitGroup
+		for range 2 {
+			requests.Go(func() {
+				_, err := ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, 0, 40, feb)
+				errs <- err
+			})
+		}
+		requests.Wait()
+		close(errs)
+		var admitted int
+		for err := range errs {
+			if err == nil {
+				admitted++
+			} else {
+				assert.ErrorIs(t, err, ErrTokenQuotaCycleInsufficient)
+			}
+		}
+		require.Equal(t, 1, admitted)
+		require.NoError(t, adjustTokenQuotaCycleWithTx(DB, owner.Id, token.Id, newGen, 70, feb.Unix()))
+		require.NoError(t, adjustTokenQuotaCycleWithTx(DB, owner.Id, token.Id, newGen, -40, feb.Unix()))
+		_, err = ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, 0, 0, feb)
+		require.ErrorIs(t, err, ErrTokenQuotaCycleInsufficient)
+		require.NoError(t, DB.First(&token, token.Id).Error)
+		previous := token
+		require.NoError(t, token.ConfigureQuotaCycle(&previous, feb.Add(time.Hour)))
+		assert.Equal(t, previous.QuotaCycleRemaining, token.QuotaCycleRemaining)
+		token.QuotaResetInterval = 367
+		require.Error(t, token.ConfigureQuotaCycle(&previous, feb))
+		require.NoError(t, DB.Model(&owner).UpdateColumn("status", common.UserStatusDisabled).Error)
+		_, err = ReserveTokenQuotaCycle(ctx, owner.Id, token.Id, 0, 1, feb)
+		require.ErrorIs(t, err, ErrTokenQuotaCycleUnavailable)
+		require.NoError(t, DB.First(&owner, owner.Id).Error)
+		assert.Equal(t, 1000, owner.Quota)
+	}, &User{}, &Token{})
+}
+
+func TestTokenQuotaCycleCalendarBoundaries(t *testing.T) {
+	// 2024-12-31 23:23 in Beijing; the week began on Monday, December 30.
+	now := time.Date(2024, time.December, 31, 15, 23, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		unit  string
+		count int
+		want  string
+	}{
+		{"day", 1, "2025-01-01T00:00:00+08:00"},
+		{"day", 2, "2025-01-02T00:00:00+08:00"},
+		{"day", 7, "2025-01-06T00:00:00+08:00"},
+		{"week", 1, "2025-01-06T00:00:00+08:00"},
+		{"month", 1, "2025-01-01T00:00:00+08:00"},
+		{"quarter", 1, "2025-01-01T00:00:00+08:00"},
+		{"year", 1, "2025-01-01T00:00:00+08:00"},
+	} {
+		t.Run(fmt.Sprintf("%d-%s", tc.count, tc.unit), func(t *testing.T) {
+			want, err := time.Parse(time.RFC3339, tc.want)
+			require.NoError(t, err)
+			token := Token{UnlimitedQuota: true, QuotaResetAmount: 100, QuotaResetInterval: tc.count, QuotaResetUnit: tc.unit}
+			require.NoError(t, token.ConfigureQuotaCycle(nil, now))
+			assert.Equal(t, want.Unix(), token.QuotaResetAt)
+			token.QuotaCycleRemaining = 1
+			token.ProjectQuotaCycle(want.Add(-time.Second))
+			assert.Equal(t, 1, token.QuotaCycleRemaining)
+			token.ProjectQuotaCycle(want)
+			assert.Equal(t, 100, token.QuotaCycleRemaining)
+			assert.Greater(t, token.QuotaResetAt, want.Unix())
+		})
+	}
+}

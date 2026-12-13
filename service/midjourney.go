@@ -33,14 +33,24 @@ func CovertMjpActionToModelName(mjAction string) string {
 
 // ReserveMidjourneyWallet locks wallet and token quota before sending work upstream.
 func ReserveMidjourneyWallet(c *gin.Context, info *relaycommon.RelayInfo, quota int) *types.NewAPIError {
-	if !walletUsageEnabled(info.StartTime) {
-		return nil
+	durable := walletUsageEnabled(info.StartTime)
+	if !durable {
+		if err := CheckFreeRequestQuota(c, info); err != nil {
+			return err
+		}
+		if info.TokenQuotaCycleGeneration == 0 {
+			return nil
+		}
 	}
 	if info.QuotaClamp != nil || quota < 0 {
 		return types.NewError(fmt.Errorf("invalid Midjourney quota"), types.ErrorCodeModelPriceError, types.ErrOptionWithSkipRetry())
 	}
 	info.ForcePreConsume = true
-	session := &BillingSession{relayInfo: info, funding: &WalletFunding{userId: info.UserId, usageKey: newWalletUsageKey()}}
+	funding := &WalletFunding{userId: info.UserId}
+	if durable {
+		funding.usageKey = newWalletUsageKey()
+	}
+	session := &BillingSession{relayInfo: info, funding: funding}
 	if err := session.preConsume(c, quota); err != nil {
 		return err
 	}
@@ -70,6 +80,7 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 	}
 
 	task.Quota = quota
+	task.TokenCycleGeneration = relayInfo.TokenQuotaCycleGeneration
 	if relayInfo.WalletUsageKey != "" {
 		task.WalletUsageKey = relayInfo.WalletUsageKey
 		if !relayInfo.IsPlayground {
@@ -104,6 +115,13 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 			return FinishMidjourneyWalletBilling(context.Background(), task, true)
 		}
 		return false, nil // The accepted task owns an unfinalized hold.
+	}
+	if task.TokenCycleGeneration > 0 && relayInfo.Billing != nil {
+		if err := relayInfo.Billing.Settle(task.Quota); err != nil {
+			return false, err
+		}
+		task.TokenId = relayInfo.TokenId
+		return true, task.UpdateBillingState()
 	}
 	result, billingErr := postConsumeQuotaWithResult(relayInfo, task.Quota, 0, true)
 	if !result.FundingApplied {
@@ -195,6 +213,9 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	}
 
 	if task.TokenId > 0 {
+		if err := model.AdjustTokenQuotaCycle(ctx, task.UserId, task.TokenId, task.TokenCycleGeneration, -quota); err != nil {
+			logger.LogWarn(ctx, common.LogText("failed to refund Midjourney token quota, task %s: %s", task.MjId, err.Error()))
+		}
 		tokenKey := resolveTokenKey(ctx, task.TokenId, task.MjId)
 		if tokenKey != "" {
 			if err := model.IncreaseTokenQuota(task.TokenId, tokenKey, quota); err != nil {

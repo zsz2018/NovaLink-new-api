@@ -134,11 +134,12 @@ type WalletUsageOperation struct {
 
 	// Only synchronous requests write these fields. SyncActual is immutable once
 	// set. SyncPending remains true until both SQL transitions have committed.
-	SyncActual       *int `gorm:"type:bigint"`
-	SyncTokenID      int
-	SyncTokenDelta   int `gorm:"type:bigint"`
-	SyncTokenApplied bool
-	SyncPending      bool `gorm:"index:idx_wallet_usage_sync_pending"`
+	SyncActual               *int `gorm:"type:bigint"`
+	SyncTokenID              int
+	SyncTokenCycleGeneration int64 `gorm:"default:0"`
+	SyncTokenDelta           int   `gorm:"type:bigint"`
+	SyncTokenApplied         bool
+	SyncPending              bool `gorm:"index:idx_wallet_usage_sync_pending"`
 
 	// An explicit maintenance release writes its evidence in the balance transaction.
 	ReleaseOperator string `gorm:"type:varchar(128)"`
@@ -514,7 +515,11 @@ func StageSyncWalletSettlement(userID int, operationKey string, actual, tokenID,
 	return StageSyncWalletSettlementContext(context.Background(), userID, operationKey, actual, tokenID, tokenDelta)
 }
 
-func StageSyncWalletSettlementContext(ctx context.Context, userID int, operationKey string, actual, tokenID, tokenDelta int) error {
+func StageSyncWalletSettlementContext(ctx context.Context, userID int, operationKey string, actual, tokenID, tokenDelta int, cycleGenerations ...int64) error {
+	var cycleGeneration int64
+	if len(cycleGenerations) > 0 {
+		cycleGeneration = cycleGenerations[0]
+	}
 	if !validWalletUsageTarget(userID, operationKey, actual) || tokenDelta < -common.MaxWalletQuota || tokenDelta > actual || (tokenDelta != 0 && tokenID <= 0) {
 		return ErrWalletUsageConflict
 	}
@@ -527,7 +532,7 @@ func StageSyncWalletSettlementContext(ctx context.Context, userID int, operation
 			return err
 		}
 		if operation.SyncActual != nil {
-			if *operation.SyncActual == actual && operation.SyncTokenID == tokenID && operation.SyncTokenDelta == tokenDelta {
+			if *operation.SyncActual == actual && operation.SyncTokenID == tokenID && operation.SyncTokenDelta == tokenDelta && operation.SyncTokenCycleGeneration == cycleGeneration {
 				return nil
 			}
 			return ErrWalletUsageConflict
@@ -536,7 +541,7 @@ func StageSyncWalletSettlementContext(ctx context.Context, userID int, operation
 			return ErrWalletUsageConflict
 		}
 		return tx.Model(&operation).UpdateColumns(map[string]any{
-			"sync_actual": actual, "sync_token_id": tokenID, "sync_token_delta": tokenDelta, "sync_token_applied": false, "sync_pending": true,
+			"sync_actual": actual, "sync_token_id": tokenID, "sync_token_delta": tokenDelta, "sync_token_cycle_generation": cycleGeneration, "sync_token_applied": false, "sync_pending": true,
 		}).Error
 	})
 }
@@ -572,6 +577,9 @@ func FinishSyncWalletSettlement(ctx context.Context, userID int, operationKey st
 			return result.Error
 		}
 		if err := tx.Where("operation_key = ?", operationKey).Take(&operation).Error; err != nil {
+			return err
+		}
+		if err := adjustTokenQuotaCycleWithTx(tx, userID, operation.SyncTokenID, operation.SyncTokenCycleGeneration, operation.SyncTokenDelta, common.GetTimestamp()); err != nil {
 			return err
 		}
 		token, err := applyTaskTokenDeltaWithTx(tx, userID, operation.SyncTokenID, operation.SyncTokenDelta)

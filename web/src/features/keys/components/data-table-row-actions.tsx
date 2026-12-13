@@ -96,12 +96,14 @@ export function DataTableRowActions<TData>({
     loadingKeys,
   } = useApiKeys()
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
+  const willDisable = isEnabled || apiKey.status === API_KEY_STATUS.PRICE_PAUSED
+  const canToggleStatus = willDisable || apiKey.price_pause_to == null
   const { chatPresets, serverAddress } = useChatPresets()
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
 
   const hasChatPresets = chatPresets.length > 0
-  const toggleLabel = isEnabled ? t('Disable') : t('Enable')
+  const toggleLabel = willDisable ? t('Disable') : t('Enable')
 
   const openCcSwitch = async () => {
     const key = await resolveRealKey(apiKey.id)
@@ -165,7 +167,7 @@ export function DataTableRowActions<TData>({
     event?: React.MouseEvent<HTMLButtonElement>
   ) => {
     event?.stopPropagation()
-    const newStatus = isEnabled
+    const newStatus = willDisable
       ? API_KEY_STATUS.DISABLED
       : API_KEY_STATUS.ENABLED
 
@@ -173,7 +175,7 @@ export function DataTableRowActions<TData>({
     try {
       const result = await updateApiKeyStatus(apiKey.id, newStatus)
       if (result.success) {
-        const message = isEnabled
+        const message = willDisable
           ? t(SUCCESS_MESSAGES.API_KEY_DISABLED)
           : t(SUCCESS_MESSAGES.API_KEY_ENABLED)
         toast.success(message)
@@ -191,33 +193,35 @@ export function DataTableRowActions<TData>({
   let statusIcon = <Power className='size-4' />
   if (isTogglingStatus) {
     statusIcon = <Loader2 className='size-4 animate-spin' />
-  } else if (isEnabled) {
+  } else if (willDisable) {
     statusIcon = <PowerOff className='size-4' />
   }
 
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              onClick={handleToggleStatus}
-              disabled={isTogglingStatus}
-              aria-label={toggleLabel}
-              className={
-                isEnabled
-                  ? 'text-destructive hover:text-destructive'
-                  : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
-              }
-            />
-          }
-        >
-          {statusIcon}
-        </TooltipTrigger>
-        <TooltipContent>{toggleLabel}</TooltipContent>
-      </Tooltip>
+      {canToggleStatus && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='ghost'
+                size='icon-sm'
+                onClick={handleToggleStatus}
+                disabled={isTogglingStatus}
+                aria-label={toggleLabel}
+                className={
+                  willDisable
+                    ? 'text-destructive hover:text-destructive'
+                    : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
+                }
+              />
+            }
+          >
+            {statusIcon}
+          </TooltipTrigger>
+          <TooltipContent>{toggleLabel}</TooltipContent>
+        </Tooltip>
+      )}
 
       <Tooltip>
         <TooltipTrigger

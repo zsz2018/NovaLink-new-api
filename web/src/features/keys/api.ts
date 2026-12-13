@@ -85,6 +85,14 @@ export async function updateApiKey(
   return res.data
 }
 
+export async function acceptApiKeyGroupPrice(
+  id: number,
+  quote: { previous_ratio: number; ratio: number; version: number }
+): Promise<ApiResponse<ApiKey>> {
+  const res = await api.post(`/api/token/${id}/accept_group_price`, quote)
+  return res.data
+}
+
 // Delete a single API key
 export async function deleteApiKey(id: number): Promise<ApiResponse> {
   const res = await api.delete(`/api/token/${id}/`)

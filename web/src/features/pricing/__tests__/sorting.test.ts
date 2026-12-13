@@ -170,6 +170,37 @@ test('sorts a plugin model by the token price its ordinary requests pay', () => 
   ])
 })
 
+describe('model plaza group availability', () => {
+  const groups = {
+    default: { desc: 'Standard access', ratio: 1 },
+    paused: { desc: 'Paused access', ratio: 2 },
+    auto: { desc: 'Automatic routing', ratio: 1 },
+  }
+
+  test('offers only usable ordinary groups represented in the model catalog', () => {
+    const catalog = [
+      pricingModel('live-model', { enable_groups: ['default', 'private', 'auto'] }),
+    ]
+    const { result, rerender } = renderHook(
+      ({ models }) => useFilters(models, groups),
+      { initialProps: { models: catalog } }
+    )
+
+    expect(result.current.availableGroups).toEqual(['default'])
+    rerender({ models: [] })
+    expect(result.current.availableGroups).toEqual([])
+  })
+
+  test('shows all visible models when a linked group no longer has models', () => {
+    vi.mocked(useSearch).mockReturnValue({ group: 'paused' })
+    const catalog = [pricingModel('live-model', {})]
+    const { result } = renderHook(() => useFilters(catalog, groups))
+
+    expect(result.current.filteredModels).toEqual(catalog)
+    expect(result.current.groupFilter).toBe('all')
+  })
+})
+
 describe('model order sorting', () => {
   const squareModels = ['beta', 'Alpha', 'delta', 'gamma'].map((name) =>
     pricingModel(name, {})
@@ -196,7 +227,7 @@ describe('model order sorting', () => {
   )
 
   test('defaults to the recommended order without a sort in the link', () => {
-    const { result } = renderHook(() => useFilters(squareModels, order))
+    const { result } = renderHook(() => useFilters(squareModels, {}, order))
 
     expect(result.current.sortBy).toBe(SORT_OPTIONS.RECOMMENDED)
     expect(result.current.filteredModels.map((m) => m.model_name)).toEqual([
@@ -210,7 +241,7 @@ describe('model order sorting', () => {
   test('keeps name order for old links with sort=name', () => {
     vi.mocked(useSearch).mockReturnValue({ sort: 'name' })
 
-    const { result } = renderHook(() => useFilters(squareModels, order))
+    const { result } = renderHook(() => useFilters(squareModels, {}, order))
 
     expect(result.current.filteredModels.map((m) => m.model_name)).toEqual(
       nameOrder

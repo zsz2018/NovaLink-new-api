@@ -57,12 +57,19 @@ export async function getUserModels(): Promise<{
   return res.data
 }
 
-export async function getUserGroups(): Promise<{
+export async function getUserGroups(includeModelAvailability = false): Promise<{
   success: boolean
   message?: string
-  data?: Record<string, { desc: string; ratio: number | string }>
+  data?: Record<
+    string,
+    { desc: string; ratio: number | string; has_available_models?: boolean }
+  >
 }> {
-  const res = await api.get('/api/user/self/groups')
+  const res = includeModelAvailability
+    ? await api.get('/api/user/self/groups', {
+        params: { include_model_availability: true },
+      })
+    : await api.get('/api/user/self/groups')
   return res.data
 }
 

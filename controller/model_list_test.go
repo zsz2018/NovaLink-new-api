@@ -396,6 +396,56 @@ func TestGetUserModelsFiltersByRequestedGroup(t *testing.T) {
 	require.Empty(t, decodeUserModelsResponse(t, vipRecorder))
 }
 
+func TestGetUserGroupsReportsModelAvailabilityOnlyOnAuthenticatedOptIn(t *testing.T) {
+	originalGroups := setting.UserUsableGroups2JSONString()
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","paused":"Paused","empty":"Empty","auto":"Automatic"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"paused":2,"empty":3,"private":4}`))
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.User{Id: 1030, Username: "group-availability-user", Group: "default"}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "default", Model: "enabled", ChannelId: 1, Enabled: true},
+		{Group: "paused", Model: "disabled", ChannelId: 2, Enabled: false},
+		{Group: "private", Model: "private-model", ChannelId: 3, Enabled: true},
+	}).Error)
+
+	getGroups := func(userID int, path string) map[string]map[string]any {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		ctx.Set("id", userID)
+		GetUserGroups(ctx)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var payload struct {
+			Success bool                      `json:"success"`
+			Data    map[string]map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+		require.True(t, payload.Success)
+		return payload.Data
+	}
+
+	const availability = "has_available_models"
+	const withAvailability = "/api/user/self/groups?include_model_availability=true"
+	groups := getGroups(1030, withAvailability)
+	assert.Equal(t, true, groups["default"][availability])
+	assert.Equal(t, false, groups["paused"][availability])
+	assert.Equal(t, false, groups["empty"][availability])
+	assert.Equal(t, true, groups["auto"][availability])
+	assert.NotContains(t, groups, "private")
+	assert.NotContains(t, getGroups(1030, "/api/user/self/groups")["default"], availability)
+	assert.NotContains(t, getGroups(0, "/api/user/groups?include_model_availability=true")["default"], availability)
+
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 1).Update("enabled", false).Error)
+	groups = getGroups(1030, withAvailability)
+	assert.Equal(t, false, groups["default"][availability])
+	assert.Equal(t, false, groups["auto"][availability])
+}
+
 func TestGetUserModelsExpandsAutoGroupsInConfiguredOrder(t *testing.T) {
 	originalAutoGroups := setting.AutoGroups2JsonString()
 	originalUsableGroups := setting.UserUsableGroups2JSONString()

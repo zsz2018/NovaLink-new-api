@@ -19,10 +19,27 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
-import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
+import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { parseQuotaAmount, quotaAmountInput } from '@/lib/quota-amount'
 
 import { DEFAULT_GROUP } from '../constants'
-import type { ApiKey, ApiKeyFormData } from '../types'
+import {
+  quotaResetUnitSchema,
+  type ApiKey,
+  type ApiKeyFormData,
+} from '../types'
+
+export const MAX_QUOTA_RESET_INTERVAL = 366
+
+export function getApiKeyQuotaCurrency() {
+  const { config, meta } = getCurrencyDisplay()
+  return {
+    label: meta.kind === 'tokens' ? 'USD' : getCurrencyLabel(),
+    symbol: meta.kind === 'tokens' ? '$' : meta.symbol,
+    quotaPerUnit: config.quotaPerUnit,
+    exchangeRate: meta.kind === 'tokens' ? 1 : meta.exchangeRate,
+  }
+}
 
 // ============================================================================
 // Form Schema
@@ -35,9 +52,13 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
   return z
     .object({
       name: z.string().min(1, t('Please enter a name')),
-      remain_quota_dollars: z.number().optional(),
+      remain_quota_money: z.string(),
       expired_time: z.date().nullable(),
       unlimited_quota: z.boolean(),
+      quota_reset_enabled: z.boolean(),
+      quota_reset_money: z.string(),
+      quota_reset_interval: z.number().nullable(),
+      quota_reset_unit: quotaResetUnitSchema,
       model_limits: z.array(z.string()),
       allow_ips: z.string().optional(),
       allow_user_quota_query: z.boolean(),
@@ -81,18 +102,49 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
         }
       }
 
+      const { quotaPerUnit, exchangeRate } = getApiKeyQuotaCurrency()
       if (data.unlimited_quota) {
+        if (data.quota_reset_enabled) {
+          const interval = data.quota_reset_interval
+          const quota = parseQuotaAmount(
+            data.quota_reset_money,
+            quotaPerUnit,
+            exchangeRate
+          )
+          if (
+            interval === null ||
+            !Number.isInteger(interval) ||
+            interval < 1 ||
+            interval > MAX_QUOTA_RESET_INTERVAL
+          ) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['quota_reset_interval'],
+              message: t('Enter a whole number from 1 to {{max}}', {
+                max: MAX_QUOTA_RESET_INTERVAL,
+              }),
+            })
+          }
+          if (!Number.isSafeInteger(quota) || quota <= 0) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['quota_reset_money'],
+              message: t('Enter a valid positive amount'),
+            })
+          }
+        }
         return
       }
 
       if (
-        data.remain_quota_dollars === undefined ||
-        data.remain_quota_dollars < 0
+        !Number.isSafeInteger(
+          parseQuotaAmount(data.remain_quota_money, quotaPerUnit, exchangeRate)
+        )
       ) {
         ctx.addIssue({
           code: 'custom',
-          path: ['remain_quota_dollars'],
-          message: t('Quota must be zero or greater'),
+          path: ['remain_quota_money'],
+          message: t('Enter a valid amount within the supported range'),
         })
       }
     })
@@ -106,9 +158,13 @@ export type ApiKeyFormValues = z.infer<ReturnType<typeof getApiKeyFormSchema>>
 
 export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   name: '',
-  remain_quota_dollars: 10,
+  remain_quota_money: '10',
   expired_time: null,
   unlimited_quota: true,
+  quota_reset_enabled: false,
+  quota_reset_money: '',
+  quota_reset_interval: 1,
+  quota_reset_unit: 'day',
   model_limits: [],
   allow_ips: '',
   allow_user_quota_query: true,
@@ -141,11 +197,18 @@ export function getApiKeyFormDefaultValues(
 export function transformFormDataToPayload(
   data: ApiKeyFormValues
 ): ApiKeyFormData {
+  const resetEnabled = data.unlimited_quota && data.quota_reset_enabled
+  const { quotaPerUnit, exchangeRate } = getApiKeyQuotaCurrency()
   return {
     name: data.name,
+    quota_reset_amount: resetEnabled
+      ? parseQuotaAmount(data.quota_reset_money, quotaPerUnit, exchangeRate)
+      : 0,
+    quota_reset_interval: resetEnabled ? (data.quota_reset_interval ?? 0) : 0,
+    quota_reset_unit: resetEnabled ? data.quota_reset_unit : '',
     remain_quota: data.unlimited_quota
       ? 0
-      : parseQuotaFromDollars(data.remain_quota_dollars || 0),
+      : parseQuotaAmount(data.remain_quota_money, quotaPerUnit, exchangeRate),
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : -1,
@@ -177,21 +240,29 @@ export function transformApiKeyToFormDefaults(
     .filter((group) => availableSet.has(group))
     .slice(0, Math.max(0, maxAutoGroups))
   const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
+  const { quotaPerUnit, exchangeRate } = getApiKeyQuotaCurrency()
 
   return {
     name: apiKey.name,
-    remain_quota_dollars: apiKey.unlimited_quota
-      ? 0
-      : quotaUnitsToDollars(apiKey.remain_quota),
+    remain_quota_money: apiKey.unlimited_quota
+      ? '0'
+      : quotaAmountInput(apiKey.remain_quota, quotaPerUnit, exchangeRate),
     expired_time:
       apiKey.expired_time > 0 ? new Date(apiKey.expired_time * 1000) : null,
     unlimited_quota: apiKey.unlimited_quota,
+    quota_reset_enabled:
+      apiKey.unlimited_quota && (apiKey.quota_reset_amount ?? 0) > 0,
+    quota_reset_money: apiKey.quota_reset_amount
+      ? quotaAmountInput(apiKey.quota_reset_amount, quotaPerUnit, exchangeRate)
+      : '',
+    quota_reset_interval: apiKey.quota_reset_interval || 1,
+    quota_reset_unit: apiKey.quota_reset_unit || 'day',
     model_limits: apiKey.model_limits
       ? apiKey.model_limits.split(',').filter(Boolean)
       : [],
     allow_ips: apiKey.allow_ips || '',
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
-    group: apiKey.group || DEFAULT_GROUP,
+    group: apiKey.group ?? '',
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,
     cross_group_retry: !!apiKey.cross_group_retry,

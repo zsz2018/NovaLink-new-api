@@ -141,7 +141,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		return 0, errors.New("realtime usage quota cannot be negative")
 	}
 
-	if walletUsageEnabled(relayInfo.StartTime) {
+	if walletUsageEnabled(relayInfo.StartTime) || relayInfo.TokenQuotaCycleGeneration > 0 {
 		if clamp != nil && usesRealtimeWalletSettlement(relayInfo) {
 			return 0, clamp
 		}

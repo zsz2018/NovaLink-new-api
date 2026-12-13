@@ -15,6 +15,10 @@ func (token Token) cacheMAC() (string, error) {
 	token.RemainQuota = 0
 	token.UsedQuota = 0
 	token.AccessedTime = 0
+	// New price and quota-cycle fields are authoritative only in SQL.
+	token.PricePauseFrom, token.PricePauseTo, token.PricePauseVersion = nil, nil, 0
+	token.QuotaResetAmount, token.QuotaResetInterval, token.QuotaResetUnit = 0, 0, ""
+	token.QuotaResetAt, token.QuotaCycleRemaining = 0, 0
 	if token.AllowIps != nil && *token.AllowIps == "" {
 		token.AllowIps = nil
 	}

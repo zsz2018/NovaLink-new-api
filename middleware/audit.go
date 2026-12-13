@@ -222,6 +222,8 @@ func TokenOperationAudit() gin.HandlerFunc {
 			action, content = "token.delete", "API token deletion"
 		case "POST /api/token/batch":
 			action, content = "token.delete_batch", "API token batch deletion"
+		case "POST /api/token/:id/accept_group_price":
+			action, content = "token.group_price_accept", "API token group price acceptance"
 		case "POST /api/token/:id/key":
 			action, content = "token.key_view", "API token key access"
 		case "POST /api/token/batch/keys":

@@ -65,13 +65,13 @@ import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   createApiKey,
@@ -83,6 +83,7 @@ import {
 import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
   getApiKeyFormSchema,
+  getApiKeyQuotaCurrency,
   type ApiKeyFormValues,
   getApiKeyFormDefaultValues,
   transformFormDataToPayload,
@@ -93,6 +94,7 @@ import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
 } from './api-key-group-combobox'
+import { ApiKeyQuotaResetFields } from './api-key-quota-reset-fields'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
 import {
@@ -138,8 +140,8 @@ export function ApiKeysMutateDrawer({
     isFetched: groupsFetched,
     isFetching: groupsFetching,
   } = useQuery({
-    queryKey: ['user-groups'],
-    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    queryKey: ['api-key-group-options'],
+    queryFn: async () => requireServerSuccess(await getUserGroups(true)),
     enabled: open,
     staleTime: 0,
   })
@@ -178,24 +180,33 @@ export function ApiKeysMutateDrawer({
       })),
     [groupsData, t]
   )
-  const backendHasAuto = groups.some((g) => g.value === 'auto')
-  const availableAutoGroupNames = useMemo(
+  const permittedAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
     [groups]
   )
-  const globalAutoGroups = useMemo(() => {
-    const available = new Set(availableAutoGroupNames)
-    return (autoGroupsData?.data?.groups || []).filter((group) =>
-      available.has(group)
-    )
-  }, [autoGroupsData, availableAutoGroupNames])
+  const selectableGroups = useMemo(
+    () =>
+      groups.filter(
+        ({ value }) => groupsData?.data?.[value]?.has_available_models === true
+      ),
+    [groups, groupsData]
+  )
   const globalAutoGroupOptions = useMemo(() => {
-    const groupsByValue = new Map(groups.map((group) => [group.value, group]))
-    return globalAutoGroups.flatMap((group) => {
+    const groupsByValue = new Map(
+      selectableGroups.map((group) => [group.value, group])
+    )
+    return (autoGroupsData?.data?.groups || []).flatMap((group) => {
       const option = groupsByValue.get(group)
       return option ? [option] : []
     })
-  }, [globalAutoGroups, groups])
+  }, [autoGroupsData, selectableGroups])
+  const preferredCreateGroup =
+    selectableGroups.find((group) => group.value === 'default')?.value ??
+    selectableGroups.find((group) => group.value !== 'auto')?.value
+  const defaultToAuto =
+    defaultUseAutoGroup &&
+    globalAutoGroupOptions.length > 0 &&
+    selectableGroups.some((group) => group.value === 'auto')
   const maxAutoGroups =
     Number.isInteger(autoGroupsData?.data?.max_count) &&
     Number(autoGroupsData?.data?.max_count) > 0
@@ -214,9 +225,7 @@ export function ApiKeysMutateDrawer({
   // Load existing data when updating
   useEffect(() => {
     if (!open) {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
+      form.reset(getApiKeyFormDefaultValues(false))
       setInitializedTarget(null)
       return
     }
@@ -238,16 +247,17 @@ export function ApiKeysMutateDrawer({
         form.reset(
           transformApiKeyToFormDefaults(
             apiKeyData.data,
-            availableAutoGroupNames,
+            permittedAutoGroupNames,
             maxAutoGroups
           )
         )
         setInitializedTarget(target)
       }
     } else {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
+      form.reset({
+        ...getApiKeyFormDefaultValues(defaultToAuto),
+        group: defaultToAuto ? 'auto' : (preferredCreateGroup ?? ''),
+      })
       setInitializedTarget(target)
     }
   }, [
@@ -255,9 +265,9 @@ export function ApiKeysMutateDrawer({
     isUpdate,
     currentRow,
     form,
-    defaultUseAutoGroup,
+    defaultToAuto,
+    preferredCreateGroup,
     statusLoading,
-    backendHasAuto,
     groupsFetched,
     groupsFetching,
     autoGroupsFetched,
@@ -265,7 +275,7 @@ export function ApiKeysMutateDrawer({
     apiKeyData,
     apiKeyFetched,
     apiKeyFetching,
-    availableAutoGroupNames,
+    permittedAutoGroupNames,
     maxAutoGroups,
     initializedTarget,
   ])
@@ -274,24 +284,6 @@ export function ApiKeysMutateDrawer({
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized = initializedTarget === formTarget
   const selectedGroup = form.watch('group')
-
-  // Correct group after groups load: if the form value is not in available groups, fall back
-  useEffect(() => {
-    if (groups.length === 0) return
-    const currentGroup = selectedGroup
-    if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
-      const fallback =
-        groups.find((g) => g.value === 'default')?.value ??
-        groups[0]?.value ??
-        ''
-      form.setValue('group', fallback)
-      if (currentGroup === 'auto') {
-        form.setValue('auto_groups', [])
-        form.setValue('auto_groups_mode', 'inherit')
-        form.setValue('cross_group_retry', false)
-      }
-    }
-  }, [groups, form, selectedGroup])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
     setIsSubmitting(true)
@@ -376,13 +368,12 @@ export function ApiKeysMutateDrawer({
     form.setValue('expired_time', now)
   }
 
-  const { meta: currencyMeta } = getCurrencyDisplay()
-  const currencyLabel = getCurrencyLabel()
-  const tokensOnly = currencyMeta.kind === 'tokens'
+  useSystemConfigStore((state) => state.config.currency)
+  const { label: currencyLabel } = getApiKeyQuotaCurrency()
   const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
-  const quotaPlaceholder = tokensOnly
-    ? t('Enter quota in tokens')
-    : t('Enter quota in {{currency}}', { currency: currencyLabel })
+  const quotaPlaceholder = t('Enter quota in {{currency}}', {
+    currency: currencyLabel,
+  })
   const autoGroupsMode = form.watch('auto_groups_mode')
   const unlimitedQuota = form.watch('unlimited_quota')
   const isCreating = !isUpdate && isSubmitting
@@ -452,7 +443,7 @@ export function ApiKeysMutateDrawer({
                     <FormLabel>{t('Group')}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={groups}
+                        options={selectableGroups}
                         value={field.value}
                         onValueChange={(group) => {
                           field.onChange(group)
@@ -490,7 +481,7 @@ export function ApiKeysMutateDrawer({
                         <AutoGroupOrderEditor
                           value={field.value}
                           mode={autoGroupsMode}
-                          options={groups}
+                          options={selectableGroups}
                           globalOptions={globalAutoGroupOptions}
                           maxCount={maxAutoGroups}
                           onChange={(value) => {
@@ -644,7 +635,7 @@ export function ApiKeysMutateDrawer({
               {!unlimitedQuota && (
                 <FormField
                   control={form.control}
-                  name='remain_quota_dollars'
+                  name='remain_quota_money'
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{quotaLabel}</FormLabel>
@@ -652,21 +643,15 @@ export function ApiKeysMutateDrawer({
                         <Input
                           {...field}
                           type='number'
-                          step={tokensOnly ? 1 : 0.01}
+                          inputMode='decimal'
+                          step='any'
                           placeholder={quotaPlaceholder}
-                          onChange={(e) =>
-                            field.onChange(
-                              Number.parseFloat(e.target.value) || 0
-                            )
-                          }
                         />
                       </FormControl>
                       <FormDescription>
-                        {tokensOnly
-                          ? t('Enter the quota amount in tokens')
-                          : t('Enter the quota amount in {{currency}}', {
-                              currency: currencyLabel,
-                            })}
+                        {t('Enter the quota amount in {{currency}}', {
+                          currency: currencyLabel,
+                        })}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -696,6 +681,9 @@ export function ApiKeysMutateDrawer({
                   </FormItem>
                 )}
               />
+              {unlimitedQuota && (
+                <ApiKeyQuotaResetFields currencyLabel={currencyLabel} />
+              )}
             </SideDrawerSection>
 
             <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>

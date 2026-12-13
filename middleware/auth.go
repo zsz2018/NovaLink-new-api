@@ -649,6 +649,7 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
 
+		common.SetContextKey(c, constant.ContextKeyAPIKeyQuotaAdmission, true)
 		err = SetupContextForToken(c, token, parts...)
 		if err != nil {
 			return

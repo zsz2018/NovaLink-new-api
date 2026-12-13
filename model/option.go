@@ -209,6 +209,9 @@ func LoadOptionsFromDatabase() error {
 	}()
 	passkeyOptions := make(map[string]string)
 	for _, option := range options {
+		if option.Key == tokenGroupPriceLock {
+			continue
+		}
 		if IsPasskeyDomainOption(option.Key) {
 			passkeyOptions[option.Key] = option.Value
 			continue
@@ -304,6 +307,9 @@ func UpdateOption(key string, value string) error {
 	if paymentGatewayOptionProvider(key) != "" || key == operation_setting.CustomTopUpAmountOptionKey {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
+	if isTokenGroupPriceOption(key) {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -389,6 +395,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 		defer paymentCredentialOptionMutex.Unlock()
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := applyTokenGroupPriceOptions(tx, values); err != nil {
+			return err
+		}
 		if err := fencePaymentGatewayOptionWrites(tx, values); err != nil {
 			return err
 		}
