@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "上流トークンが無効か、動的グループを使用しています",
     "The upstream token list is incomplete": "上流トークンの一覧が不完全です",
     "Upstream monitor confirmed an empty model list": "上流監視でモデル一覧が空であることを確認しました",
+    "The bound upstream group is no longer available": "紐づけた上流グループは利用できなくなりました",
     "Upstream token ID": "上流トークン ID",
     "Upstream token group changed": "上流トークンのグループが変更されました",
     "The backup origin must not also be an additional allowed origin": "予備のオリジンを追加の許可済みオリジンにも指定することはできません",

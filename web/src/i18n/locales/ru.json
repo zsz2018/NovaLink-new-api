@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "Вышестоящий токен отключён или использует динамическую группу",
     "The upstream token list is incomplete": "Список вышестоящих токенов неполный",
     "Upstream monitor confirmed an empty model list": "Мониторинг подтвердил, что вышестоящий список моделей пуст",
+    "The bound upstream group is no longer available": "Привязанная вышестоящая группа больше недоступна",
     "Upstream token ID": "ID вышестоящего токена",
     "Upstream token group changed": "Группа вышестоящего токена изменилась",
     "The backup origin must not also be an additional allowed origin": "Резервный адрес не должен также входить в список дополнительных разрешённых адресов",

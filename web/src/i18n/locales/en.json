@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "The upstream token is disabled or uses a dynamic group",
     "The upstream token list is incomplete": "The upstream token list is incomplete",
     "Upstream monitor confirmed an empty model list": "Upstream monitor confirmed an empty model list",
+    "The bound upstream group is no longer available": "The bound upstream group is no longer available",
     "Upstream token ID": "Upstream token ID",
     "Upstream token group changed": "Upstream token group changed",
     "The backup origin must not also be an additional allowed origin": "The backup origin must not also be an additional allowed origin",

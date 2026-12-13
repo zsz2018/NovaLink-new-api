@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "Mã thông báo thượng nguồn đã bị vô hiệu hóa hoặc sử dụng nhóm động",
     "The upstream token list is incomplete": "Danh sách mã thông báo thượng nguồn chưa đầy đủ",
     "Upstream monitor confirmed an empty model list": "Giám sát thượng nguồn đã xác nhận danh sách mô hình trống",
+    "The bound upstream group is no longer available": "Nhóm thượng nguồn đã liên kết không còn khả dụng",
     "Upstream token ID": "ID mã thông báo thượng nguồn",
     "Upstream token group changed": "Nhóm của mã thông báo thượng nguồn đã thay đổi",
     "The backup origin must not also be an additional allowed origin": "Nguồn dự phòng không được đồng thời nằm trong danh sách nguồn bổ sung được phép",

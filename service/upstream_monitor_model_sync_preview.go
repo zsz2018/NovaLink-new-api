@@ -125,6 +125,7 @@ func PreviewMonitorModelSync(ctx context.Context, request MonitorModelSyncPrevie
 		}
 	}
 	if data.TokenGroupsComplete && token.Enabled && policy.Enabled && policy.AutoRebind && token.Group != "" && token.Group != "auto" &&
+		(!inventory.completeUsableGroups || inventory.groups[token.Group] != nil) &&
 		(policy.AllowedModels != nil || len(inventory.groups[token.Group]) > 0) {
 		preview.Group = token.Group
 	}

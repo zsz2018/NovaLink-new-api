@@ -1113,7 +1113,20 @@ describe('channel model sync', () => {
     expect(policyLine.parentElement).toHaveClass('whitespace-nowrap')
   })
 
-  test('history translates the binding conflict reason from an attention event', async () => {
+  test.each([
+    {
+      action: 'attention',
+      reason: 'A channel can only be bound to one upstream account and group',
+      translated: '一个渠道只能绑定一个上游账号及其分组',
+      statusAfter: 1,
+    },
+    {
+      action: 'paused',
+      reason: 'The bound upstream group is no longer available',
+      translated: '绑定的上游分组已不可用',
+      statusAfter: 3,
+    },
+  ] as const)('history translates the $action event reason', async (event) => {
     const translations = createInstance()
     await translations.init({
       lng: 'zhCN',
@@ -1135,10 +1148,9 @@ describe('channel model sync', () => {
           previous_group: 'group-a',
           observed_group: '',
           status_before: 1,
-          status_after: 1,
-          action: 'attention',
-          reason:
-            'A channel can only be bound to one upstream account and group',
+          status_after: event.statusAfter,
+          action: event.action,
+          reason: event.reason,
           added: [],
           removed: [],
           created_at: 1700000000,
@@ -1146,9 +1158,7 @@ describe('channel model sync', () => {
       ],
       translations
     )
-    expect(
-      await screen.findByText('一个渠道只能绑定一个上游账号及其分组')
-    ).toBeVisible()
+    expect(await screen.findByText(event.translated)).toBeVisible()
   })
 
   test('deleting an account removes its policies from the same config update', async () => {

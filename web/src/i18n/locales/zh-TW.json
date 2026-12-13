@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "上游權杖已停用或使用動態群組",
     "The upstream token list is incomplete": "上游權杖清單不完整",
     "Upstream monitor confirmed an empty model list": "上游監控已確認模型清單為空",
+    "The bound upstream group is no longer available": "綁定的上游群組已無法使用",
     "Upstream token ID": "上游權杖 ID",
     "Upstream token group changed": "上游權杖群組已變更",
     "The backup origin must not also be an additional allowed origin": "備用網址不能同時列入額外允許的來源網址",

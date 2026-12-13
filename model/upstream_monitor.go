@@ -7,16 +7,21 @@ import (
 )
 
 const (
-	ChannelStatusReasonMonitorModelSync = "Upstream monitor confirmed an empty model list"
-	ChannelStatusReasonMonitorAllowlist = "No allowed channel models are available"
+	ChannelStatusReasonMonitorModelSync        = "Upstream monitor confirmed an empty model list"
+	ChannelStatusReasonMonitorAllowlist        = "No allowed channel models are available"
+	ChannelStatusReasonMonitorGroupUnavailable = "The bound upstream group is no longer available"
 )
 
 func (channel *Channel) PausedByMonitorModelSync() bool {
 	if channel.Status != common.ChannelStatusAutoDisabled {
 		return false
 	}
-	reason := channel.GetOtherInfo()["status_reason"]
-	return reason == ChannelStatusReasonMonitorModelSync || reason == ChannelStatusReasonMonitorAllowlist
+	switch channel.GetOtherInfo()["status_reason"] {
+	case ChannelStatusReasonMonitorModelSync, ChannelStatusReasonMonitorAllowlist, ChannelStatusReasonMonitorGroupUnavailable:
+		return true
+	default:
+		return false
+	}
 }
 
 // LockMonitorSyncChannel holds the channel row through the routing and audit writes.

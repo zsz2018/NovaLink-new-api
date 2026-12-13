@@ -179,6 +179,7 @@
     "The upstream token is disabled or uses a dynamic group": "Le jeton amont est désactivé ou utilise un groupe dynamique",
     "The upstream token list is incomplete": "La liste des jetons amont est incomplète",
     "Upstream monitor confirmed an empty model list": "La surveillance amont a confirmé que la liste des modèles est vide",
+    "The bound upstream group is no longer available": "Le groupe amont associé n’est plus disponible",
     "Upstream token ID": "Identifiant du jeton amont",
     "Upstream token group changed": "Le groupe du jeton amont a changé",
     "The backup origin must not also be an additional allowed origin": "L’origine de secours ne doit pas aussi figurer parmi les origines supplémentaires autorisées",
