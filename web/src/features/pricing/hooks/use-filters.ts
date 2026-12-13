@@ -23,6 +23,7 @@ import { useDebounce } from '@/hooks/use-debounce'
 
 import {
   FILTER_ALL,
+  EXCLUDED_GROUPS,
   SORT_OPTIONS,
   QUOTA_TYPES,
   ENDPOINT_TYPES,
@@ -53,7 +54,11 @@ function normalizeViewMode(value: unknown): ViewMode {
   return VIEW_MODES.CARD
 }
 
-export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
+export function useFilters(
+  models: PricingModel[],
+  usableGroup: Record<string, { desc: string; ratio: number }>,
+  modelOrder?: ModelOrder
+) {
   const search = useSearch({ from: '/pricing/' })
   const [filterState, setFilterState] = useState<FilterState>(() => ({
     search: search.search,
@@ -72,7 +77,18 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const debouncedSearchInput = useDebounce(searchInput, 200)
   const sortBy = filterState.sort || SORT_OPTIONS.RECOMMENDED
   const vendorFilter = filterState.vendor || FILTER_ALL
-  const groupFilter = filterState.group || FILTER_ALL
+  const availableGroups = useMemo(() => {
+    const groupsWithModels = new Set(
+      models.flatMap((model) => model.enable_groups ?? [])
+    )
+    return Object.keys(usableGroup).filter(
+      (group) => groupsWithModels.has(group) && !EXCLUDED_GROUPS.includes(group)
+    )
+  }, [models, usableGroup])
+  const groupFilter =
+    filterState.group && availableGroups.includes(filterState.group)
+      ? filterState.group
+      : FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
   const endpointTypeFilter = filterState.endpointType || ENDPOINT_TYPES.ALL
   const tagFilter = filterState.tag || FILTER_ALL
@@ -226,6 +242,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,
+    availableGroups,
     filteredModels,
     hasActiveFilters,
     activeFilterCount,

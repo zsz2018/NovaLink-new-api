@@ -42,6 +42,9 @@ func ApplyMonitorRepricingBatch(ctx context.Context, run func(*gorm.DB, []Monito
 		if err != nil {
 			return err
 		}
+		if err := lockTokenGroupPrices(tx); err != nil {
+			return err
+		}
 		keys := append([]string{monitorGroupRatioOption, monitorAlternateGroupRatioOption, "GroupGroupRatio", "group_ratio_setting.group_group_ratio"}, modelPricingOptionKeys...)
 		var options []Option
 		if err := lockForUpdate(tx).Where(commonKeyCol+" IN ?", keys).Order(commonKeyCol).Find(&options).Error; err != nil {
@@ -65,6 +68,7 @@ func ApplyMonitorRepricingBatch(ctx context.Context, run func(*gorm.DB, []Monito
 		if ratios == nil {
 			ratios = ratio_setting.GetGroupRatioCopy()
 		}
+		oldRatios := maps.Clone(ratios)
 		events, err := run(tx, jobs, stored, ratios, ambiguous)
 		if err != nil {
 			return err
@@ -83,6 +87,15 @@ func ApplyMonitorRepricingBatch(ctx context.Context, run func(*gorm.DB, []Monito
 			}
 		}
 		if changed {
+			oldRates, err := readTokenGroupRates(tx)
+			if err != nil {
+				return err
+			}
+			oldRates.base = oldRatios
+			newRates := tokenGroupRates{base: ratios, special: oldRates.special}
+			if err := accountTokenGroupPriceChanges(tx, oldRates, newRates); err != nil {
+				return err
+			}
 			encoded, err := common.Marshal(ratios)
 			if err != nil {
 				return err

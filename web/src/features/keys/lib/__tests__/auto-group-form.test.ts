@@ -209,3 +209,25 @@ describe('API key user quota query form mapping', () => {
     }
   )
 })
+
+test('round-trips stored reset settings without submitting the cycle balance or deadline', () => {
+  const stored = apiKeySchema.parse({
+    ...baseApiKey,
+    quota_reset_amount: 250_000,
+    quota_reset_interval: 3,
+    quota_reset_unit: 'month',
+    quota_cycle_remaining: 125_000,
+    quota_reset_at: 1_800_000_000,
+  })
+  const form = transformApiKeyToFormDefaults(stored)
+  expect(form.quota_reset_enabled).toBe(true)
+  const payload = transformFormDataToPayload(form)
+  expect(payload).toMatchObject({
+    unlimited_quota: true,
+    quota_reset_amount: 250_000,
+    quota_reset_interval: 3,
+    quota_reset_unit: 'month',
+  })
+  expect(payload).not.toHaveProperty('quota_cycle_remaining')
+  expect(payload).not.toHaveProperty('quota_reset_at')
+})

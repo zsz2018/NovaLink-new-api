@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -36,7 +37,27 @@ type tokenRequest struct {
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
-	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	AllowUserQuotaQuery *bool   `json:"allow_user_quota_query"`
+	QuotaResetAmount    *int    `json:"quota_reset_amount"`
+	QuotaResetInterval  *int    `json:"quota_reset_interval"`
+	QuotaResetUnit      *string `json:"quota_reset_unit"`
+}
+
+// Quota reset settings are an optional group of fields on legacy API clients.
+func (request tokenRequest) configureQuotaCycle(token, previous *model.Token) error {
+	if request.QuotaResetAmount != nil {
+		token.QuotaResetAmount = *request.QuotaResetAmount
+	}
+	if request.QuotaResetInterval != nil {
+		token.QuotaResetInterval = *request.QuotaResetInterval
+	}
+	if request.QuotaResetUnit != nil {
+		token.QuotaResetUnit = *request.QuotaResetUnit
+	}
+	if !token.UnlimitedQuota && request.QuotaResetAmount == nil && request.QuotaResetInterval == nil && request.QuotaResetUnit == nil {
+		token.QuotaResetAmount, token.QuotaResetInterval, token.QuotaResetUnit = 0, 0, ""
+	}
+	return token.ConfigureQuotaCycle(previous, time.Now())
 }
 
 type tokenResponse struct {
@@ -59,6 +80,7 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 		return nil
 	}
 	maskedToken := *token
+	maskedToken.ProjectQuotaCycle(time.Now())
 	maskedToken.Key = token.GetMaskedKey()
 	autoGroups, err := token.GetAutoGroups()
 	if err != nil {
@@ -364,6 +386,10 @@ func AddToken(c *gin.Context) {
 		AutoGroups:         token.AutoGroups,
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
+	if err := request.configureQuotaCycle(&cleanToken, nil); err != nil {
+		common.ApiErrorT(c, "Invalid API key quota reset settings.")
+		return
+	}
 	err = cleanToken.Insert()
 	if err != nil {
 		common.ApiError(c, err)
@@ -432,7 +458,15 @@ func UpdateToken(c *gin.Context) {
 	}
 	params["name"] = cleanToken.Name
 	previous := *cleanToken
-	if token.Status == common.TokenStatusEnabled {
+	if statusOnly != "" && token.Status != common.TokenStatusEnabled && token.Status != common.TokenStatusDisabled {
+		common.ApiErrorT(c, "Invalid API key status.")
+		return
+	}
+	if statusOnly != "" && token.Status == common.TokenStatusEnabled {
+		if cleanToken.PricePauseTo != nil {
+			common.ApiErrorT(c, "Accept the new group price before enabling this API key.")
+			return
+		}
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
 			return
@@ -466,8 +500,12 @@ func UpdateToken(c *gin.Context) {
 				return
 			}
 		}
+		if err := request.configureQuotaCycle(cleanToken, &previous); err != nil {
+			common.ApiErrorT(c, "Invalid API key quota reset settings.")
+			return
+		}
 	}
-	err = cleanToken.Update()
+	err = cleanToken.SaveConfiguration(previous, statusOnly != "")
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -493,6 +531,9 @@ func UpdateToken(c *gin.Context) {
 			{"group", previous.Group != cleanToken.Group},
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
+			{"quota_reset_amount", previous.QuotaResetAmount != cleanToken.QuotaResetAmount},
+			{"quota_reset_interval", previous.QuotaResetInterval != cleanToken.QuotaResetInterval},
+			{"quota_reset_unit", previous.QuotaResetUnit != cleanToken.QuotaResetUnit},
 		} {
 			if field.changed {
 				changedFields = append(changedFields, field.name)
@@ -506,6 +547,32 @@ func UpdateToken(c *gin.Context) {
 		"message": "",
 		"data":    buildMaskedTokenResponse(cleanToken),
 	})
+}
+
+func AcceptTokenGroupPrice(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Token ID or user ID is empty")
+		return
+	}
+	var request struct {
+		Version       int64    `json:"version" binding:"required,gt=0"`
+		PreviousRatio *float64 `json:"previous_ratio" binding:"required"`
+		Ratio         *float64 `json:"ratio" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	token, err := model.AcceptTokenGroupPrice(id, c.GetInt("id"), request.Version, *request.PreviousRatio, *request.Ratio)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	params := tokenAuditParams(c)
+	params["id"], params["previous_ratio"], params["ratio"] = id, *request.PreviousRatio, *request.Ratio
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
+	common.ApiSuccess(c, buildMaskedTokenResponse(token))
 }
 
 type TokenBatch struct {

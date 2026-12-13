@@ -15,10 +15,11 @@ import (
 type syncWalletIntent struct {
 	userID, actual, tokenID, tokenDelta int
 	operationKey                        string
+	cycleGeneration                     int64
 }
 
 func (intent syncWalletIntent) stage(ctx context.Context) error {
-	return model.StageSyncWalletSettlementContext(ctx, intent.userID, intent.operationKey, intent.actual, intent.tokenID, intent.tokenDelta)
+	return model.StageSyncWalletSettlementContext(ctx, intent.userID, intent.operationKey, intent.actual, intent.tokenID, intent.tokenDelta, intent.cycleGeneration)
 }
 
 var unstagedWalletSettlements = newWalletIntentQueue(4096)

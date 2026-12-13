@@ -96,8 +96,8 @@ func (w *WalletFunding) settleActual(actual int) error {
 	return refundWithRetry(func() error { return model.SettleWalletUsage(w.userId, w.usageKey, actual) })
 }
 
-func (w *WalletFunding) settleSyncActual(actual, tokenID, tokenDelta int) error {
-	intent := syncWalletIntent{userID: w.userId, operationKey: w.usageKey, actual: actual, tokenID: tokenID, tokenDelta: tokenDelta}
+func (w *WalletFunding) settleSyncActual(actual, tokenID, tokenDelta int, cycleGeneration int64) error {
+	intent := syncWalletIntent{userID: w.userId, operationKey: w.usageKey, actual: actual, tokenID: tokenID, tokenDelta: tokenDelta, cycleGeneration: cycleGeneration}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := refundWithRetry(func() error { return intent.stage(ctx) }); err != nil {

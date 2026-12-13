@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -32,6 +33,7 @@ type Midjourney struct {
 	Properties  string `json:"properties"`
 
 	TokenId              int    `json:"-" gorm:"default:0"`
+	TokenCycleGeneration int64  `json:"-" gorm:"default:0"`
 	BillingChannelId     int    `json:"-" gorm:"default:0"`
 	WalletUsageKey       string `json:"-" gorm:"type:varchar(128)"`
 	WalletTerminalStatus string `json:"-" gorm:"type:varchar(20)"`
@@ -242,6 +244,9 @@ func (m *Midjourney) FinishWalletSettlement(ctx context.Context) (bool, error) {
 		}
 		won = true
 		var err error
+		if err := adjustTokenQuotaCycleWithTx(tx, m.UserId, m.TokenId, m.TokenCycleGeneration, delta, time.Now().Unix()); err != nil {
+			return err
+		}
 		cachePending, err = applyTaskWalletTokenDeltaWithTx(tx, m.UserId, m.TokenId, delta, m.WalletUsageKey)
 		return err
 	})

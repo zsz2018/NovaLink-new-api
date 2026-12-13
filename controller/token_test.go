@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -107,7 +108,7 @@ func openTokenControllerTestDB(t *testing.T) *gorm.DB {
 func migrateTokenControllerTestDB(t *testing.T, db *gorm.DB) {
 	t.Helper()
 
-	if err := db.AutoMigrate(&model.Token{}); err != nil {
+	if err := db.AutoMigrate(&model.Token{}, &model.Option{}); err != nil {
 		t.Fatalf("failed to migrate token table: %v", err)
 	}
 }
@@ -736,7 +737,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				db, _ := newAuditTestDatabase(t, database.name, dsn)
 				model.DB = db
 				common.SetDatabaseTypes(database.typ, database.typ)
-				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}, &model.Option{}))
 				// Initialize production column quoting as well as the existing audit table.
 				require.NoError(t, model.InitLogDB())
 				if separateLog {
@@ -1019,4 +1020,83 @@ func verifyAPITokenAudit(t *testing.T) {
 		require.NoError(t, model.DB.Model(&model.Token{}).Where("name = ?", "audit-down").Count(&count).Error)
 		assert.EqualValues(t, 1, count)
 	})
+}
+
+func TestTokenGroupPriceAcceptance(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var db *gorm.DB
+			if dialect == "sqlite" {
+				db = setupTokenControllerTestDB(t)
+			} else {
+				dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+				if dsn == "" {
+					t.Skip("test DSN not configured")
+				}
+				var managed *bool
+				db, managed = openTokenControllerExternalDB(t, dialect, dsn)
+				*managed = true
+			}
+			tables := []any{&model.Token{}, &model.Option{}, &model.User{}, &model.SystemTask{}}
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(tables...))
+			}
+			if dialect != "sqlite" {
+				t.Cleanup(func() {
+					require.NoError(t, db.Migrator().DropTable(&model.SystemTask{}, &model.User{}, &model.Option{}))
+				})
+			}
+			oldRatios := ratio_setting.GroupRatio2JSONString()
+			oldOptions := common.OptionMap
+			common.OptionMap = make(map[string]string)
+			t.Cleanup(func() {
+				common.OptionMap = oldOptions
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatios))
+			})
+			require.NoError(t, db.Create(&model.User{Id: 1, Username: "price-owner", Password: "unused", Group: "default", AffCode: "pa01"}).Error)
+			require.NoError(t, db.Create(&model.User{Id: 2, Username: "other-owner", Password: "unused", Group: "default", AffCode: "pa02"}).Error)
+			require.NoError(t, model.UpdateOption("GroupRatio", `{"default":0.123,"other":1}`))
+			active := seedToken(t, db, 1, "active", "pending-active-key")
+			manual := seedToken(t, db, 1, "manual", "pending-manual-key")
+			require.NoError(t, db.Model(manual).Update("status", common.TokenStatusDisabled).Error)
+			multi := seedToken(t, db, 1, "multi", "multi-group-key")
+			require.NoError(t, db.Model(multi).Updates(map[string]any{"group": "auto", "auto_groups": `["default","other"]`}).Error)
+			require.NoError(t, model.UpdateOption("GroupRatio", `{"default":0.2,"other":1}`))
+			require.NoError(t, db.First(active, active.Id).Error)
+			require.NotNil(t, active.PricePauseFrom)
+			require.NotNil(t, active.PricePauseTo)
+			assert.Equal(t, 0.123, *active.PricePauseFrom)
+			assert.Equal(t, 0.2, *active.PricePauseTo)
+			assert.Equal(t, common.TokenStatusPricePaused, active.Status)
+			require.NoError(t, db.First(multi, multi.Id).Error)
+			assert.Nil(t, multi.PricePauseTo)
+			toggle, recorder := newAuthenticatedContext(t, http.MethodPut, "/api/token/?status_only=true", map[string]any{"id": active.Id, "status": common.TokenStatusEnabled}, 1)
+			UpdateToken(toggle)
+			assert.False(t, decodeAPIResponse(t, recorder).Success)
+			accept := func(key *model.Token, owner int, version int64, ratio float64) bool {
+				ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/accept_group_price", map[string]any{"version": version, "previous_ratio": 0.123, "ratio": ratio}, owner)
+				ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(key.Id)}}
+				AcceptTokenGroupPrice(ctx)
+				return decodeAPIResponse(t, recorder).Success
+			}
+			assert.False(t, accept(active, 2, active.PricePauseVersion, 0.2))
+			require.NoError(t, model.UpdateOption("GroupRatio", `{"default":0.3,"other":1}`))
+			assert.False(t, accept(active, 1, active.PricePauseVersion, 0.2))
+			require.NoError(t, db.First(active, active.Id).Error)
+			require.NoError(t, db.First(manual, manual.Id).Error)
+			activeVersion := active.PricePauseVersion
+			require.True(t, accept(active, 1, activeVersion, 0.3))
+			assert.False(t, accept(active, 1, activeVersion, 0.3))
+			require.True(t, accept(manual, 1, manual.PricePauseVersion, 0.3))
+			// Read fresh structs so SQL NULL values can't retain previous pointers.
+			current, err := model.GetTokenByIds(active.Id, 1)
+			require.NoError(t, err)
+			assert.Equal(t, common.TokenStatusEnabled, current.Status)
+			assert.Nil(t, current.PricePauseTo)
+			current, err = model.GetTokenByIds(manual.Id, 1)
+			require.NoError(t, err)
+			assert.Equal(t, common.TokenStatusDisabled, current.Status)
+			assert.Nil(t, current.PricePauseTo)
+		})
+	}
 }

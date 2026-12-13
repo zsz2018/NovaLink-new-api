@@ -346,7 +346,13 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
     </I18nextProvider>
   )
   await screen.findByText(currentKey.name)
-  return { post, put }
+  return {
+    post,
+    put,
+    replaceKey: (changes: Partial<ApiKey>) => {
+      currentKey = { ...currentKey, ...changes }
+    },
+  }
 }
 
 it('shows only the first three selected presets in JSON order and opens a plain link without fetching the key', async () => {
@@ -552,4 +558,136 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   details = await screen.findByRole('dialog')
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
+})
+
+it.each(['USD', 'TOKENS'] as const)(
+  'shows the cycle balance and cap in USD with the site set to %s',
+  async (quotaDisplayType) => {
+    useSystemConfigStore.getState().setConfig({
+      currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType },
+    })
+    renderQuota({
+      ...key,
+      unlimited_quota: true,
+      quota_reset_amount: 20_000_000,
+      quota_cycle_remaining: 10_000_000,
+      quota_reset_at: Date.UTC(2026, 11, 14, 16) / 1000,
+      quota_reset_unit: 'day',
+      quota_reset_interval: 2,
+    })
+    const quota = screen.getByRole('button', {
+      name: /Remaining 20; Remaining percentage 50%; Used amount 120/,
+    })
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '50'
+    )
+    await userEvent.click(quota)
+    const details = await screen.findByRole('dialog')
+    expect(details).toHaveTextContent('Quota ($)')
+    expect(details).toHaveTextContent('Quota every two days40')
+    expect(details).toHaveTextContent('Next reset (UTC+8)')
+    expect(details).toHaveTextContent('00:00')
+    expect(details).not.toHaveTextContent('Current total quota')
+  }
+)
+
+it.each([
+  {
+    status: 5,
+    currentLabel: 'Paused',
+    nextStatus: 1,
+    nextLabel: 'Enabled',
+    mobile: false,
+  },
+  {
+    status: 2,
+    currentLabel: 'Disabled',
+    nextStatus: 2,
+    nextLabel: 'Disabled',
+    mobile: true,
+  },
+])(
+  'accepts an inline offer from $currentLabel and keeps the server-returned $nextLabel state',
+  async ({ status, currentLabel, nextStatus, nextLabel, mobile }) => {
+    if (mobile) {
+      const matchMedia = window.matchMedia
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query.includes('max-width'),
+      }))
+    }
+    const { post, put, replaceKey } = await renderKeysPage(status, {
+      price_pause_from: 0,
+      price_pause_to: 1.125,
+      price_pause_version: 7,
+    })
+    post.mockImplementation(async () => {
+      replaceKey({
+        status: nextStatus,
+        price_pause_from: undefined,
+        price_pause_to: undefined,
+        price_pause_version: undefined,
+      })
+      return { data: { success: true } }
+    })
+    expect(screen.getByText(currentLabel)).toBeVisible()
+    expect(screen.getByText('Price increase: 0 → 1.125')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Enable' })
+    ).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Accept new price' })
+    act(() => button.focus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(button).not.toBeInTheDocument())
+    expect(post).toHaveBeenCalledWith('/api/token/7/accept_group_price', {
+      previous_ratio: 0,
+      ratio: 1.125,
+      version: 7,
+    })
+    expect(put).not.toHaveBeenCalled()
+    expect(screen.getByText(nextLabel)).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  }
+)
+
+it('refreshes a rejected price offer and leaves the updated offer for another explicit acceptance', async () => {
+  const { post, replaceKey } = await renderKeysPage(5, {
+    price_pause_from: 1,
+    price_pause_to: 2,
+    price_pause_version: 4,
+  })
+  const message =
+    'Group pricing changed again. Review the latest price before accepting.'
+  post.mockImplementation(async () => {
+    replaceKey({ price_pause_to: 1, price_pause_version: 5 })
+    return { data: { success: false, message } }
+  })
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Accept new price' })
+  )
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(await screen.findByText('Price change: 1 → 1')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Accept new price' })
+    ).toBeEnabled()
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('can manually disable a price-paused key without accepting its offer', async () => {
+  const { post, put } = await renderKeysPage(5, {
+    price_pause_from: 1,
+    price_pause_to: 2,
+    price_pause_version: 4,
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Disable' }))
+  expect(await screen.findByText('Disabled')).toBeVisible()
+  expect(put).toHaveBeenCalledWith('/api/token/?status_only=true', {
+    id: 7,
+    status: 2,
+  })
+  expect(screen.getByRole('button', { name: 'Accept new price' })).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
 })

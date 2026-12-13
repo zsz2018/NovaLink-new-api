@@ -31,9 +31,20 @@ type Token struct {
 	AutoGroups         string         `json:"-" gorm:"type:text"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
-	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
-	CacheExpiresAt      int64  `json:"-" gorm:"-"`
-	CacheMAC            string `json:"-" gorm:"-"`
+	AllowUserQuotaQuery  bool     `json:"allow_user_quota_query"`
+	PricePauseGroup      string   `json:"-"`
+	PricePauseFrom       *float64 `json:"price_pause_from,omitempty"`
+	PricePauseTo         *float64 `json:"price_pause_to,omitempty"`
+	PricePauseVersion    int64    `json:"price_pause_version,omitempty" gorm:"default:0;not null"`
+	QuotaResetAmount     int      `json:"quota_reset_amount" gorm:"default:0;not null"`
+	QuotaResetInterval   int      `json:"quota_reset_interval" gorm:"default:0;not null"`
+	QuotaResetUnit       string   `json:"quota_reset_unit" gorm:"default:'';not null"`
+	QuotaResetAt         int64    `json:"quota_reset_at" gorm:"default:0;not null"`
+	QuotaResetAnchor     int64    `json:"-" gorm:"default:0;not null"`
+	QuotaCycleGeneration int64    `json:"-" gorm:"default:0;not null"`
+	QuotaCycleRemaining  int      `json:"quota_cycle_remaining" gorm:"default:0;not null"`
+	CacheExpiresAt       int64    `json:"-" gorm:"-"`
+	CacheMAC             string   `json:"-" gorm:"-"`
 }
 
 func (token *Token) GetAutoGroups() ([]string, error) {
@@ -227,9 +238,7 @@ func ValidateUserToken(key string) (token *Token, err error) {
 	}
 	token, err = GetTokenByKey(key, false)
 	if err == nil {
-		if token.Status == common.TokenStatusExhausted ||
-			token.Status == common.TokenStatusExpired ||
-			token.Status != common.TokenStatusEnabled {
+		if token.Status != common.TokenStatusEnabled || token.PricePauseTo != nil {
 			return token, ErrTokenInvalid
 		}
 		if token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp() {
@@ -286,6 +295,12 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		// Try Redis first
 		token, err := cacheGetTokenByKey(key)
 		if err == nil {
+			// Price pauses commit in SQL, independently of Redis.
+			var state Token
+			if err := DB.Select("id", "status", "price_pause_to").Take(&state, token.Id).Error; err != nil {
+				return nil, err
+			}
+			token.Status, token.PricePauseTo = state.Status, state.PricePauseTo
 			return token, nil
 		}
 		// Don't return error - fall through to DB
@@ -316,9 +331,58 @@ func (token *Token) Update() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	return DB.Model(token).Select("name", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query").Updates(token).Error
+}
+
+// SaveConfiguration serializes changes to group association and status with repricing.
+func (token *Token) SaveConfiguration(previous Token, statusOnly bool) error {
+	if err := invalidateTokenCacheForMutation(token.Key); err != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", err.Error()))
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTokenGroupPrices(tx); err != nil {
+			return err
+		}
+		var current Token
+		if err := lockForUpdate(tx).First(&current, "id = ? AND user_id = ?", token.Id, token.UserId).Error; err != nil {
+			return err
+		}
+		if current.Status != previous.Status || current.PricePauseVersion != previous.PricePauseVersion ||
+			(current.PricePauseTo == nil) != (previous.PricePauseTo == nil) || current.Group != previous.Group || current.AutoGroups != previous.AutoGroups {
+			return common.NewMessage("Group pricing changed again. Review the latest price before accepting.")
+		}
+		columns := []string{"status"}
+		if !statusOnly {
+			if current.QuotaResetAmount != previous.QuotaResetAmount || current.QuotaResetInterval != previous.QuotaResetInterval || current.QuotaResetUnit != previous.QuotaResetUnit {
+				return common.NewMessage("Invalid API key quota reset settings.")
+			}
+			columns = append(columns, "name", "expired_time", "remain_quota", "unlimited_quota", "model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups", "allow_user_quota_query")
+			if token.QuotaCycleGeneration != previous.QuotaCycleGeneration {
+				if current.QuotaCycleGeneration != previous.QuotaCycleGeneration {
+					return common.NewMessage("Invalid API key quota reset settings.")
+				}
+				columns = append(columns, "quota_reset_amount", "quota_reset_interval", "quota_reset_unit", "quota_reset_at", "quota_reset_anchor", "quota_cycle_generation", "quota_cycle_remaining")
+			} else {
+				token.QuotaCycleRemaining, token.QuotaResetAt = current.QuotaCycleRemaining, current.QuotaResetAt
+			}
+			if current.PricePauseTo != nil && (token.Group != current.Group || token.AutoGroups != current.AutoGroups) {
+				var owner User
+				if err := tx.Select("group").First(&owner, token.UserId).Error; err != nil {
+					return err
+				}
+				if token.singlePriceGroup(owner.Group) != current.PricePauseGroup {
+					token.PricePauseFrom, token.PricePauseTo, token.PricePauseGroup = nil, nil, ""
+					columns = append(columns, "price_pause_from", "price_pause_to", "price_pause_group")
+					if token.Status == common.TokenStatusPricePaused {
+						token.Status = common.TokenStatusDisabled
+					}
+				}
+			}
+		}
+		return tx.Model(token).Select(columns).Updates(token).Error
+	})
 }
 
 func (token *Token) SelectUpdate() (err error) {
@@ -326,7 +390,7 @@ func (token *Token) SelectUpdate() (err error) {
 		common.SysLog(common.LogText("failed to invalidate token cache before status update: %s", cacheErr.Error()))
 	}
 	// This can update zero values
-	return DB.Model(token).Select("accessed_time", "status").Updates(token).Error
+	return DB.Model(token).Where("price_pause_to IS NULL AND status != ?", common.TokenStatusPricePaused).Select("accessed_time", "status").Updates(token).Error
 }
 
 func (token *Token) Delete() (err error) {

@@ -52,6 +52,7 @@ import {
   ERROR_MESSAGES,
 } from '../constants'
 import type { ApiKey } from '../types'
+import { ApiKeyNameCell } from './api-key-name-cell'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -153,11 +154,7 @@ function ApiKeysMobileList({
             )}
           >
             <div className='flex items-start justify-between gap-3'>
-              <div className='min-w-0'>
-                <div className='text-sm leading-5 font-semibold break-words'>
-                  {apiKey.name}
-                </div>
-              </div>
+              <ApiKeyNameCell apiKey={apiKey} />
               {statusConfig && (
                 <StatusBadge
                   label={t(statusConfig.label)}

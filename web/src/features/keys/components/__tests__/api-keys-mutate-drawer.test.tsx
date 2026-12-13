@@ -28,6 +28,10 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { StatusData } from '@/lib/status-query'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import type { ApiKey } from '../../types'
 
@@ -73,9 +77,21 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
           data: {
             success: true,
             data: {
-              auto: { desc: 'Automatic routing', ratio: 'auto' },
-              default: { desc: 'Standard access', ratio: 1 },
-              vip: { desc: 'Priority access', ratio: 2 },
+              auto: {
+                desc: 'Automatic routing',
+                ratio: 'auto',
+                has_available_models: true,
+              },
+              default: {
+                desc: 'Standard access',
+                ratio: 1,
+                has_available_models: true,
+              },
+              vip: {
+                desc: 'Priority access',
+                ratio: 2,
+                has_available_models: true,
+              },
             },
           },
         }
@@ -127,13 +143,21 @@ async function renderCreateDrawer(status: StatusData = {}): Promise<void> {
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
-    ['user-groups'],
+    ['api-key-group-options'],
     {
       success: true,
       data: {
-        auto: { desc: 'Automatic routing', ratio: 'auto' },
-        default: { desc: 'Standard access', ratio: 1 },
-        vip: { desc: 'Priority access', ratio: 2 },
+        auto: {
+          desc: 'Automatic routing',
+          ratio: 'auto',
+          has_available_models: true,
+        },
+        default: {
+          desc: 'Standard access',
+          ratio: 1,
+          has_available_models: true,
+        },
+        vip: { desc: 'Priority access', ratio: 2, has_available_models: true },
       },
     },
     { updatedAt: freshAt }
@@ -225,6 +249,9 @@ function selectComboboxOption(
 afterEach(() => {
   apiClient.get = originalGet
   apiClient.post = originalPost
+  useSystemConfigStore
+    .getState()
+    .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
   localStorage.clear()
   if (renderedDrawer) {
     renderedDrawer.queryClient.clear()
@@ -307,6 +334,117 @@ describe('API keys mutate drawer Auto group integration', () => {
     expect(createdPayloads[0]?.auto_groups).toEqual(['vip'])
   })
 })
+
+test.each(['paused', '', 'auto'])(
+  'editing a key with saved group "%s" preserves it without offering unavailable options',
+  async (savedGroup) => {
+    installApiFixtures([])
+    const get = apiClient.get
+    const updatedPayloads: unknown[] = []
+    const row: ApiKey = {
+      id: 42,
+      name: 'saved key',
+      status: 1,
+      key: '',
+      group: savedGroup,
+      created_time: 0,
+      accessed_time: 0,
+      expired_time: -1,
+      remain_quota: 0,
+      used_quota: 0,
+      unlimited_quota: true,
+      model_limits_enabled: false,
+      model_limits: '',
+      allow_ips: '',
+      allow_user_quota_query: true,
+      auto_groups: savedGroup === 'auto' ? ['paused'] : [],
+      cross_group_retry: savedGroup === 'auto',
+    }
+    apiClient.get = async (url, config) => {
+      if (url === '/api/token/42') {
+        return { data: { success: true, data: row } }
+      }
+      if (url.startsWith('/api/user/self/groups')) {
+        return {
+          data: {
+            success: true,
+            data: {
+              default: {
+                desc: 'Standard access',
+                ratio: 1,
+                has_available_models: true,
+              },
+              paused: {
+                desc: 'Paused access',
+                ratio: 2,
+                has_available_models: false,
+              },
+              auto: {
+                desc: 'Automatic routing',
+                ratio: 'auto',
+                has_available_models: false,
+              },
+            },
+          },
+        }
+      }
+      return get(url, config)
+    }
+    const put = vi.spyOn(api, 'put').mockImplementation(async (_url, data) => {
+      updatedPayloads.push(data)
+      return { data: { success: true, data: row } }
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <I18nextProvider i18n={i18n}>
+            <ApiKeysProvider>
+              <ApiKeysMutateDrawer
+                open
+                onOpenChange={vi.fn()}
+                currentRow={row}
+              />
+            </ApiKeysProvider>
+          </I18nextProvider>
+        </QueryClientProvider>
+      )
+      await waitFor(() =>
+        expect(findButton('Save changes', true)).toBeEnabled()
+      )
+      const trigger = getControlByLabel('Group')
+      expect(trigger).toHaveTextContent(savedGroup || 'Select a group')
+      fireEvent.click(trigger)
+      expect(
+        screen.getByRole('option', { name: /Standard access/ })
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole('option', {
+          name: /Paused access|Automatic routing/,
+        })
+      ).not.toBeInTheDocument()
+      fireEvent.keyDown(screen.getByPlaceholderText('Search...'), {
+        key: 'Escape',
+      })
+
+      changeInput(getControlByLabel('Name'), 'renamed key')
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() => expect(updatedPayloads).toHaveLength(1))
+      expect(updatedPayloads[0]).toMatchObject({
+        name: 'renamed key',
+        group: savedGroup,
+        auto_groups: row.auto_groups,
+        cross_group_retry: row.cross_group_retry,
+      })
+    } finally {
+      put.mockRestore()
+    }
+  }
+)
 
 describe('API key creation results', () => {
   test('keeps other routes in the dropdown and copies only the selected URL', async () => {
@@ -572,5 +710,119 @@ describe('API keys mutate drawer user quota query switch', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
+  })
+})
+
+describe('API key periodic quota reset', () => {
+  test('only shows reset controls with Unlimited selected and sends an explicit disabled configuration', async () => {
+    const payloads: Array<Record<string, unknown>> = []
+    installApiFixtures(payloads)
+    await renderCreateDrawer()
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'capped key')
+    await user.click(
+      screen.getByRole('switch', { name: 'Periodic quota reset' })
+    )
+    expect(
+      screen.getByRole('spinbutton', { name: 'Period count' })
+    ).toBeVisible()
+    await user.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+    expect(
+      screen.queryByRole('switch', { name: 'Periodic quota reset' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('spinbutton', { name: 'Period count' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(payloads[0]).toMatchObject({
+        unlimited_quota: false,
+        quota_reset_amount: 0,
+        quota_reset_interval: 0,
+        quota_reset_unit: '',
+      })
+    )
+  })
+
+  test('saves a decimal CNY amount and the selected period as internal quota', async () => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7,
+      },
+    })
+    const payloads: Array<Record<string, unknown>> = []
+    installApiFixtures(payloads)
+    await renderCreateDrawer()
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'period key')
+    await user.click(
+      screen.getByRole('switch', { name: 'Periodic quota reset' })
+    )
+    const fields = screen.getByRole('group', { name: 'Periodic quota reset' })
+    expect(fields).toHaveClass('grid-cols-3')
+    expect(
+      within(fields).getByRole('combobox', { name: 'Period unit' })
+    ).toBeVisible()
+    expect(
+      within(fields).getByRole('spinbutton', {
+        name: 'Quota within period (CNY)',
+      })
+    ).toBeVisible()
+    expect(
+      screen.queryByText('Set the amount available each period.')
+    ).not.toBeInTheDocument()
+    const count = within(fields).getByRole('spinbutton', {
+      name: 'Period count',
+    })
+    await user.clear(count)
+    await user.type(count, '2')
+    const unit = screen.getByRole('combobox', { name: 'Period unit' })
+    expect(
+      within(unit)
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    ).toEqual(['Day', 'Week', 'Month', 'Quarter', 'Year'])
+    await user.selectOptions(unit, 'quarter')
+    await user.type(
+      screen.getByRole('spinbutton', { name: 'Quota within period (CNY)' }),
+      '12.34'
+    )
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(payloads[0]).toMatchObject({
+        unlimited_quota: true,
+        quota_reset_amount: 881429,
+        quota_reset_interval: 2,
+        quota_reset_unit: 'quarter',
+      })
+    )
+    expect(payloads[0]).not.toHaveProperty('quota_reset_at')
+  })
+
+  test('marks invalid period counts and nonpositive amounts without submitting', async () => {
+    const payloads: Array<Record<string, unknown>> = []
+    installApiFixtures(payloads)
+    await renderCreateDrawer()
+    const user = userEvent.setup()
+    await user.type(
+      screen.getByRole('textbox', { name: 'Name' }),
+      'invalid reset'
+    )
+    await user.click(
+      screen.getByRole('switch', { name: 'Periodic quota reset' })
+    )
+    const count = screen.getByRole('spinbutton', { name: 'Period count' })
+    const amount = screen.getByRole('spinbutton', {
+      name: 'Quota within period (USD)',
+    })
+    await user.clear(count)
+    await user.type(count, '367')
+    await user.type(amount, '0')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(count).toHaveAttribute('aria-invalid', 'true'))
+    expect(amount).toHaveAttribute('aria-invalid', 'true')
+    expect(payloads).toHaveLength(0)
   })
 })

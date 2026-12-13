@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -73,7 +75,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		// Once actual usage is known, a failed intent acknowledgment might
 		// still follow a commit. Do not turn settlement into a local refund.
 		s.settlementRequested, s.actualQuota = true, actualQuota
-		err := wallet.settleSyncActual(actualQuota, tokenID, tokenDelta)
+		err := wallet.settleSyncActual(actualQuota, tokenID, tokenDelta, s.relayInfo.TokenQuotaCycleGeneration)
 		if err == nil {
 			s.fundingSettled, s.settled = true, true
 		}
@@ -101,6 +103,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		} else {
 			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
 		}
+		tokenErr = errors.Join(tokenErr, model.AdjustTokenQuotaCycle(context.Background(), s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenQuotaCycleGeneration, actualQuota-s.tokenConsumed))
 		if tokenErr != nil {
 			// 资金来源已提交，令牌调整失败只能记录日志；标记 settled 防止 Refund 误退资金
 			common.SysLog(common.LogText("error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s",
@@ -151,6 +154,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			}
 		}
 		// 2) 退还令牌额度
+		s.releaseCycleQuota(tokenConsumed)
 		if tokenConsumed > 0 && !isPlayground {
 			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenConsumed); err != nil {
 				common.SysLog(common.LogText("error refunding token quota: %s", err.Error()))
@@ -217,11 +221,19 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 		return nil
 	}
 
+	if generation := s.relayInfo.TokenQuotaCycleGeneration; generation > 0 {
+		if _, err := model.ReserveTokenQuotaCycle(context.Background(), s.relayInfo.UserId, s.relayInfo.TokenId, generation, delta, time.Now()); err != nil {
+			return tokenQuotaAdmissionError(s.lang, err)
+		}
+		requireAvailableQuota = true
+	}
 	if err := s.reserveFunding(delta, requireAvailableQuota); err != nil {
+		s.releaseCycleQuota(delta)
 		return err
 	}
 	if err := s.reserveToken(delta); err != nil {
 		s.rollbackFundingReserve(delta)
+		s.releaseCycleQuota(delta)
 		return err
 	}
 
@@ -245,7 +257,16 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	effectiveQuota := quota
 
 	// ---- 信任额度旁路 ----
-	if s.shouldTrust(c) {
+	var generation int64
+	if s.relayInfo.APIKeyQuotaAdmission && !s.relayInfo.IsPlayground {
+		var err error
+		generation, err = model.ReserveTokenQuotaCycle(c.Request.Context(), s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenQuotaCycleGeneration, quota, time.Now())
+		if err != nil {
+			return tokenQuotaAdmissionError(i18n.StatedLang(c), err)
+		}
+	}
+	s.relayInfo.TokenQuotaCycleGeneration = generation
+	if generation == 0 && s.shouldTrust(c) {
 		s.trusted = true
 		effectiveQuota = 0
 		logger.LogInfo(c, common.LogText("user %d has enough quota, trusted without pre-consume (funding=%s)", s.relayInfo.UserId, s.funding.Source()))
@@ -256,7 +277,8 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	// ---- 1) 预扣令牌额度 ----
 	if effectiveQuota > 0 {
 		if err := PreConsumeTokenQuota(s.relayInfo, effectiveQuota); err != nil {
-			return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+			s.releaseCycleQuota(effectiveQuota)
+			return tokenQuotaAdmissionError(i18n.StatedLang(c), err)
 		}
 		s.tokenConsumed = effectiveQuota
 	}
@@ -269,6 +291,8 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 				common.SysError(common.LogText("error canceling failed wallet reservation: %s", cancelErr.Error()))
 			}
 		}
+		s.releaseCycleQuota(effectiveQuota)
+		s.relayInfo.TokenQuotaCycleGeneration = 0
 		// 预扣费失败，回滚令牌额度
 		if s.tokenConsumed > 0 && !s.relayInfo.IsPlayground {
 			if rollbackErr := model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed); rollbackErr != nil {
@@ -391,6 +415,32 @@ func (s *BillingSession) reserveToken(delta int) error {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 	}
 	return nil
+}
+
+func tokenQuotaAdmissionError(lang string, err error) *types.NewAPIError {
+	var message string
+	switch {
+	case errors.Is(err, model.ErrTokenQuotaCycleInsufficient):
+		message = i18n.MsgQuotaTokenCycleInsufficient
+	case errors.Is(err, model.ErrTokenQuotaCycleChanged):
+		message = i18n.MsgQuotaTokenCycleChanged
+	case errors.Is(err, model.ErrTokenQuotaCycleUnavailable):
+		message = i18n.MsgTokenStatusUnavailable
+	}
+	if message != "" {
+		err = errors.New(i18n.Translate(lang, message, nil))
+	}
+	return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+}
+
+func (s *BillingSession) releaseCycleQuota(amount int) {
+	info := s.relayInfo
+	if info.TokenQuotaCycleGeneration == 0 || amount <= 0 {
+		return
+	}
+	if err := model.AdjustTokenQuotaCycle(context.Background(), info.UserId, info.TokenId, info.TokenQuotaCycleGeneration, -amount); err != nil {
+		common.SysError(common.LogText("error refunding token quota: %s", err.Error()))
+	}
 }
 
 // shouldTrust 统一信任额度检查，适用于钱包和订阅。

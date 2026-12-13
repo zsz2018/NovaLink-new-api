@@ -22,12 +22,29 @@ import { z } from 'zod'
 // API Key Schema & Types
 // ============================================================================
 
+export const quotaResetUnitSchema = z.enum([
+  'day',
+  'week',
+  'month',
+  'quarter',
+  'year',
+])
+export type QuotaResetUnit = z.infer<typeof quotaResetUnitSchema>
+
 export const apiKeySchema = z.object({
   id: z.number(),
   name: z.string(),
   key: z.string(),
-  status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted
+  status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted, 5: price paused
+  price_pause_from: z.number().optional(),
+  price_pause_to: z.number().optional(),
+  price_pause_version: z.number().optional(),
   remain_quota: z.number(),
+  quota_reset_amount: z.number().optional(),
+  quota_reset_interval: z.number().optional(),
+  quota_reset_unit: z.union([quotaResetUnitSchema, z.literal('')]).optional(),
+  quota_reset_at: z.number().optional(),
+  quota_cycle_remaining: z.number().optional(),
   used_quota: z.number(),
   unlimited_quota: z.boolean(),
   expired_time: z.number(), // -1 for never expires
@@ -87,6 +104,9 @@ export interface SearchApiKeysParams {
 export interface ApiKeyFormData {
   name: string
   remain_quota: number
+  quota_reset_amount: number
+  quota_reset_interval: number
+  quota_reset_unit: QuotaResetUnit | ''
   expired_time: number
   unlimited_quota: boolean
   model_limits_enabled: boolean

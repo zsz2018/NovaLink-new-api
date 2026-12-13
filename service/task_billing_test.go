@@ -2010,3 +2010,57 @@ func TestDurableWalletMidjourneyFailureReturnsHold(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, wallet, token.RemainQuota)
 }
+
+func TestTokenQuotaCycleBilling(t *testing.T) {
+	truncate(t)
+	enableWalletBillingIntegration(t)
+	const userID, tokenID = 671, 672
+	const walletBalance = 100 * 1000 * 1000
+	seedUser(t, userID, walletBalance)
+	seedToken(t, tokenID, userID, "cycle-billing", 1000)
+	now := time.Now()
+	token := model.Token{UnlimitedQuota: true, QuotaResetAmount: 100, QuotaResetInterval: 1, QuotaResetUnit: "day"}
+	require.NoError(t, token.ConfigureQuotaCycle(nil, now))
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenID).Updates(map[string]any{
+		"unlimited_quota": token.UnlimitedQuota, "quota_reset_amount": token.QuotaResetAmount,
+		"quota_reset_interval": token.QuotaResetInterval, "quota_reset_unit": token.QuotaResetUnit,
+		"quota_reset_at": token.QuotaResetAt, "quota_reset_anchor": token.QuotaResetAnchor,
+		"quota_cycle_generation": token.QuotaCycleGeneration, "quota_cycle_remaining": token.QuotaCycleRemaining,
+	}).Error)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := relaycommon.RelayInfo{UserId: userID, TokenId: tokenID, TokenKey: "cycle-billing", TokenUnlimited: true,
+		APIKeyQuotaAdmission: true, StartTime: now, CreditReservation: &relaycommon.UserCreditReservation{TrustQuotaUSD: 1}}
+	blocked := info
+	require.NotNil(t, PreConsumeBilling(ctx, 101, &blocked))
+	require.Nil(t, PreConsumeBilling(ctx, 100, &info))
+	assert.Equal(t, 100, info.Billing.GetPreConsumedQuota(), "the wallet trust setting must not bypass the cap")
+	require.NotNil(t, CheckFreeRequestQuota(ctx, &blocked))
+	require.NotNil(t, PreConsumeBilling(ctx, 0, &blocked))
+	require.NoError(t, SettleBilling(ctx, &info, 20))
+	require.NoError(t, SettleBilling(ctx, &info, 20))
+	stored, err := model.GetTokenById(tokenID)
+	require.NoError(t, err)
+	assert.Equal(t, 80, stored.QuotaCycleRemaining)
+	wallet, err := model.GetUserQuota(userID, true)
+	require.NoError(t, err)
+	assert.Equal(t, walletBalance-20, wallet)
+
+	async := blocked
+	async.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+	require.Nil(t, PreConsumeBilling(ctx, 60, &async))
+	task := model.Task{UserId: userID, TaskID: "cycle-async", Status: model.TaskStatusBillingPending, Quota: 60,
+		PrivateData: model.TaskPrivateData{TokenId: tokenID, TokenCycleGeneration: async.TokenQuotaCycleGeneration,
+			WalletUsageKey: async.WalletUsageKey, WalletTerminal: &model.TaskWalletTerminal{Status: model.TaskStatusFailure}}}
+	require.NoError(t, task.Insert())
+	_, err = model.ReserveTokenQuotaCycle(context.Background(), userID, tokenID, 0, 10, now.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	_, err = FinishWalletTaskBilling(context.Background(), &task, false)
+	require.NoError(t, err)
+	stored, err = model.GetTokenById(tokenID)
+	require.NoError(t, err)
+	assert.Equal(t, 90, stored.QuotaCycleRemaining)
+	wallet, err = model.GetUserQuota(userID, true)
+	require.NoError(t, err)
+	assert.Equal(t, walletBalance-20, wallet)
+}
