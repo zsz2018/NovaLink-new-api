@@ -655,6 +655,9 @@ func quotaReminderThreshold(userSetting dto.UserSetting) (float64, bool) {
 // Bark and Gotify get plain text; email and webhook get HTML with the top-up
 // link. values stay in the notify payload for webhook receivers.
 func quotaNotifyContent(lang string, notifyType string, prompt string, remaining string) (string, []any) {
+	if IsNativeNotificationProvider(notifyType) {
+		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining}) + "\n" + PaymentReturnURL("/wallet"), []any{prompt, remaining}
+	}
 	switch notifyType {
 	case dto.NotifyTypeBark:
 		// Bark推送使用简短文本，不支持HTML

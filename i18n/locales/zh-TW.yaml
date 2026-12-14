@@ -84,6 +84,8 @@ email.security_event.login_unlinked: "已解綁登入帳號"
 email.security_event.wechat_linked: "已綁定微信帳號"
 
 # Low-quota notices
+notify.test_title: "測試通知"
+notify.test_content: "這是一則測試訊息，用於驗證你儲存的通知管道。"
 notify.quota_low_title: "您的額度即將用盡"
 notify.subscription_quota_low_title: "您的訂閱額度即將用盡"
 notify.quota_low_bark: "{{.Prompt}}，剩餘額度：{{.Quota}}，請及時儲值"

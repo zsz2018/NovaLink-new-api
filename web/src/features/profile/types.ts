@@ -90,7 +90,29 @@ export interface UserProfile {
 /**
  * Notification type
  */
-export type NotifyType = 'email' | 'webhook' | 'bark' | 'gotify'
+export type NativeNotifyType =
+  | 'wecom'
+  | 'feishu'
+  | 'telegram'
+  | 'dingtalk'
+  | 'slack'
+  | 'discord'
+  | 'ntfy'
+  | 'pushover'
+
+export type NotifyType =
+  | 'email'
+  | 'webhook'
+  | 'bark'
+  | 'gotify'
+  | NativeNotifyType
+
+export interface NotificationProviderConfig {
+  url?: string
+  secret?: string
+  token?: string
+  target?: string
+}
 
 /**
  * Parsed user settings
@@ -98,6 +120,8 @@ export type NotifyType = 'email' | 'webhook' | 'bark' | 'gotify'
 export interface UserSettings {
   /** Notification type */
   notify_type?: NotifyType
+  /** Read-only status; saved native provider credentials are never returned */
+  notification_provider_configured?: boolean
   /** Quota warning threshold in quota units; 0 or absent uses the site default */
   quota_warning_threshold?: number
   /** Receive low balance reminders; absent means on */
@@ -154,7 +178,9 @@ export interface EmailBindingFlow extends AccountSecurityResult {
  * User settings update request
  */
 export interface UpdateUserSettingsRequest {
-  notify_type?: string
+  notify_type?: NotifyType
+  /** Omit to keep the saved configuration for the current native provider */
+  notification_provider?: NotificationProviderConfig
   quota_warning_threshold?: number
   quota_warning_enabled?: boolean
   webhook_url?: string
