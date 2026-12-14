@@ -13,6 +13,7 @@
     "Manually edited": "已人工编辑",
     "New group price accepted.": "已接受新的分组价格。",
     "Original announcement text": "公告原文",
+    "Enterprise feature: Give each employee an API key with its own per-period quota.": "企业内部：每位员工一个 API 密钥，独立设置周期额度",
     "Period count": "周期数量",
     "Period unit": "周期单位",
     "Periodic quota reset": "定期重置配额",
