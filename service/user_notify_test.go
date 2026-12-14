@@ -254,12 +254,22 @@ func TestNotificationProviderDeliveryContracts(t *testing.T) {
 }
 
 func TestNotificationProviderCredentials(t *testing.T) {
-	t.Setenv("NOTIFICATION_CREDENTIAL_KEY", "notification-key-for-automated-tests")
+	previousSecret := common.CryptoSecret
+	common.CryptoSecret = "notification-key-for-automated-tests"
+	t.Cleanup(func() { common.CryptoSecret = previousSecret })
+	t.Setenv("CRYPTO_SECRET", "")
+	t.Setenv("SESSION_SECRET", "")
 	config := NotificationProviderConfig{URL: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample"}
+	_, err := SealNotificationProvider(22, NotifyWeCom, config)
+	require.ErrorIs(t, err, ErrNotificationCredentials)
+
+	t.Setenv("SESSION_SECRET", common.CryptoSecret)
 	sealed, err := SealNotificationProvider(22, NotifyWeCom, config)
 	require.NoError(t, err)
 	assert.NotContains(t, sealed, "sample")
 	setting := dto.UserSetting{NotifyType: NotifyWeCom, NotificationProviderCiphertext: sealed}
+	t.Setenv("CRYPTO_SECRET", common.CryptoSecret)
+	t.Setenv("SESSION_SECRET", "")
 	decoded, err := openNotificationProvider(22, setting)
 	require.NoError(t, err)
 	assert.Equal(t, config, decoded)

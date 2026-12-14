@@ -4,7 +4,7 @@ NovaLink builds on [QuantumNous/new-api](https://github.com/QuantumNous/new-api)
 
 [Live gateway](https://newapi.it120.cloud) · [NovaLink releases](https://github.com/zsz2018/NovaLink-new-api/releases) · [Report an issue](https://github.com/zsz2018/NovaLink-new-api/issues) · [简体中文](./README.md)
 
-[Upstream monitoring](#novalink-monitor) · [User operations](#novalink-operations) · [Referral commissions](#novalink-referrals) · [Site documentation](#novalink-docs) · [Support tickets](#novalink-support) · [Client integrations](#novalink-extras) · [Console locations](#novalink-entries) · [Deployment](#novalink-deployment) · [Upstream project](#upstream-reference)
+[Upstream monitoring](#novalink-monitor) · [User operations](#novalink-operations) · [Referral commissions](#novalink-referrals) · [Site documentation](#novalink-docs) · [Support tickets](#novalink-support) · [User notifications](#novalink-notifications) · [Client integrations](#novalink-extras) · [Console locations](#novalink-entries) · [Deployment](#novalink-deployment) · [Upstream project](#upstream-reference)
 
 <a id="novalink-monitor"></a>
 
@@ -14,10 +14,12 @@ NovaLink builds on [QuantumNous/new-api](https://github.com/QuantumNous/new-api)
 - Pair the separate NovaLink Browser Bridge extension to record browser steps, map response fields, and preview the results. Run collections manually or on an account schedule, resume after manual verification, and review diagnostics and historical snapshots.
 - Collect account identity, balances, groups, and multipliers from authorized upstream browser sessions, with optional model prices and top-up records. Use the New API or Sub2API adapter, or configure field mappings for other sites with optional AI assistance. The extension sends structured results and keeps raw responses in memory for the duration of the task.
 - Configure one backup address per site. If the primary becomes unavailable during a task, collection can switch once and authenticate again at the backup. The operator confirms before the task repeats actions other than login or requests that are not read-only. Snapshots record the address used for collection.
-- Map local models and groups to upstream procurement channels and compare selling prices with procurement costs for the same usage scenario. The comparison supports token, per-request, tiered, and supported native pricing expressions. Administrators can opt in to reviewed reference prices when procurement quotes are missing.
+- Map local models and groups to upstream procurement channels and compare selling prices with procurement costs for the same usage scenario. The comparison supports token, per-request, tiered, and supported native pricing expressions. Administrators can opt in to reviewed reference prices when procurement quotes are missing, and filter the channel cost bindings.
+- **Sync channel models and availability.** Sync a full model directory or allowlist only models confirmed by the channel endpoint. For other sites, configure and verify a separate model directory. Channels bound to New API can pause when their upstream group is confirmed unavailable and resume after the group returns and a channel probe succeeds.
+- **Manage monitoring history.** Browse jobs, snapshots, and model sync history by page, and configure automatic cleanup of model sync records.
 - **Enable automatic repricing per local group.** Open **Automatic group repricing** beside **Models and estimated profit** and set the group's minimum model margin. The monitor uses the current usage scenario and **Include operating costs** setting to check every model and displayed price tier across the group's enabled channels. It raises the group multiplier when a margin falls below the minimum. When a verified upstream price decrease lowers the required multiplier, the monitor can reduce it proportionally while preserving the minimum margin.
 - **Verify prices and review repricing history.** Missing or unverifiable required prices and official reference estimates block repricing. In the right-side panel, administrators can expand or collapse the price verification details and review the before-and-after multipliers and margins, the tier that determined the decision, and the associated collection snapshots.
-- **Publish one announcement per batch.** When a monitoring batch changes selling prices or model availability, one site announcement lists the multiplier changes, affected models, and enabled and disabled models by local group. A model is listed as disabled when it loses its last usable channel in that group and as enabled when a usable channel returns. The existing announcement visibility setting applies.
+- **Publish one announcement per batch.** When a monitoring batch changes selling prices or model availability, one site announcement lists the multiplier changes, affected models, and enabled and disabled models by local group. A model is listed as disabled when it loses its last usable channel in that group and as enabled when a usable channel returns. The existing announcement visibility setting applies. Administrators can edit generated announcements and restore the original text.
 
 > Upstream monitoring and the browser extension are still in development. Collection requires a matching extension, `UPSTREAM_MONITOR_KEY`, and device pairing by a root administrator.
 
@@ -27,6 +29,7 @@ NovaLink builds on [QuantumNous/new-api](https://github.com/QuantumNous/new-api)
 
 - Track activity, registration conversion, first and repeat purchases, wallet balances, debt, and usage and invitation rankings. Reports show verified payments by provider, payment method, and original currency. Day 1, 7, and 30 usage retention includes users whose measurement dates have ended and have complete usage records.
 - Annual contribution levels count 100% of a user's verified net external wallet top-ups and 50% of the equivalent top-ups made by their direct referrals. Contributions count for 365 days from credit. Automatic levels are reviewed on January 1 in Beijing time, and users can earn upgrades during the year.
+- Manage recharge and gift codes separately. Eligible recharge-code redemptions count toward contribution levels and first-purchase eligibility. Gift codes only credit the wallet and do not count as purchases or qualify for first-purchase rewards.
 - Configure separate rewards for first purchases and first subscriptions. Wallet top-ups and eligible redemption codes share one lifetime first-purchase reward. Registration and invitation rewards are issued immediately, with separate amounts for the inviter and invitee.
 - Root administrators can manage contribution levels and earnings holds, and pause, resume, cancel, or retry rewards that have yet to be issued. Administrators can search users and usage logs by exact user ID and bulk-enable, disable, or add quota to users. The margin comparison can also show an operating net profit estimate based on the last 30 complete Beijing calendar days.
 
@@ -52,8 +55,16 @@ NovaLink builds on [QuantumNous/new-api](https://github.com/QuantumNous/new-api)
 
 ### Support tickets and reports
 
-- Signed-in users can open tickets about API errors, accounts, payments, feature requests, and reports. API error tickets can link to a request record. Users can track progress and reply within an open ticket.
+- Signed-in users can open tickets about API errors, accounts, payments, feature requests, and reports. For API errors, users can enter a request ID directly or search for and select a request record. Users can track progress and reply within an open ticket.
 - Administrators can filter by category or status, reply, mark tickets complete, close them, and reopen them. Sidebar badges show tickets waiting for a reply and notify users when their tickets are completed.
+
+<a id="novalink-notifications"></a>
+
+### User notifications and low-balance reminders
+
+- In **Profile → Notification Method**, set a personal low-balance threshold and select one delivery method. A reminder fires once when the balance drops below the threshold and can fire again after the balance recovers. Enabled administrator notifications use the same delivery method.
+- In addition to email, generic Webhook, Bark, and Gotify, choose from WeCom, Feishu, Telegram, DingTalk, Slack, Discord, ntfy, and Pushover.
+- After saving one of the eight added methods, send a test message that contains no real balance and does not count against live reminder limits. Credentials are encrypted at rest and are not shown after saving. The current source uses the existing `CRYPTO_SECRET`, or `SESSION_SECRET` when unset, so no new deployment variable is needed.
 
 <a id="novalink-extras"></a>
 
@@ -61,6 +72,8 @@ NovaLink builds on [QuantumNous/new-api](https://github.com/QuantumNous/new-api)
 
 - Pin up to three chat presets as API key import shortcuts. The full preset list remains available in the menu, and administrators can edit presets visually or in JSON.
 - Import an API key configuration into CC Switch for clients such as Claude Code, Codex, and Gemini CLI. Choose the app, name the configuration, and select a model if needed. Confirm the import in CC Switch v4.0.47 or later.
+- Set periodic quota resets for individual API keys, for example to give each employee a separate key and recurring budget. Enable price-increase protection to pause a key for the affected group when the group price rises.
+- After creating a key, choose and copy the API address from the confirmation dialog. You can also open AstrLink with a prefilled provider configuration from the API keys list.
 - Fetch the upstream model list when creating or editing a VolcEngine channel, then choose which models to enable.
 - Read full multiline API key group descriptions in the picker and after selecting a group. Administrators can check the current NovaLink version and open the release notes from the console header.
 
@@ -77,6 +90,7 @@ NovaLink builds on [QuantumNous/new-api](https://github.com/QuantumNous/new-api)
 | Edit and publish documentation | Site & Branding → Site Documentation · `/system-settings/site/docs` | Root administrator |
 | Submit tickets and view replies | My Tickets · `/support-tickets` | Signed-in users |
 | Review and handle tickets | Ticket Management · `/admin/support-tickets` | Administrator |
+| Configure low-balance reminders and send test notifications | Profile → Notification Method · `/profile` | Signed-in users |
 | Configure API key import shortcuts | System Settings → Content → Chat Presets · `/system-settings/content/chat` | Root administrator |
 | Import into CC Switch or use chat presets | API Keys · `/keys` | Signed-in users |
 

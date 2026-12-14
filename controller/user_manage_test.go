@@ -817,7 +817,10 @@ func TestUpdateUserSettingNativeNotification(t *testing.T) {
 				t.Skipf("%s not configured", dsnEnv)
 			}
 			t.Setenv("TEST_MANAGE_USER_DIALECT", dialect)
-			t.Setenv("NOTIFICATION_CREDENTIAL_KEY", "notification-key-for-automated-tests")
+			t.Setenv("CRYPTO_SECRET", "notification-key-for-automated-tests")
+			previousSecret := common.CryptoSecret
+			common.CryptoSecret = os.Getenv("CRYPTO_SECRET")
+			t.Cleanup(func() { common.CryptoSecret = previousSecret })
 			db := setupManageUserTestDB(t)
 			user := model.User{Username: "native-notify-user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "native-notify-aff"}
 			require.NoError(t, db.Create(&user).Error)
