@@ -127,7 +127,10 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(status: StatusData = {}): Promise<void> {
+async function renderCreateDrawer(
+  status: StatusData = {},
+  available = true
+): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -150,14 +153,18 @@ async function renderCreateDrawer(status: StatusData = {}): Promise<void> {
         auto: {
           desc: 'Automatic routing',
           ratio: 'auto',
-          has_available_models: true,
+          has_available_models: available,
         },
         default: {
           desc: 'Standard access',
           ratio: 1,
-          has_available_models: true,
+          has_available_models: available,
         },
-        vip: { desc: 'Priority access', ratio: 2, has_available_models: true },
+        vip: {
+          desc: 'Priority access',
+          ratio: 2,
+          has_available_models: available,
+        },
       },
     },
     { updatedAt: freshAt }
@@ -260,6 +267,21 @@ afterEach(() => {
 })
 
 describe('API keys mutate drawer Auto group integration', () => {
+  test('reopening without available groups discards the previous unsaved key name', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer({ default_use_auto_group: false }, false)
+    const user = userEvent.setup()
+    expect(getControlByLabel('Group')).toHaveTextContent('Select a group')
+    await user.type(getControlByLabel('Name'), 'discard me')
+    await user.click(screen.getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('button', { name: 'Create API Key' }))
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    expect(getControlByLabel('Name')).toHaveValue('')
+  })
+
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)

@@ -237,6 +237,7 @@ func syncCreditUserQuotaCache(userId int, operationID string, operation string) 
 	if err := syncUserQuotaAdjustment(&UserQuotaAdjustment{UserID: userId, OperationID: operationID}); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		common.SysLog(common.LogText("failed to sync %s credit to user quota cache: %s", operation, err.Error()))
 	}
+	rearmWalletQuotaReminderIfRecovered(userId)
 }
 
 // Helper functions to get individual fields if needed

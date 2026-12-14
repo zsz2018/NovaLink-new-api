@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -57,6 +57,20 @@ function renderCheckout(returnTrade?: string) {
 afterEach(() => {
   sessionStorage.clear()
   vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+it('removes the continue action when a pending checkout expires before the next poll', async () => {
+  vi.useFakeTimers({ now: 1700000000000 })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { ...order, expires_at: 1700000002 } },
+  })
+  renderCheckout(trade)
+  await act(() => vi.advanceTimersByTimeAsync(100))
+  expect(screen.getByRole('button', { name: 'Continue payment' })).toBeVisible()
+  await act(() => vi.advanceTimersByTimeAsync(1900))
+  expect(screen.getByText(/Checkout expired/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Continue payment' })).toBeNull()
 })
 
 it('requires confirming the quoted CNY amount and retries an ambiguous checkout with the same request', async () => {

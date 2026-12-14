@@ -16,13 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export interface DocSection {
   anchor: string
@@ -40,12 +34,7 @@ export function sectionFromHash(hash: string) {
 }
 
 /** Index the sanitized document that the reader actually sees, including inline markup. */
-export function useDocSections(
-  body: string | undefined,
-  slug: string,
-  preview: boolean
-) {
-  const content = useRef<HTMLDivElement>(null)
+export function useDocSections(preview: boolean) {
   const viewport = useRef<HTMLDivElement>(null)
   const [sections, setSections] = useState<DocSection[]>([])
   const [codeBlocks, setCodeBlocks] = useState<
@@ -53,52 +42,60 @@ export function useDocSections(
   >([])
   const [active, setActive] = useState('')
 
-  useLayoutEffect(() => {
-    const nextSections: DocSection[] = []
-    const used = new Set<string>()
-    const suffixes = new Map<string, number>()
-    const existingIds = new Set(
-      preview
-        ? []
-        : Array.from(document.querySelectorAll('[id]'), (element) => element.id)
-    )
-    const headings =
-      content.current?.querySelectorAll<HTMLElement>('h2, h3, h4') ?? []
-    for (const heading of headings) {
-      const text = heading.textContent.trim()
-      if (!text) continue
-      const base =
-        text
-          .normalize('NFKC')
-          .toLowerCase()
-          .replaceAll(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
-          .trim()
-          .replaceAll(/\s+/g, '-') || 'section'
-      let anchor = base
-      let suffix = suffixes.get(base) ?? 2
-      while (used.has(anchor)) anchor = `${base}-${suffix++}`
-      used.add(anchor)
-      suffixes.set(base, suffix)
-      // Native public anchors also work with keyboard navigation and the browser history.
-      // Previews can be mounted twice, so their chapter jumps stay in this component.
-      if (!preview && !existingIds.has(anchor)) heading.id = anchor
-      nextSections.push({
-        anchor,
-        text,
-        level: Number(heading.tagName.slice(1)),
-        element: heading,
-      })
-    }
-    setSections(nextSections)
-    setCodeBlocks(
-      [
-        ...(content.current?.querySelectorAll<HTMLElement>('pre') ?? []),
-      ].flatMap((element) => {
-        const code = element.querySelector(':scope > code')
-        return code ? [{ element, value: code.textContent ?? '' }] : []
-      })
-    )
-  }, [body, slug, preview])
+  const content = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) {
+        setSections([])
+        setCodeBlocks([])
+        return
+      }
+      const nextSections: DocSection[] = []
+      const used = new Set<string>()
+      const suffixes = new Map<string, number>()
+      const existingIds = new Set(
+        preview
+          ? []
+          : Array.from(
+              document.querySelectorAll('[id]'),
+              (element) => element.id
+            )
+      )
+      const headings = node.querySelectorAll<HTMLElement>('h2, h3, h4')
+      for (const heading of headings) {
+        const text = heading.textContent.trim()
+        if (!text) continue
+        const base =
+          text
+            .normalize('NFKC')
+            .toLowerCase()
+            .replaceAll(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+            .trim()
+            .replaceAll(/\s+/g, '-') || 'section'
+        let anchor = base
+        let suffix = suffixes.get(base) ?? 2
+        while (used.has(anchor)) anchor = `${base}-${suffix++}`
+        used.add(anchor)
+        suffixes.set(base, suffix)
+        // Native public anchors also work with keyboard navigation and the browser history.
+        // Previews can be mounted twice, so their chapter jumps stay in this component.
+        if (!preview && !existingIds.has(anchor)) heading.id = anchor
+        nextSections.push({
+          anchor,
+          text,
+          level: Number(heading.tagName.slice(1)),
+          element: heading,
+        })
+      }
+      setSections(nextSections)
+      setCodeBlocks(
+        [...node.querySelectorAll<HTMLElement>('pre')].flatMap((element) => {
+          const code = element.querySelector(':scope > code')
+          return code ? [{ element, value: code.textContent ?? '' }] : []
+        })
+      )
+    },
+    [preview]
+  )
 
   const jump = useCallback(
     (anchor: string) => {
@@ -168,5 +165,8 @@ export function useDocSections(
       window.removeEventListener('popstate', restore)
     }
   }, [jump, preview])
-  return { sections, codeBlocks, active, jump, viewport, content }
+  const resetScroll = () => {
+    if (preview && viewport.current) viewport.current.scrollTop = 0
+  }
+  return { sections, codeBlocks, active, jump, viewport, content, resetScroll }
 }

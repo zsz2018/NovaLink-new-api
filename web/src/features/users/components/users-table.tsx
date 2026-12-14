@@ -362,6 +362,7 @@ export function UsersTable() {
               value: group,
             })),
             singleSelect: true,
+            translateOptionLabels: false,
           },
         ],
       }}

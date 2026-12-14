@@ -45,38 +45,48 @@ export function usePasskeyManagement() {
   const operation = useRef<AbortController | null>(null)
   const mounted = useRef(true)
 
-  const fetchStatus = useCallback(async () => {
-    setLoading(true)
-    try {
-      const response = await getPasskeyStatus()
-      if (!response.success || !response.data) {
-        throw new AuthOperationError(
-          getServerMessage(response) || 'Failed to load Passkey status'
-        )
-      }
-      if (!mounted.current) return
-      setStatus(response.data)
-      setStatusError(null)
-    } catch (error) {
-      if (mounted.current) {
-        setStatusError(AuthOperationError.from(error).message)
-      }
-    } finally {
-      if (mounted.current) setLoading(false)
-    }
+  const statusRequest = useRef<symbol | null>(null)
+  const loadStatus = useCallback(() => {
+    const request = Symbol()
+    statusRequest.current = request
+    return getPasskeyStatus()
+      .then((response) => {
+        if (request !== statusRequest.current) return
+        if (!response.success || !response.data) {
+          throw new AuthOperationError(
+            getServerMessage(response) || 'Failed to load Passkey status'
+          )
+        }
+        setStatus(response.data)
+        setStatusError(null)
+      })
+      .catch((error) => {
+        if (request === statusRequest.current) {
+          setStatusError(AuthOperationError.from(error).message)
+        }
+      })
+      .finally(() => {
+        if (request === statusRequest.current) setLoading(false)
+      })
   }, [])
+
+  const fetchStatus = useCallback(() => {
+    setLoading(true)
+    return loadStatus()
+  }, [loadStatus])
 
   useEffect(() => {
     mounted.current = true
-    void fetchStatus()
+    void loadStatus()
     void isPasskeySupported().then((value) => {
       if (mounted.current) setSupported(value)
     })
     return () => {
       mounted.current = false
+      statusRequest.current = null
       operation.current?.abort()
     }
-  }, [fetchStatus])
+  }, [loadStatus])
 
   const register = useCallback(
     async (proofToken: string) => {

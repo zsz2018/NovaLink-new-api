@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Crown, CalendarClock, Package } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -72,12 +72,15 @@ export function SubscriptionPurchaseDialog(props: Props) {
     epayMethods.find(({ type }) => type === manualEpayMethod)?.type ||
     (epayMethods.length === 1 ? epayMethods[0].type : undefined)
 
-  useEffect(() => {
+  const plan = props.plan?.plan
+  const activePlanId = props.open ? plan?.id : undefined
+  const [previousPlanId, setPreviousPlanId] = useState(activePlanId)
+  if (previousPlanId !== activePlanId) {
+    setPreviousPlanId(activePlanId)
     setShowEpay(false)
     setManualEpayMethod('')
-  }, [props.open, props.plan?.plan.id])
+  }
 
-  const plan = props.plan?.plan
   if (!plan) return null
 
   const hasStripe = props.enableStripe && !!plan.stripe_price_id

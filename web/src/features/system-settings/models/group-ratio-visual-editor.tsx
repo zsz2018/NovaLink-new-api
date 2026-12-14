@@ -26,14 +26,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
-import {
-  useState,
-  useMemo,
-  useEffect,
-  useCallback,
-  memo,
-  type ReactNode,
-} from 'react'
+import { useState, useMemo, useCallback, memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
@@ -171,7 +164,7 @@ function buildGroupPricingRows(
   ])
 
   return [...names].map((name) => ({
-    _id: createGroupPricingId(),
+    _id: `saved_${name}`,
     name,
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
@@ -492,23 +485,25 @@ function GroupPricingTable({
     buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
   )
 
-  useEffect(() => {
-    const incomingSignature = sourceGroupPricingSignature(
-      groupRatio,
-      userUsableGroups,
-      topupGroupRatio
-    )
-    setRows((currentRows) => {
-      if (groupPricingSignature(currentRows) === incomingSignature) {
-        return currentRows
-      }
-      return buildGroupPricingRows(
+  const incomingSignature = useMemo(
+    () =>
+      sourceGroupPricingSignature(
         groupRatio,
         userUsableGroups,
         topupGroupRatio
+      ),
+    [groupRatio, userUsableGroups, topupGroupRatio]
+  )
+  const [lastSource, setLastSource] = useState(incomingSignature)
+  if (lastSource !== incomingSignature) {
+    setLastSource(incomingSignature)
+    // A form echo must not replace row ids or unfinished decimal inputs.
+    if (groupPricingSignature(rows) !== incomingSignature) {
+      setRows(
+        buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
       )
-    })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+    }
+  }
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
@@ -1125,6 +1120,10 @@ function GroupOverrideRules({
       </Dialog>
 
       <GroupOverrideDialog
+        key={JSON.stringify([
+          overrideDialogOpen,
+          overrideEditData?.targetGroup,
+        ])}
         open={overrideDialogOpen}
         onOpenChange={setOverrideDialogOpen}
         onSave={handleOverrideSave}
@@ -1157,19 +1156,10 @@ function GroupOverrideDialog({
   baseRatioByName,
 }: GroupOverrideDialogProps) {
   const { t } = useTranslation()
-  const [targetGroup, setTargetGroup] = useState<string | null>(null)
-  const [ratio, setRatio] = useState('')
-
-  useEffect(() => {
-    if (!open) {
-      setTargetGroup(null)
-      setRatio('')
-      return
-    }
-
-    setTargetGroup(editData?.targetGroup ?? null)
-    setRatio(editData ? String(editData.ratio) : '')
-  }, [editData, open])
+  const [targetGroup, setTargetGroup] = useState<string | null>(
+    editData?.targetGroup ?? null
+  )
+  const [ratio, setRatio] = useState(editData ? String(editData.ratio) : '')
 
   const baseRatio = targetGroup ? baseRatioByName.get(targetGroup) : undefined
 

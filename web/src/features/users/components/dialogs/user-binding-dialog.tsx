@@ -28,7 +28,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react'
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -46,7 +46,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { handleServerError } from '@/lib/handle-server-error'
-import { indexCustomOAuthBindings, type CustomOAuthBinding } from '@/lib/oauth'
+import { indexCustomOAuthBindings } from '@/lib/oauth'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { statusQueryOptions } from '@/lib/status-query'
@@ -57,7 +57,6 @@ import {
   adminClearUserBinding,
   adminUnbindCustomOAuth,
 } from '../../api'
-import type { User } from '../../types'
 import { useUsers } from '../users-provider'
 
 interface Props {
@@ -167,9 +166,8 @@ function CustomProviderIcon(props: { iconUrl?: string }) {
 export function UserBindingDialog(props: Props) {
   const { t } = useTranslation()
   const { requestVerification, verificationActive } = useUsers()
-  const [user, setUser] = useState<User | null>(null)
-  const [oauthBindings, setOauthBindings] = useState<CustomOAuthBinding[]>([])
-  const [loading, setLoading] = useState(false)
+  const activeId = props.open ? props.userId : null
+  const [previousId, setPreviousId] = useState(activeId)
   const [showBoundOnly, setShowBoundOnly] = useState(true)
   const [unbindTarget, setUnbindTarget] = useState<BindingItem | null>(null)
   const [unbinding, setUnbinding] = useState(false)
@@ -178,40 +176,36 @@ export function UserBindingDialog(props: Props) {
     enabled: props.open && !!props.userId,
   })
 
-  const fetchData = useCallback(async () => {
-    if (!props.userId) return
-    setLoading(true)
-    try {
+  const {
+    data,
+    isFetching: loading,
+    refetch: fetchData,
+  } = useQuery({
+    queryKey: ['users', 'bindings', activeId],
+    enabled: !!activeId,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!activeId) return null
       const [userRes, oauthRes] = await Promise.all([
-        getUser(props.userId),
-        getUserOAuthBindings(props.userId).catch(() => ({
-          success: false,
-          data: [],
-        })),
+        getUser(activeId),
+        getUserOAuthBindings(activeId).catch(() => null),
       ])
       requireServerSuccess(userRes)
-      if (userRes.success && userRes.data) {
-        setUser(userRes.data)
+      return {
+        user: userRes.data,
+        oauthBindings: oauthRes?.success ? oauthRes.data : undefined,
       }
-      if (oauthRes.success && oauthRes.data) {
-        setOauthBindings(oauthRes.data)
-      }
-    } catch (error) {
-      handleServerError(error, t('Failed to load'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.userId, t])
-
-  useEffect(() => {
-    if (props.open && props.userId) {
-      setShowBoundOnly(true)
-      fetchData()
-    } else {
-      setUser(null)
-      setOauthBindings([])
-    }
-  }, [props.open, props.userId, fetchData])
+    },
+  })
+  const user = data?.user
+  const oauthBindings = data?.oauthBindings
+  if (previousId !== activeId) {
+    setPreviousId(activeId)
+    setShowBoundOnly(true)
+    setUnbindTarget(null)
+  }
 
   const allBindings = useMemo<BindingItem[]>(() => {
     const items: BindingItem[] = []
@@ -236,7 +230,7 @@ export function UserBindingDialog(props: Props) {
       })
     }
 
-    const oauthBindingMap = indexCustomOAuthBindings(oauthBindings)
+    const oauthBindingMap = indexCustomOAuthBindings(oauthBindings ?? [])
 
     const customProviders = status?.custom_oauth_providers || []
     const seenProviderIds = new Set<number>()
@@ -256,7 +250,7 @@ export function UserBindingDialog(props: Props) {
       })
     }
 
-    for (const binding of oauthBindings) {
+    for (const binding of oauthBindings ?? []) {
       if (!seenProviderIds.has(binding.provider_id)) {
         items.push({
           key: `oauth_${binding.provider_id}`,

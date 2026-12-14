@@ -100,6 +100,7 @@ export function SubscriptionPlansCard({
 }: SubscriptionPlansCardProps) {
   const { t } = useTranslation()
 
+  const [now, setNow] = useState(() => Date.now() / 1000)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [activeSubscriptions, setActiveSubscriptions] = useState<
     UserSubscriptionRecord[]
@@ -145,6 +146,7 @@ export function SubscriptionPlansCard({
           res.data.billing_preference || 'subscription_first'
         )
         setActiveSubscriptions(res.data.subscriptions || [])
+        setNow(Date.now() / 1000)
         setAllSubscriptions(res.data.all_subscriptions || [])
       }
     } catch (error) {
@@ -221,10 +223,26 @@ export function SubscriptionPlansCard({
     return map
   }, [plans])
 
+  useEffect(() => {
+    // Only update when the displayed remaining days or expiry status changes.
+    let nextChange = Infinity
+    for (const { subscription } of allSubscriptions) {
+      const remaining = subscription.end_time * 1000 - now * 1000
+      if (remaining < 0 || !Number.isFinite(remaining)) continue
+      const untilDayChange = remaining % 86_400_000 || 86_400_000
+      nextChange = Math.min(nextChange, remaining + 1, untilDayChange)
+    }
+    if (!Number.isFinite(nextChange)) return
+    const timer = window.setTimeout(
+      () => setNow(Date.now() / 1000),
+      Math.ceil(nextChange)
+    )
+    return () => window.clearTimeout(timer)
+  }, [allSubscriptions, now])
+
   const getRemainingDays = (sub: UserSubscriptionRecord) => {
     const endTime = sub?.subscription?.end_time || 0
     if (!endTime) return 0
-    const now = Date.now() / 1000
     return Math.max(0, Math.ceil((endTime - now) / 86400))
   }
 
@@ -407,7 +425,6 @@ export function SubscriptionPlansCard({
                     planTitleMap.get(subscription?.plan_id) || ''
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
-                  const now = Date.now() / 1000
                   const isExpired = (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
                   const isActive =

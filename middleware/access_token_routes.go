@@ -223,6 +223,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/site-docs/articles":                        accessTokenScopeRule("option:write"),
 	"PUT /api/option/site-docs/articles/:id":                     accessTokenScopeRule("option:write"),
 	"POST /api/option/site-docs/articles/:id/unpublish":          accessTokenScopeRule("option:write"),
+	"PUT /api/option/monitor-announcements/:id":                  accessTokenSessionRule,
 	"GET /api/option/":                                           accessTokenScopeRule("option:read"),
 	"GET /api/option/request_policy":                             accessTokenScopeRule("option:read"),
 	"PATCH /api/option/request_policy":                           accessTokenScopeRule("option:write"),

@@ -65,13 +65,15 @@ export function PolicyPreviewDialog(props: {
     new Error(translateServerText(t, getServerErrorMessage(preview.error)), {
       cause: preview.error,
     })
-  const conflictCodes = [props.error, preview.error]
-    .filter((error) => getServerErrorStatus(error) === 409)
-    .flatMap((error) =>
-      getServerErrorSources(error).map((source) => source.code)
-    )
-  const stale = conflictCodes.includes('referral_cutover_preview_stale')
-  const policyConflict = conflictCodes.includes('user_credit_config_conflict')
+  const conflictCodes = new Set(
+    [props.error, preview.error]
+      .filter((error) => getServerErrorStatus(error) === 409)
+      .flatMap((error) =>
+        getServerErrorSources(error).map((source) => source.code)
+      )
+  )
+  const stale = conflictCodes.has('referral_cutover_preview_stale')
+  const policyConflict = conflictCodes.has('user_credit_config_conflict')
   const refreshConfig = useMutation({
     mutationFn: props.onRefreshConfig,
     meta: { errorToast: false },

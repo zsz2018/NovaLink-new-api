@@ -81,11 +81,13 @@ export function ReplyForm(props: {
   return (
     <Form {...form}>
       <form
-        onSubmit={form.handleSubmit((values) => {
-          if (sending.current) return
-          sending.current = true
-          reply.mutate(values)
-        })}
+        onSubmit={(event) =>
+          form.handleSubmit((values) => {
+            if (sending.current) return
+            sending.current = true
+            reply.mutate(values)
+          })(event)
+        }
       >
         <FormField
           control={form.control}

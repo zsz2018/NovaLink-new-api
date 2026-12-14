@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -77,24 +78,20 @@ function formatBytes(bytes: number, decimals = 2): string {
 export function ServerLogFiles() {
   const { t } = useTranslation()
   const titleId = useId()
-  const [serverLogInfo, setServerLogInfo] = useState<ServerLogInfo | null>(null)
   const [serverLogCleanupMode, setServerLogCleanupMode] = useState('by_count')
   const [serverLogCleanupValue, setServerLogCleanupValue] = useState(10)
   const [serverLogCleanupLoading, setServerLogCleanupLoading] = useState(false)
 
-  const fetchServerLogInfo = useCallback(async () => {
-    try {
-      const res = await api.get('/api/performance/logs')
-      requireServerSuccess(res.data)
-      if (res.data.success) setServerLogInfo(res.data.data)
-    } catch (error) {
-      handleServerError(error)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchServerLogInfo()
-  }, [fetchServerLogInfo])
+  const { data: serverLogInfo, refetch: fetchServerLogInfo } = useQuery({
+    queryKey: ['performance', 'logs'],
+    queryFn: async (): Promise<ServerLogInfo> => {
+      const response = await api.get('/api/performance/logs')
+      return requireServerSuccess(response.data).data
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 0,
+  })
 
   const cleanupServerLogFiles = async () => {
     if (
@@ -147,7 +144,7 @@ export function ServerLogFiles() {
         </p>
       </div>
 
-      {serverLogInfo !== null &&
+      {serverLogInfo &&
         (serverLogInfo.enabled ? (
           <div className='space-y-4'>
             <div className='rounded-lg border p-4'>

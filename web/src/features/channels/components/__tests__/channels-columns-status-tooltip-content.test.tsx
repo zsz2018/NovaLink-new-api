@@ -17,21 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender, getCoreRowModel } from '@tanstack/react-table'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test } from 'vitest'
+
+import { useTableInstance } from '@/components/data-table/hooks/use-table-instance'
 
 import { channelSchema, type Channel } from '../../types'
 import { useChannelsColumns } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
 
 function ExampleAutoDisabledStatusCell(props: { channel: Channel }) {
-  const table = useReactTable({
+  const table = useTableInstance({
     data: [props.channel],
     columns: useChannelsColumns({ enableSelection: false }),
     getCoreRowModel: getCoreRowModel(),

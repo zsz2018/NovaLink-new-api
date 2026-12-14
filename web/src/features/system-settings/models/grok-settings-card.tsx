@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo, useRef } from 'react'
-import { useForm } from 'react-hook-form'
+import { useMemo } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -42,6 +42,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
@@ -96,27 +97,19 @@ export function GrokSettingsCard(props: Props) {
 
   const form = useForm<GrokFormInput, unknown, GrokFormValues>({
     resolver: zodResolver(grokSchema),
-    defaultValues: formDefaults,
+    values: formDefaults,
   })
 
-  const baselineRef = useRef<FlatGrokDefaults>(props.defaultValues)
-  const baselineSerializedRef = useRef<string>(
-    JSON.stringify(props.defaultValues)
+  const [baseline, setBaseline] = useSettingsDraft(
+    JSON.stringify(props.defaultValues),
+    () => props.defaultValues
   )
-
-  useEffect(() => {
-    const serialized = JSON.stringify(props.defaultValues)
-    if (serialized === baselineSerializedRef.current) return
-    baselineRef.current = props.defaultValues
-    baselineSerializedRef.current = serialized
-    form.reset(buildFormDefaults(props.defaultValues))
-  }, [props.defaultValues, form])
 
   const onSubmit = async (values: GrokFormValues) => {
     const normalized = normalizeFormValues(values)
     const changedKeys = (
       Object.keys(normalized) as Array<keyof FlatGrokDefaults>
-    ).filter((key) => normalized[key] !== baselineRef.current[key])
+    ).filter((key) => normalized[key] !== baseline[key])
 
     if (changedKeys.length === 0) {
       toast.info(t('No changes to save'))
@@ -130,12 +123,14 @@ export function GrokSettingsCard(props: Props) {
       })
     }
 
-    baselineRef.current = normalized
-    baselineSerializedRef.current = JSON.stringify(normalized)
+    setBaseline(normalized)
     form.reset(buildFormDefaults(normalized))
   }
 
-  const enabled = form.watch('grok.violation_deduction_enabled')
+  const enabled = useWatch({
+    control: form.control,
+    name: 'grok.violation_deduction_enabled',
+  })
 
   return (
     <SettingsSection title={t('Grok Settings')}>

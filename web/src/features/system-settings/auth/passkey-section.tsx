@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -60,6 +60,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import {
   useUpdateOption,
   useUpdatePasskeyDomains,
@@ -190,7 +191,7 @@ export function PasskeySection(props: PasskeySectionProps) {
 
   const form = useForm<PasskeyFormInput, unknown, PasskeyFormValues>({
     resolver: zodResolver(passkeySchema),
-    defaultValues: formDefaults,
+    values: formDefaults,
   })
 
   const {
@@ -226,18 +227,10 @@ export function PasskeySection(props: PasskeySectionProps) {
     origins.trim() !== '' &&
     !origins.split(/[,\n]/).some((origin) => origin.trim() === currentOrigin)
 
-  const baselineRef = useRef<FlatPasskeyDefaults>(props.defaultValues)
-  const baselineSerializedRef = useRef<string>(
-    JSON.stringify(props.defaultValues)
+  const [baseline, setBaseline] = useSettingsDraft(
+    JSON.stringify(props.defaultValues),
+    () => props.defaultValues
   )
-
-  useEffect(() => {
-    const serialized = JSON.stringify(props.defaultValues)
-    if (serialized === baselineSerializedRef.current) return
-    baselineRef.current = props.defaultValues
-    baselineSerializedRef.current = serialized
-    form.reset(buildFormDefaults(props.defaultValues))
-  }, [props.defaultValues, form])
 
   const saveSettings = async (
     normalized: FlatPasskeyDefaults,
@@ -245,9 +238,7 @@ export function PasskeySection(props: PasskeySectionProps) {
   ) => {
     const changedKeys = (
       Object.keys(normalized) as Array<keyof FlatPasskeyDefaults>
-    ).filter(
-      (key) => (normalized[key] ?? '') !== (baselineRef.current[key] ?? '')
-    )
+    ).filter((key) => (normalized[key] ?? '') !== (baseline[key] ?? ''))
     if (changedKeys.length === 0) {
       toast.info(t('No changes to save'))
       return
@@ -273,12 +264,12 @@ export function PasskeySection(props: PasskeySectionProps) {
         saved['passkey.rp_id'] = result.data.rp_id
         saved['passkey.legacy_rp_ids'] = result.data.legacy_rp_ids
         saved['passkey.origins'] = result.data.origins
-        baselineRef.current = {
-          ...baselineRef.current,
+        setBaseline((previous) => ({
+          ...previous,
           'passkey.rp_id': saved['passkey.rp_id'],
           'passkey.legacy_rp_ids': saved['passkey.legacy_rp_ids'],
           'passkey.origins': saved['passkey.origins'],
-        }
+        }))
       }
       for (const key of changedKeys) {
         if (passkeyDomainKeys.some((domainKey) => domainKey === key)) continue
@@ -288,8 +279,7 @@ export function PasskeySection(props: PasskeySectionProps) {
       // The mutation reports the error once. Keep the draft available for retry.
       return
     }
-    baselineRef.current = saved
-    baselineSerializedRef.current = JSON.stringify(saved)
+    setBaseline(saved)
     form.reset(buildFormDefaults(saved))
     setPendingDomainChange(null)
   }
@@ -297,7 +287,7 @@ export function PasskeySection(props: PasskeySectionProps) {
   const onSubmit = async (values: PasskeyFormValues) => {
     const normalized = normalizeFormValues(values)
     const changesDomains = passkeyDomainKeys.some(
-      (key) => (normalized[key] ?? '') !== (baselineRef.current[key] ?? '')
+      (key) => (normalized[key] ?? '') !== (baseline[key] ?? '')
     )
     if (!changesDomains) {
       await saveSettings(normalized)
@@ -312,7 +302,7 @@ export function PasskeySection(props: PasskeySectionProps) {
       })
       const preview = result.data
       const clearsPrimary =
-        baselineRef.current['passkey.rp_id'].trim() !== '' &&
+        baseline['passkey.rp_id'].trim() !== '' &&
         normalized['passkey.rp_id'].trim() === ''
       if (
         preview.previous_rp_id !== preview.effective_rp_id ||

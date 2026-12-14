@@ -707,7 +707,7 @@ it('sets a first password after verifying an existing factor without asking for 
   })
 })
 
-it('confirms both email addresses after identity verification and freezes the submitted address', async () => {
+async function startEmailChange(lifetime: number) {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
@@ -742,7 +742,7 @@ it('confirms both email addresses after identity verification and freezes the su
             email: 'new@example.com',
             current_email: 'o***@example.com',
             old_email_required: true,
-            expires_at: Math.floor(Date.now() / 1000) + 600,
+            expires_at: Math.floor(Date.now() / 1000) + lifetime,
             resend_at: Math.floor(Date.now() / 1000) + 60,
           },
         },
@@ -752,14 +752,12 @@ it('confirms both email addresses after identity verification and freezes the su
   })
   const onSuccess = vi.fn()
   const user = userEvent.setup()
-  render(
-    <EmailBindDialog
-      open
-      currentEmail='old@example.com'
-      onOpenChange={vi.fn()}
-      onSuccess={onSuccess}
-    />
-  )
+  const props = {
+    currentEmail: 'old@example.com',
+    onOpenChange: vi.fn(),
+    onSuccess,
+  }
+  const { rerender } = render(<EmailBindDialog open {...props} />)
   await user.type(screen.getByLabelText('Email Address'), 'new@example.com')
   await user.click(screen.getByRole('button', { name: 'Continue' }))
   await user.type(
@@ -767,7 +765,41 @@ it('confirms both email addresses after identity verification and freezes the su
     'current-password'
   )
   await user.click(screen.getByRole('button', { name: 'Verify' }))
-  expect(await screen.findByLabelText('Email Address')).toBeDisabled()
+  await screen.findByLabelText('New email verification code')
+  return { user, post, onSuccess, props, rerender }
+}
+
+it('requires fresh verification when the email flow arrives expired', async () => {
+  const { user, post } = await startEmailChange(-1)
+  expect(screen.getByLabelText('New email verification code')).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Start again' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(
+    await screen.findByLabelText('Password', { selector: 'input' })
+  ).toBeVisible()
+  expect(post.mock.calls.map(([url]) => url)).toEqual([
+    '/api/verify',
+    '/api/oauth/email/bind/start',
+  ])
+})
+
+it('clears the email and verification codes after an external close and reopen', async () => {
+  const { user, props, rerender } = await startEmailChange(600)
+  await user.type(
+    screen.getByLabelText('New email verification code'),
+    '123456'
+  )
+  rerender(<EmailBindDialog open={false} {...props} />)
+  rerender(<EmailBindDialog open {...props} />)
+  expect(await screen.findByLabelText('Email Address')).toHaveValue('')
+  expect(
+    screen.queryByLabelText('New email verification code')
+  ).not.toBeInTheDocument()
+})
+
+it('confirms both email addresses after identity verification and freezes the submitted address', async () => {
+  const { user, onSuccess, post } = await startEmailChange(600)
+  expect(screen.getByLabelText('Email Address')).toBeDisabled()
   await user.type(
     await screen.findByLabelText('New email verification code'),
     '123456'

@@ -188,7 +188,7 @@ export function usesWeightedContribution(
 
 export function creditConfigValidator(
   annualLevelsEnabled: boolean | undefined,
-  savedPolicy?: () => UserCreditConfig
+  saved?: UserCreditConfig
 ) {
   return creditConfigFields.superRefine((config, ctx) => {
     const weighted = usesWeightedContribution(
@@ -196,7 +196,6 @@ export function creditConfigValidator(
       config.enabled,
       config.levels.length
     )
-    const saved = savedPolicy?.()
     if (saved) {
       const savedLevels = new Map(
         saved.levels.map((level) => [level.id, level])

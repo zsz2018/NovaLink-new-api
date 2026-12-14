@@ -201,14 +201,11 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   const isMobile = useMediaQuery('(max-width: 639px)')
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [editorDirty, setEditorDirty] = useState(false)
-  const draftOptions = useWatch({
+  const draft = useWatch({
     control: form.control,
-    compute: (values: ModelFormValues) => pricingOptions(values),
+    compute: (values: ModelFormValues) => values,
   })
-  const exposeRatioEnabled = useWatch({
-    control: form.control,
-    name: 'ExposeRatioEnabled',
-  })
+  const draftOptions = useMemo(() => pricingOptions(draft), [draft])
   const changeRows = useMemo(
     () => buildPriceChangeRows(pricingOptions(savedValues), draftOptions),
     [savedValues, draftOptions]
@@ -218,7 +215,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   const hasChanges =
     changeRows.length > 0 ||
     pendingEditor ||
-    exposeRatioEnabled !== savedValues.ExposeRatioEnabled
+    draft.ExposeRatioEnabled !== savedValues.ExposeRatioEnabled
 
   const enabledModelsQuery = useQuery({
     queryKey: ['enabled-models'],
@@ -248,8 +245,14 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   ])
 
   const handleFieldChange = useCallback(
-    (field: keyof ModelFormValues, value: string) => {
-      form.setValue(field, value, {
+    (field: string, value: string) => {
+      const fieldMap: Record<string, keyof ModelFormValues> = {
+        'billing_setting.billing_mode': 'BillingMode',
+        'billing_setting.billing_expr': 'BillingExpr',
+        'billing_setting.plugin_billing_expr': 'PluginBillingExpr',
+      }
+      const formField = fieldMap[field] || (field as keyof ModelFormValues)
+      form.setValue(formField, value, {
         shouldValidate: true,
         shouldDirty: true,
       })
@@ -257,9 +260,16 @@ export const ModelRatioForm = memo(function ModelRatioForm({
     [form]
   )
 
-  const toggleEditMode = useCallback(() => {
-    setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
-  }, [])
+  const toggleEditMode = useCallback(async () => {
+    if (
+      editMode === 'visual' &&
+      editorDirty &&
+      !(await visualEditorRef.current?.commitOpenEditor())
+    ) {
+      return
+    }
+    setEditMode(editMode === 'visual' ? 'json' : 'visual')
+  }, [editMode, editorDirty])
 
   // Every price change is confirmed before it is saved.
   const handleSave = useCallback(async () => {
@@ -448,17 +458,17 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedBillingMode={savedValues.BillingMode}
               savedBillingExpr={savedValues.BillingExpr}
               savedPluginBillingExpr={savedValues.PluginBillingExpr}
-              modelPrice={form.watch('ModelPrice')}
-              modelRatio={form.watch('ModelRatio')}
-              cacheRatio={form.watch('CacheRatio')}
-              createCacheRatio={form.watch('CreateCacheRatio')}
-              completionRatio={form.watch('CompletionRatio')}
-              imageRatio={form.watch('ImageRatio')}
-              audioRatio={form.watch('AudioRatio')}
-              audioCompletionRatio={form.watch('AudioCompletionRatio')}
-              billingMode={form.watch('BillingMode')}
-              billingExpr={form.watch('BillingExpr')}
-              pluginBillingExpr={form.watch('PluginBillingExpr')}
+              modelPrice={draft.ModelPrice}
+              modelRatio={draft.ModelRatio}
+              cacheRatio={draft.CacheRatio}
+              createCacheRatio={draft.CreateCacheRatio}
+              completionRatio={draft.CompletionRatio}
+              imageRatio={draft.ImageRatio}
+              audioRatio={draft.AudioRatio}
+              audioCompletionRatio={draft.AudioCompletionRatio}
+              billingMode={draft.BillingMode}
+              billingExpr={draft.BillingExpr}
+              pluginBillingExpr={draft.PluginBillingExpr}
               candidateModelNames={
                 isUnsetVariant ? enabledModelsQuery.data?.data : undefined
               }
@@ -469,16 +479,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               onSave={handleSave}
               isSaving={isSaving}
               onEditorDirtyChange={setEditorDirty}
-              onChange={(field, value) => {
-                const fieldMap: Record<string, keyof ModelFormValues> = {
-                  'billing_setting.billing_mode': 'BillingMode',
-                  'billing_setting.billing_expr': 'BillingExpr',
-                  'billing_setting.plugin_billing_expr': 'PluginBillingExpr',
-                }
-                const formField =
-                  fieldMap[field] || (field as keyof ModelFormValues)
-                handleFieldChange(formField, value)
-              }}
+              onChange={handleFieldChange}
             />
           </div>
         ) : (

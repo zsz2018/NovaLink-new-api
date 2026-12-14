@@ -558,51 +558,54 @@ test('builds weekday peak pricing with two time ranges from an empty visual form
     target: { value: '0.10' },
   })
 
-  await user.click(screen.getByRole('combobox', { name: 'Condition input' }))
+  await user.click(peak.getByRole('combobox', { name: 'Condition input' }))
   await user.click(screen.getByRole('option', { name: 'Weekday' }))
-  await user.click(screen.getByRole('combobox', { name: 'Condition value' }))
+  await user.click(peak.getByRole('combobox', { name: 'Condition value' }))
   await user.click(screen.getByRole('option', { name: 'Monday' }))
-  await user.click(screen.getByRole('button', { name: 'Condition actions 1' }))
+  await user.click(peak.getByRole('button', { name: 'Condition actions 1' }))
   await user.click(screen.getByRole('menuitem', { name: 'Add condition' }))
   await user.click(
-    screen.getAllByRole('combobox', { name: 'Condition input' })[1]
+    peak.getAllByRole('combobox', { name: 'Condition input' })[1]
   )
   await user.click(screen.getByRole('option', { name: 'Weekday' }))
   await user.click(
-    screen.getAllByRole('combobox', { name: 'Condition value' })[1]
+    peak.getAllByRole('combobox', { name: 'Condition value' })[1]
   )
   await user.click(screen.getByRole('option', { name: 'Friday' }))
   await user.click(
-    screen.getAllByRole('combobox', { name: 'Comparison operator' })[1]
+    peak.getAllByRole('combobox', { name: 'Comparison operator' })[1]
   )
   await user.click(screen.getByRole('option', { name: '<=' }))
-  await user.click(screen.getByRole('button', { name: 'Add to group 1' }))
+  await user.click(peak.getByRole('button', { name: 'Add to group 1' }))
   await user.click(
     screen.getByRole('menuitem', { name: 'Add condition group' })
   )
 
+  const ranges = within(
+    peak.getByRole('group', { name: 'Condition group 1.2' })
+  )
   for (const [index, start, end] of [
     [1, 9, 12],
     [2, 14, 18],
   ]) {
-    await user.click(screen.getByRole('button', { name: 'Add to group 1.2' }))
+    await user.click(ranges.getByRole('button', { name: 'Add to group 1.2' }))
     await user.click(
       screen.getByRole('menuitem', { name: 'Add condition group' })
     )
     const period = within(
-      screen.getByRole('group', { name: `Condition group 1.2.${index}` })
+      ranges.getByRole('group', { name: `Condition group 1.2.${index}` })
     )
     await user.click(period.getByRole('combobox', { name: 'Condition group' }))
     await user.click(screen.getByRole('option', { name: 'All conditions' }))
     await user.click(
-      screen.getByRole('button', { name: `Add to group 1.2.${index}` })
+      period.getByRole('button', { name: `Add to group 1.2.${index}` })
     )
     await user.click(screen.getByRole('menuitem', { name: 'Add condition' }))
     fireEvent.change(period.getByRole('textbox', { name: 'Condition value' }), {
       target: { value: String(start) },
     })
     await user.click(
-      screen.getByRole('button', { name: `Add to group 1.2.${index}` })
+      period.getByRole('button', { name: `Add to group 1.2.${index}` })
     )
     await user.click(screen.getByRole('menuitem', { name: 'Add condition' }))
     fireEvent.change(

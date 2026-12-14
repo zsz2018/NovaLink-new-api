@@ -68,6 +68,7 @@ func TestGPT6AstraBuiltinBilling(t *testing.T) {
 	t.Run("admin options expose defaults without persisting them", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest("GET", "/api/option/", nil)
 		controller.GetOptions(ctx)
 		var response struct {
 			Success bool

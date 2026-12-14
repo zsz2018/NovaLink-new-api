@@ -50,8 +50,8 @@ export function DocReader(props: DocReaderProps) {
   const slug = props.slug ?? article?.slug ?? ''
   const page = `/docs/${encodeURIComponent(slug)}`
   const articleUrl = new URL(page, window.location.origin).href
-  const { active, sections, codeBlocks, content, viewport, jump } =
-    useDocSections(article?.body, slug, preview)
+  const { active, sections, codeBlocks, content, viewport, jump, resetScroll } =
+    useDocSections(preview)
   useEffect(() => {
     if (preview && props.previewAnchor) jump(props.previewAnchor)
   }, [jump, preview, props.previewAnchor])
@@ -93,7 +93,7 @@ export function DocReader(props: DocReaderProps) {
       .find((doc) => `/docs/${encodeURIComponent(doc.slug)}` === pathname)
     if (selected && props.onSelect) {
       event.preventDefault()
-      if (preview && viewport.current) viewport.current.scrollTop = 0
+      resetScroll()
       props.onSelect(selected.slug, anchor)
     } else if (!preview && pathname === '/docs' && props.onSelect) {
       event.preventDefault()
@@ -209,7 +209,7 @@ export function DocReader(props: DocReaderProps) {
                   />
                 )}
               </header>
-              <div ref={content} key={slug}>
+              <div ref={content} key={`${slug}:${article.body}`}>
                 <Markdown
                   baseUrl={articleUrl}
                   siteDocument

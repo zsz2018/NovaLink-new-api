@@ -1188,7 +1188,7 @@ export const protocols = {
           if (req[key] === undefined) continue;
           try {
             req[key] = JSON.parse(req[key]);
-          } catch (e) {
+          } catch {
             throw new Error(key + " must be a JSON string");
           }
         }
@@ -1264,12 +1264,15 @@ protocols.openai_video = {
       delete requestBody.vendorBody;
       // buildSubmitRequest reads seconds; duration is accepted as its alias.
       if (seconds !== undefined) requestBody.seconds = seconds;
-      return {
+      const intent = {
         kind: "submit",
         model: ctx.model,
         action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
         requestBody: requestBody,
       };
+      const originTaskIds = draftTaskIds((req.metadata || {}).content);
+      if (originTaskIds.length) intent.originTaskIds = originTaskIds;
+      return intent;
     }
     const first = function (name) {
       const values = (ctx.body.fields || {})[name] || [];
@@ -1285,7 +1288,7 @@ protocols.openai_video = {
       let parsed;
       try {
         parsed = JSON.parse(req.metadata);
-      } catch (e) {
+      } catch {
         throw new Error("metadata must be a JSON object string");
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
@@ -1299,12 +1302,15 @@ protocols.openai_video = {
       throw new Error("seconds must be -1 or between 1 and 3600");
     // vendorBody carries a native request's own body; clients of this protocol cannot set it.
     delete req.vendorBody;
-    return {
+    const intent = {
       kind: "submit",
       model: ctx.model,
       action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
       requestBody: Object.assign({}, req, { model: ctx.model }),
     };
+    const originTaskIds = draftTaskIds((req.metadata || {}).content);
+    if (originTaskIds.length) intent.originTaskIds = originTaskIds;
+    return intent;
   },
   render: function (ctx, task) {
     return legacyRenderers.openai_video(task);

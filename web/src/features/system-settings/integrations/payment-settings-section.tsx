@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Code2, Eye, ShieldAlert } from 'lucide-react'
 import * as React from 'react'
-import { useForm, type Resolver } from 'react-hook-form'
+import { useForm, useWatch, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -67,6 +67,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { AlipayDirectSettings } from './alipay-direct-settings'
@@ -284,7 +285,6 @@ export function PaymentSettingsSection({
       waffoPancakeDefaultValues,
     ]
   )
-  const initialRef = React.useRef(initialFormValues)
   const defaultsSignature = React.useMemo(
     () => JSON.stringify(initialFormValues),
     [initialFormValues]
@@ -305,36 +305,25 @@ export function PaymentSettingsSection({
   const [creemProductsVisualMode, setCreemProductsVisualMode] =
     React.useState(true)
   const [showComplianceDialog, setShowComplianceDialog] = React.useState(false)
-  const [waffoPayMethods, setWaffoPayMethods] = React.useState<PayMethod[]>(
-    () => parseWaffoPayMethods(waffoDefaultValues.WaffoPayMethods)
+  const [waffoPayMethods, setWaffoPayMethods] = useSettingsDraft(
+    waffoDefaultValues.WaffoPayMethods,
+    parseWaffoPayMethods,
+    clearRevision
   )
-  const [waffoPancakeSelection, setWaffoPancakeSelection] =
-    React.useState<WaffoPancakeBinding>({
+  const provisionedBinding = React.useMemo<WaffoPancakeBinding>(
+    () => ({
       storeID: waffoPancakeProvisionedStoreID ?? '',
       productID: waffoPancakeProvisionedProductID ?? '',
-    })
+    }),
+    [waffoPancakeProvisionedStoreID, waffoPancakeProvisionedProductID]
+  )
+  const [waffoPancakeSelection, setWaffoPancakeSelection] = useSettingsDraft(
+    provisionedBinding,
+    (binding) => binding,
+    clearRevision
+  )
   const [waffoPancakeSavedBinding, setWaffoPancakeSavedBinding] =
-    React.useState<WaffoPancakeBinding>({
-      storeID: waffoPancakeProvisionedStoreID ?? '',
-      productID: waffoPancakeProvisionedProductID ?? '',
-    })
-
-  React.useEffect(() => {
-    setWaffoPayMethods(parseWaffoPayMethods(waffoDefaultValues.WaffoPayMethods))
-  }, [clearRevision, waffoDefaultValues.WaffoPayMethods])
-
-  React.useEffect(() => {
-    const nextBinding = {
-      storeID: waffoPancakeProvisionedStoreID ?? '',
-      productID: waffoPancakeProvisionedProductID ?? '',
-    }
-    setWaffoPancakeSelection(nextBinding)
-    setWaffoPancakeSavedBinding(nextBinding)
-  }, [
-    clearRevision,
-    waffoPancakeProvisionedProductID,
-    waffoPancakeProvisionedStoreID,
-  ])
+    useSettingsDraft(provisionedBinding, (binding) => binding, clearRevision)
 
   const complianceStatements = React.useMemo(
     () => [
@@ -469,7 +458,6 @@ export function PaymentSettingsSection({
 
   React.useEffect(() => {
     const parsedDefaults = JSON.parse(defaultsSignature) as PaymentFormValues
-    initialRef.current = parsedDefaults
     form.reset({
       ...parsedDefaults,
       PayMethods: editableEpayChannels(parsedDefaults.PayMethods),
@@ -493,7 +481,7 @@ export function PaymentSettingsSection({
       CustomCallbackAddress: removeTrailingSlash(values.CustomCallbackAddress),
       PayMethods: mergeEpayChannels(
         values.PayMethods,
-        initialRef.current.PayMethods
+        initialFormValues.PayMethods
       ),
       AmountOptions: values.AmountOptions.trim(),
       AmountDiscount: values.AmountDiscount.trim(),
@@ -529,51 +517,51 @@ export function PaymentSettingsSection({
     }
 
     const initial = {
-      PayAddress: removeTrailingSlash(initialRef.current.PayAddress),
-      EpayId: initialRef.current.EpayId.trim(),
-      EpayKey: initialRef.current.EpayKey.trim(),
-      EpaySignType: initialRef.current.EpaySignType,
-      EpayMerchantPrivateKey: initialRef.current.EpayMerchantPrivateKey.trim(),
-      EpayPlatformPublicKey: initialRef.current.EpayPlatformPublicKey.trim(),
-      Price: initialRef.current.Price,
-      MinTopUp: initialRef.current.MinTopUp,
+      PayAddress: removeTrailingSlash(initialFormValues.PayAddress),
+      EpayId: initialFormValues.EpayId.trim(),
+      EpayKey: initialFormValues.EpayKey.trim(),
+      EpaySignType: initialFormValues.EpaySignType,
+      EpayMerchantPrivateKey: initialFormValues.EpayMerchantPrivateKey.trim(),
+      EpayPlatformPublicKey: initialFormValues.EpayPlatformPublicKey.trim(),
+      Price: initialFormValues.Price,
+      MinTopUp: initialFormValues.MinTopUp,
       CustomCallbackAddress: removeTrailingSlash(
-        initialRef.current.CustomCallbackAddress
+        initialFormValues.CustomCallbackAddress
       ),
-      PayMethods: initialRef.current.PayMethods.trim(),
-      AmountOptions: initialRef.current.AmountOptions.trim(),
-      AmountDiscount: initialRef.current.AmountDiscount.trim(),
-      StripeApiSecret: initialRef.current.StripeApiSecret.trim(),
-      StripeWebhookSecret: initialRef.current.StripeWebhookSecret.trim(),
-      StripePriceId: initialRef.current.StripePriceId.trim(),
-      StripeUnitPrice: initialRef.current.StripeUnitPrice,
-      StripeMinTopUp: initialRef.current.StripeMinTopUp,
+      PayMethods: initialFormValues.PayMethods.trim(),
+      AmountOptions: initialFormValues.AmountOptions.trim(),
+      AmountDiscount: initialFormValues.AmountDiscount.trim(),
+      StripeApiSecret: initialFormValues.StripeApiSecret.trim(),
+      StripeWebhookSecret: initialFormValues.StripeWebhookSecret.trim(),
+      StripePriceId: initialFormValues.StripePriceId.trim(),
+      StripeUnitPrice: initialFormValues.StripeUnitPrice,
+      StripeMinTopUp: initialFormValues.StripeMinTopUp,
       StripePromotionCodesEnabled:
-        initialRef.current.StripePromotionCodesEnabled,
-      CreemApiKey: initialRef.current.CreemApiKey.trim(),
-      CreemWebhookSecret: initialRef.current.CreemWebhookSecret.trim(),
-      CreemTestMode: initialRef.current.CreemTestMode,
-      CreemProducts: initialRef.current.CreemProducts.trim(),
-      WaffoSandbox: initialRef.current.WaffoSandbox,
-      WaffoMerchantId: initialRef.current.WaffoMerchantId.trim(),
-      WaffoCurrency: initialRef.current.WaffoCurrency.trim() || 'USD',
-      WaffoUnitPrice: initialRef.current.WaffoUnitPrice,
-      WaffoMinTopUp: initialRef.current.WaffoMinTopUp,
-      WaffoNotifyUrl: initialRef.current.WaffoNotifyUrl.trim(),
-      WaffoReturnUrl: initialRef.current.WaffoReturnUrl.trim(),
-      WaffoPublicCert: initialRef.current.WaffoPublicCert.trim(),
-      WaffoSandboxPublicCert: initialRef.current.WaffoSandboxPublicCert.trim(),
-      WaffoApiKey: initialRef.current.WaffoApiKey.trim(),
-      WaffoPrivateKey: initialRef.current.WaffoPrivateKey.trim(),
-      WaffoSandboxApiKey: initialRef.current.WaffoSandboxApiKey.trim(),
-      WaffoSandboxPrivateKey: initialRef.current.WaffoSandboxPrivateKey.trim(),
+        initialFormValues.StripePromotionCodesEnabled,
+      CreemApiKey: initialFormValues.CreemApiKey.trim(),
+      CreemWebhookSecret: initialFormValues.CreemWebhookSecret.trim(),
+      CreemTestMode: initialFormValues.CreemTestMode,
+      CreemProducts: initialFormValues.CreemProducts.trim(),
+      WaffoSandbox: initialFormValues.WaffoSandbox,
+      WaffoMerchantId: initialFormValues.WaffoMerchantId.trim(),
+      WaffoCurrency: initialFormValues.WaffoCurrency.trim() || 'USD',
+      WaffoUnitPrice: initialFormValues.WaffoUnitPrice,
+      WaffoMinTopUp: initialFormValues.WaffoMinTopUp,
+      WaffoNotifyUrl: initialFormValues.WaffoNotifyUrl.trim(),
+      WaffoReturnUrl: initialFormValues.WaffoReturnUrl.trim(),
+      WaffoPublicCert: initialFormValues.WaffoPublicCert.trim(),
+      WaffoSandboxPublicCert: initialFormValues.WaffoSandboxPublicCert.trim(),
+      WaffoApiKey: initialFormValues.WaffoApiKey.trim(),
+      WaffoPrivateKey: initialFormValues.WaffoPrivateKey.trim(),
+      WaffoSandboxApiKey: initialFormValues.WaffoSandboxApiKey.trim(),
+      WaffoSandboxPrivateKey: initialFormValues.WaffoSandboxPrivateKey.trim(),
       WaffoPayMethods: JSON.stringify(
         parseWaffoPayMethods(waffoDefaultValues.WaffoPayMethods)
       ),
-      WaffoPancakeMerchantID: initialRef.current.WaffoPancakeMerchantID.trim(),
-      WaffoPancakePrivateKey: initialRef.current.WaffoPancakePrivateKey.trim(),
+      WaffoPancakeMerchantID: initialFormValues.WaffoPancakeMerchantID.trim(),
+      WaffoPancakePrivateKey: initialFormValues.WaffoPancakePrivateKey.trim(),
       WaffoPancakeReturnURL: removeTrailingSlash(
-        initialRef.current.WaffoPancakeReturnURL.trim()
+        initialFormValues.WaffoPancakeReturnURL.trim()
       ),
     }
 
@@ -642,7 +630,7 @@ export function PaymentSettingsSection({
     }
 
     if (
-      sanitized.CustomAmount !== JSON.stringify(initialRef.current.CustomAmount)
+      sanitized.CustomAmount !== JSON.stringify(initialFormValues.CustomAmount)
     ) {
       updates.push({
         key: 'payment_setting.custom_amount',
@@ -888,7 +876,10 @@ export function PaymentSettingsSection({
     }
   }
 
-  const currentFormValues = form.watch()
+  const currentFormValues = useWatch({
+    control: form.control,
+    compute: (values: PaymentFormValues) => values,
+  })
   const waffoValues: WaffoSettingsValues = {
     WaffoApiKey: currentFormValues.WaffoApiKey,
     WaffoPrivateKey: currentFormValues.WaffoPrivateKey,
@@ -1057,7 +1048,7 @@ export function PaymentSettingsSection({
                       </FormItem>
                     )}
                   />
-                  {form.watch('CustomAmount.enabled') && (
+                  {currentFormValues.CustomAmount.enabled && (
                     <div className='grid items-start gap-6 md:grid-cols-2'>
                       <FormField
                         control={form.control}

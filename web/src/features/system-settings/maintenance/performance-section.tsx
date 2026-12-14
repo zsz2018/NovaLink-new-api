@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -52,6 +53,7 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   SettingsForm,
@@ -60,6 +62,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
@@ -188,7 +191,6 @@ type PerformanceStats = {
 export function PerformanceSection(props: Props) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const [stats, setStats] = useState<PerformanceStats | null>(null)
 
   const formDefaults = useMemo(
     () => buildFormDefaults(props.defaultValues),
@@ -197,44 +199,30 @@ export function PerformanceSection(props: Props) {
 
   const form = useForm<PerfFormInput, unknown, PerfFormValues>({
     resolver: zodResolver(perfSchema),
-    defaultValues: formDefaults,
+    values: formDefaults,
   })
 
-  const baselineRef = useRef<FlatPerfDefaults>(props.defaultValues)
-  const baselineSerializedRef = useRef<string>(
-    JSON.stringify(props.defaultValues)
+  const [baseline, setBaseline] = useSettingsDraft(
+    JSON.stringify(props.defaultValues),
+    () => props.defaultValues
   )
 
-  useEffect(() => {
-    const serialized = JSON.stringify(props.defaultValues)
-    if (serialized === baselineSerializedRef.current) return
-    baselineRef.current = props.defaultValues
-    baselineSerializedRef.current = serialized
-    form.reset(buildFormDefaults(props.defaultValues))
-  }, [props.defaultValues, form])
-
-  const fetchStats = useCallback(async () => {
-    try {
-      const res = await api.get('/api/performance/stats')
-      if (res.data.success) {
-        setStats(res.data.data)
-      } else {
-        handleServerError(res.data)
-      }
-    } catch (error) {
-      handleServerError(error)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchStats()
-  }, [fetchStats])
+  const { data: stats, refetch: fetchStats } = useQuery({
+    queryKey: ['performance', 'stats'],
+    queryFn: async (): Promise<PerformanceStats> => {
+      const response = await api.get('/api/performance/stats')
+      return requireServerSuccess(response.data).data
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 0,
+  })
 
   const onSubmit = async (values: PerfFormValues) => {
     const normalized = normalizeFormValues(values)
     const changedKeys = (
       Object.keys(normalized) as Array<keyof FlatPerfDefaults>
-    ).filter((key) => normalized[key] !== baselineRef.current[key])
+    ).filter((key) => normalized[key] !== baseline[key])
 
     if (changedKeys.length === 0) {
       toast.info(t('No changes to save'))
@@ -248,8 +236,7 @@ export function PerformanceSection(props: Props) {
       })
     }
 
-    baselineRef.current = normalized
-    baselineSerializedRef.current = JSON.stringify(normalized)
+    setBaseline(normalized)
     form.reset(buildFormDefaults(normalized))
     fetchStats()
   }
@@ -296,11 +283,18 @@ export function PerformanceSection(props: Props) {
     }
   }
 
-  const diskEnabled = form.watch('performance_setting.disk_cache_enabled')
-  const monitorEnabled = form.watch('performance_setting.monitor_enabled')
-  const maxCacheSizeRaw = form.watch(
-    'performance_setting.disk_cache_max_size_mb'
-  )
+  const diskEnabled = useWatch({
+    control: form.control,
+    name: 'performance_setting.disk_cache_enabled',
+  })
+  const monitorEnabled = useWatch({
+    control: form.control,
+    name: 'performance_setting.monitor_enabled',
+  })
+  const maxCacheSizeRaw = useWatch({
+    control: form.control,
+    name: 'performance_setting.disk_cache_max_size_mb',
+  })
   const maxCacheSizeMb =
     typeof maxCacheSizeRaw === 'number'
       ? maxCacheSizeRaw
@@ -546,7 +540,7 @@ export function PerformanceSection(props: Props) {
       <div className='space-y-4'>
         <div className='flex items-center gap-2'>
           <h4 className='font-medium'>{t('Performance Monitor')}</h4>
-          <Button variant='outline' size='sm' onClick={fetchStats}>
+          <Button variant='outline' size='sm' onClick={() => void fetchStats()}>
             {t('Refresh Stats')}
           </Button>
           <AlertDialog>

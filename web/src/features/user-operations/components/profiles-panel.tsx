@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import { getCoreRowModel } from '@tanstack/react-table'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableToolbar } from '@/components/data-table'
+import { useTableInstance } from '@/components/data-table/hooks/use-table-instance'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -40,7 +41,7 @@ export function ProfilesPanel() {
     queryFn: ({ signal }) =>
       getCreditProfiles({ p: page, page_size: pageSize, ...filters }, signal),
   })
-  const toolbar = useReactTable({
+  const toolbar = useTableInstance({
     data: query.data?.items ?? [],
     columns: [],
     getCoreRowModel: getCoreRowModel(),

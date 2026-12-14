@@ -156,11 +156,13 @@ it('opens a group name field directly from the empty workspace and uses the grou
 
 it('keeps the desktop directory beside the editor and scrolls long documents inside the panes', async () => {
   const { title } = await workspace()
-  const main = screen.getByRole('main')
   const directory = screen.getByRole('navigation', {
     name: 'Document directory',
   })
-  expect(main).toHaveClass('lg:grid')
+  const workspaceGrid = directory.parentElement
+  expect(workspaceGrid).toHaveClass('lg:grid')
+  expect(workspaceGrid).toContainElement(title)
+  expect(workspaceGrid).toContainElement(screen.getByLabelText('Live preview'))
   expect(directory).toHaveClass('overflow-y-auto', 'lg:row-start-3')
   expect(
     screen.getByRole('button', { name: 'Document directory' }).closest('header')

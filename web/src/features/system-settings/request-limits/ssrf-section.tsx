@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo, useRef } from 'react'
-import { useForm } from 'react-hook-form'
+import { useEffect, useMemo } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -51,6 +51,7 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const ssrfSchema = z.object({
@@ -160,8 +161,9 @@ const isEqual = (a: unknown, b: unknown) => {
 export function SSRFSection({ defaultValues }: SSRFSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const baselineRef = useRef<NormalizedSSRFValues>(
-    normalizeDefaults(defaultValues)
+  const [baseline, setBaseline] = useSettingsDraft(
+    defaultValues,
+    normalizeDefaults
   )
 
   const formDefaults = useMemo(
@@ -175,7 +177,6 @@ export function SSRFSection({ defaultValues }: SSRFSectionProps) {
   })
 
   useEffect(() => {
-    baselineRef.current = normalizeDefaults(defaultValues)
     form.reset(buildFormDefaults(defaultValues))
   }, [defaultValues, form])
 
@@ -183,7 +184,7 @@ export function SSRFSection({ defaultValues }: SSRFSectionProps) {
     const normalized = normalizeFormValues(data)
     const updates = (
       Object.keys(normalized) as Array<keyof NormalizedSSRFValues>
-    ).filter((key) => !isEqual(normalized[key], baselineRef.current[key]))
+    ).filter((key) => !isEqual(normalized[key], baseline[key]))
 
     if (updates.length === 0) {
       toast.info(t('No changes to save'))
@@ -198,11 +199,17 @@ export function SSRFSection({ defaultValues }: SSRFSectionProps) {
       })
     }
 
-    baselineRef.current = normalized
+    setBaseline(normalized)
   }
 
-  const domainFilterMode = form.watch('fetch_setting.domain_filter_mode')
-  const ipFilterMode = form.watch('fetch_setting.ip_filter_mode')
+  const domainFilterMode = useWatch({
+    control: form.control,
+    name: 'fetch_setting.domain_filter_mode',
+  })
+  const ipFilterMode = useWatch({
+    control: form.control,
+    name: 'fetch_setting.ip_filter_mode',
+  })
 
   return (
     <SettingsSection title={t('SSRF Protection')}>

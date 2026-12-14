@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { t } from 'i18next'
 import { useEffect, useId } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
@@ -72,10 +72,10 @@ export function RunDialog(props: {
     },
   })
   const setupHintID = useId()
-  const accountID = form.watch('account_id')
-  const deviceID = form.watch('device_id')
-  const flowID = form.watch('flow_id')
-  const mode = form.watch('mode')
+  const accountID = useWatch({ control: form.control, name: 'account_id' })
+  const deviceID = useWatch({ control: form.control, name: 'device_id' })
+  const flowID = useWatch({ control: form.control, name: 'flow_id' })
+  const mode = useWatch({ control: form.control, name: 'mode' })
   const account = props.state.config.accounts.find(
     (item) => item.id === accountID
   )
@@ -83,7 +83,10 @@ export function RunDialog(props: {
     (item) => item.id === account?.site_id
   )
   const backupOrigin = mode === 'record' ? site?.backup_origin : undefined
-  const recordingTarget = form.watch('record_target')
+  const recordingTarget = useWatch({
+    control: form.control,
+    name: 'record_target',
+  })
   const recordTarget =
     backupOrigin && recordingTarget === 'backup' ? 'backup' : undefined
   useEffect(() => {

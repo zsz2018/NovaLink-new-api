@@ -245,6 +245,41 @@ it('lists every change in the confirmation and saves only after confirming', asy
   })
 })
 
+it('keeps a pending price in the local draft when switching models and back', async () => {
+  const user = userEvent.setup()
+  const { onSave } = await renderForm()
+  await user.click(screen.getByText('gpt-image-2'))
+  const price = await screen.findByRole('textbox', { name: 'Fixed price' })
+  await user.clear(price)
+  await user.type(price, '0.05')
+  await user.click(screen.getByText('deepseek-v4'))
+  await waitFor(() =>
+    expect(screen.getByLabelText('Model name')).toHaveValue('deepseek-v4')
+  )
+  await user.click(screen.getByText('gpt-image-2'))
+  expect(
+    await screen.findByRole('textbox', { name: 'Fixed price' })
+  ).toHaveValue('0.05')
+  expect(onSave).not.toHaveBeenCalled()
+})
+
+it('keeps the original editor open when a dependent price has no input price', async () => {
+  const user = userEvent.setup()
+  const { onSave } = await renderForm()
+  await user.click(screen.getByText('deepseek-v4'))
+  const price = await screen.findByRole('textbox', { name: 'Input price' })
+  await user.clear(price)
+  await user.click(screen.getByText('gpt-image-2'))
+  expect(
+    await screen.findByText(
+      'Input price is required before saving dependent prices.'
+    )
+  ).toBeVisible()
+  expect(screen.getByLabelText('Model name')).toHaveValue('deepseek-v4')
+  expect(price).toHaveValue('')
+  expect(onSave).not.toHaveBeenCalled()
+})
+
 it('enables save for an edit still open in the editor and confirms it', async () => {
   const user = userEvent.setup()
   const { onSave } = await renderForm()

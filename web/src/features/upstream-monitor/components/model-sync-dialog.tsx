@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { useId, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
@@ -65,10 +65,14 @@ export function ModelSyncDialog(props: {
     },
   })
   const pending = form.formState.isSubmitting
-  const allowlist = form.watch('model_scope') === 'allowlist'
-  const selectedModels = form.watch('allowed_models')
-  const enabled = form.watch('enabled')
-  const autoRebind = form.watch('auto_rebind')
+  const allowlist =
+    useWatch({ control: form.control, name: 'model_scope' }) === 'allowlist'
+  const selectedModels = useWatch({
+    control: form.control,
+    name: 'allowed_models',
+  })
+  const enabled = useWatch({ control: form.control, name: 'enabled' })
+  const autoRebind = useWatch({ control: form.control, name: 'auto_rebind' })
   const scopeChanged = allowlist
     ? savedModels === undefined ||
       savedModels.length !== selectedModels.length ||

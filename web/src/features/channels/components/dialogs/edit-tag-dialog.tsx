@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -56,8 +56,10 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
   const queryClient = useQueryClient()
 
   // Form state
-  const [newTag, setNewTag] = useState('')
-  const [selectedModels, setSelectedModels] = useState<string[]>([])
+  const target = open ? currentTag : null
+  const [editingTag, setEditingTag] = useState(target)
+  const [newTag, setNewTag] = useState(target ?? '')
+  const [modelDraft, setSelectedModels] = useState<string[] | null>(null)
   const [customModel, setCustomModel] = useState('')
   const [modelMapping, setModelMapping] = useState('')
   const [selectedGroups, setSelectedGroups] = useState<string[]>([])
@@ -91,23 +93,16 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
     allModelsData?.data?.map((m) => m.id).filter(Boolean) || []
   const availableGroups = groupsData?.data || []
 
-  // Initialize form when tag changes
-  useEffect(() => {
-    if (open && currentTag) {
-      setNewTag(currentTag)
-      setModelMapping('')
-      setSelectedGroups([])
-      setCustomModel('')
-
-      // Load tag models
-      if (tagModelsData?.data) {
-        const models = tagModelsData.data.split(',').filter(Boolean)
-        setSelectedModels(models)
-      } else {
-        setSelectedModels([])
-      }
-    }
-  }, [open, currentTag, tagModelsData])
+  const selectedModels =
+    modelDraft ?? tagModelsData?.data?.split(',').filter(Boolean) ?? []
+  if (editingTag !== target) {
+    setEditingTag(target)
+    setNewTag(target ?? '')
+    setModelMapping('')
+    setSelectedGroups([])
+    setCustomModel('')
+    setSelectedModels(null)
+  }
 
   const handleAddCustomModel = () => {
     if (!customModel.trim()) return

@@ -59,6 +59,7 @@ export function ExportLogsDialog() {
   const { status } = useStatus()
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
+  const [now, setNow] = useState(Date.now)
   const [exportedCount, setExportedCount] = useState<number | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -71,7 +72,7 @@ export function ExportLogsDialog() {
   if (startMs !== undefined && endMs !== undefined) {
     if (endMs < startMs) {
       rangeError = t('End time must be after start time')
-    } else if (Math.min(endMs, Date.now()) - startMs > maxDays * DAY_MS) {
+    } else if (Math.min(endMs, now) - startMs > maxDays * DAY_MS) {
       rangeError = t('The time range cannot exceed {{days}} days', {
         days: maxDays,
       })
@@ -87,6 +88,7 @@ export function ExportLogsDialog() {
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
+      setNow(Date.now())
       const defaults = getDefaultTimeRange()
       setRange({
         start: searchParams.startTime
@@ -104,6 +106,14 @@ export function ExportLogsDialog() {
 
   const handleExport = async () => {
     if (!range.start || !range.end || !canExport) return
+    const submittedAt = Date.now()
+    if (
+      Math.min(range.end.getTime(), submittedAt) - range.start.getTime() >
+      maxDays * DAY_MS
+    ) {
+      setNow(submittedAt)
+      return
+    }
     const controller = new AbortController()
     abortRef.current = controller
     const lines = [toCsvLine(getLogCsvHeader(isAdminView, t))]
@@ -185,7 +195,10 @@ export function ExportLogsDialog() {
         <CompactDateTimeRangePicker
           start={range.start}
           end={range.end}
-          onChange={setRange}
+          onChange={(value) => {
+            setNow(Date.now())
+            setRange(value)
+          }}
         />
         {rangeError && (
           <p role='alert' className='text-destructive text-sm'>

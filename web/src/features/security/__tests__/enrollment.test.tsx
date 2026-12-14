@@ -29,12 +29,16 @@ import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { OAUTH_POPUP_CALLBACK_MESSAGE } from '@/features/auth/constants'
+import {
+  OAUTH_POPUP_CALLBACK_MESSAGE,
+  TELEGRAM_BIND_RESULT_MESSAGE,
+} from '@/features/auth/constants'
 import type { UserProfile } from '@/features/profile/types'
 import { api } from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import { AccountBindings } from '../components/account-bindings'
+import { TelegramBindDialog } from '../components/dialogs/telegram-bind-dialog'
 import { PasskeyCard } from '../components/passkey-card'
 import { TwoFACard } from '../components/two-fa-card'
 
@@ -127,6 +131,52 @@ it.each(['2fa', 'passkey'] as const)(
     expect(navigator.credentials.create).not.toHaveBeenCalled()
   }
 )
+
+it('ignores the previous Telegram callback after retry and accepts the new flow', async () => {
+  const response = (token: string) => ({
+    data: {
+      success: true,
+      data: {
+        flow_token: token,
+        callback_url: '/callback',
+        expires_at: expiresAt(),
+      },
+    },
+  })
+  vi.spyOn(api, 'post')
+    .mockResolvedValueOnce(response('first'))
+    .mockResolvedValueOnce(response('second'))
+  const onSuccess = vi.fn()
+  const user = userEvent.setup()
+  const notify = (token: string, success: boolean) => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: {
+          type: TELEGRAM_BIND_RESULT_MESSAGE,
+          flow_token: token,
+          success,
+        },
+      })
+    )
+  }
+  await act(async () => {
+    render(
+      <TelegramBindDialog
+        open
+        botName='test'
+        onOpenChange={vi.fn()}
+        onSuccess={onSuccess}
+      />
+    )
+  })
+  act(() => notify('first', false))
+  await user.click(await screen.findByRole('button', { name: 'Retry' }))
+  act(() => notify('first', true))
+  expect(onSuccess).not.toHaveBeenCalled()
+  act(() => notify('second', true))
+  expect(onSuccess).toHaveBeenCalledOnce()
+})
 
 it('refreshes Telegram bindings from the server result after the callback popup has closed', async () => {
   const popup = {

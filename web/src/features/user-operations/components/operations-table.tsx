@@ -1,4 +1,4 @@
-import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import { getCoreRowModel } from '@tanstack/react-table'
 import { useEffect, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -7,6 +7,7 @@ import {
   StaticDataTable,
   type StaticDataTableColumn,
 } from '@/components/data-table'
+import { useTableInstance } from '@/components/data-table/hooks/use-table-instance'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
@@ -30,7 +31,7 @@ export function OperationsTable<T>(props: {
   renderData?: (items: T[]) => ReactNode
 }) {
   const { t } = useTranslation()
-  const table = useReactTable({
+  const table = useTableInstance({
     data: props.data?.items ?? [],
     columns: [],
     getCoreRowModel: getCoreRowModel(),

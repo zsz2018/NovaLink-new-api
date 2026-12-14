@@ -215,6 +215,22 @@ async function openRevoke(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('access tokens card', () => {
+  it('marks a token expired while the list stays open', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(NOW * 1000)
+      list.items = [tokenItem({ expires_at: NOW + 60 })]
+      renderCard()
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(screen.getByText('deploy script')).toBeVisible()
+      expect(screen.queryByText('Expired')).not.toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(screen.getByText('Expired')).toBeVisible()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lists tokens with their permissions and expiry state', async () => {
     list = {
       items: [

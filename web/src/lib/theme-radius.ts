@@ -44,7 +44,11 @@ export function useThemeRadiusPx(
   const [radius, setRadius] = useState<number | undefined>()
 
   useEffect(() => {
-    setRadius(resolveThemeRadiusPx(cssVariable))
+    // Measure once the active theme's CSS variables have been applied.
+    const frame = requestAnimationFrame(() =>
+      setRadius(resolveThemeRadiusPx(cssVariable))
+    )
+    return () => cancelAnimationFrame(frame)
   }, [cssVariable, refreshKey])
 
   return radius

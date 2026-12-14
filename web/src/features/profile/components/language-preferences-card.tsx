@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Languages, Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -50,11 +50,14 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
     return normalizeInterfaceLanguage(settings.language || i18n.language)
   }, [props.profile?.setting, i18n.language])
 
-  const [currentLanguage, setCurrentLanguage] = useState(savedLanguage)
-
-  useEffect(() => {
-    setCurrentLanguage(savedLanguage)
-  }, [savedLanguage])
+  const [selection, setSelection] = useState({
+    savedLanguage,
+    current: savedLanguage,
+  })
+  if (selection.savedLanguage !== savedLanguage) {
+    setSelection({ savedLanguage, current: savedLanguage })
+  }
+  const currentLanguage = selection.current
 
   const handleLanguageChange = async (language: string | null) => {
     if (!language) return
@@ -62,11 +65,10 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
     if (nextLanguage === currentLanguage) return
 
     const previousLanguage = currentLanguage
-    setCurrentLanguage(nextLanguage)
+    setSelection({ savedLanguage, current: nextLanguage })
     setSaving(true)
-    await i18n.changeLanguage(nextLanguage)
-
     try {
+      await i18n.changeLanguage(nextLanguage)
       const response = await updateUserLanguage(nextLanguage)
       if (!response.success) {
         throw createServerError(response, t('Failed to update settings'))
@@ -89,7 +91,7 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
       props.onProfileUpdate()
       toast.success(t('Language preference saved'))
     } catch (error) {
-      setCurrentLanguage(previousLanguage)
+      setSelection({ savedLanguage, current: previousLanguage })
       await i18n.changeLanguage(previousLanguage)
       handleServerError(error, t('Failed to update settings'))
     } finally {

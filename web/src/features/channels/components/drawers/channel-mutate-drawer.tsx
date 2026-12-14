@@ -341,6 +341,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http_protocol',
   'http2_connection_shards',
   'tls_insecure_skip_verify',
+  'no_charge_empty_failure',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
   'system_prompt',
@@ -5398,6 +5399,7 @@ export function ChannelMutateDrawer({
 
       {paramOverrideEditorOpen && !sensitiveLocked && (
         <ParamOverrideEditorDialog
+          key={formValues.param_override || ''}
           open={paramOverrideEditorOpen}
           value={formValues.param_override || ''}
           onOpenChange={setParamOverrideEditorOpen}

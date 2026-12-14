@@ -28,16 +28,16 @@ func MonitorAnnouncementEntries(ctx context.Context, lang string, includeOrigina
 			return nil, err
 		}
 		var body strings.Builder
-		body.WriteString(i18n.Translate(lang, "monitor_announcement.title"))
+		body.WriteString(i18n.Translate(lang, i18n.MsgMonitorAnnouncementTitle))
 		category := "default"
 		for _, group := range groups {
-			fmt.Fprintf(&body, "\n\n**%s**\n\n", i18n.Translate(lang, "monitor_announcement.group", map[string]any{"Group": monitorAnnouncementName(group.Group)}))
+			fmt.Fprintf(&body, "\n\n**%s**\n\n", i18n.Translate(lang, i18n.MsgMonitorAnnouncementGroup, map[string]any{"Group": monitorAnnouncementName(group.Group)}))
 			if group.OldRatio != nil && group.NewRatio != nil {
 				if *group.NewRatio > *group.OldRatio {
 					category = "warning"
 				}
 				body.WriteString("- ")
-				body.WriteString(i18n.Translate(lang, "monitor_announcement.repriced", map[string]any{
+				body.WriteString(i18n.Translate(lang, i18n.MsgMonitorAnnouncementRepriced, map[string]any{
 					"Before": formatMonitorAnnouncementRatio(*group.OldRatio),
 					"After":  formatMonitorAnnouncementRatio(*group.NewRatio),
 					"Models": monitorAnnouncementNames(group.Repriced),
@@ -46,10 +46,10 @@ func MonitorAnnouncementEntries(ctx context.Context, lang string, includeOrigina
 			}
 			if len(group.Disabled) > 0 {
 				category = "warning"
-				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, "monitor_announcement.disabled", map[string]any{"Models": monitorAnnouncementNames(group.Disabled)}))
+				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, i18n.MsgMonitorAnnouncementDisabled, map[string]any{"Models": monitorAnnouncementNames(group.Disabled)}))
 			}
 			if len(group.Enabled) > 0 {
-				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, "monitor_announcement.enabled", map[string]any{"Models": monitorAnnouncementNames(group.Enabled)}))
+				fmt.Fprintf(&body, "- %s\n", i18n.Translate(lang, i18n.MsgMonitorAnnouncementEnabled, map[string]any{"Models": monitorAnnouncementNames(group.Enabled)}))
 			}
 		}
 		original := strings.TrimSpace(body.String())

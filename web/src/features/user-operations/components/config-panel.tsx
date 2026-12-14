@@ -90,10 +90,13 @@ export function CreditConfigForm(props: {
   const baseline = useRef(
     withReferralDefaults(props.config, props.commissionBasis)
   )
-  const form = useForm<UserCreditConfig>({
-    resolver: zodResolver(
-      creditConfigValidator(props.annualLevelsEnabled, () => baseline.current)
-    ),
+  const form = useForm<UserCreditConfig, typeof baseline>({
+    context: baseline,
+    resolver: (values, context, options) => {
+      const saved = context?.current
+      const schema = creditConfigValidator(props.annualLevelsEnabled, saved)
+      return zodResolver(schema)(values, context, options)
+    },
     defaultValues: withReferralDefaults(props.config, props.commissionBasis),
   })
   const [enabled, levelCount] = useWatch({

@@ -1,5 +1,5 @@
 import { QRCodeSVG } from 'qrcode.react'
-import { useEffect, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -15,23 +15,36 @@ import {
   useAlipayStatusLabel,
 } from '../../lib/alipay-direct'
 
-export function AlipayCheckoutMaterial(props: {
-  order: AlipayOrder
-  checkout?: AlipayOrder
-}) {
+function useCheckoutExpired(order?: AlipayOrder) {
+  const deadline = order?.status === 'pending' ? order.expires_at * 1000 : null
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (deadline === null) return () => {}
+      const remaining = deadline - Date.now()
+      if (!Number.isFinite(remaining) || remaining <= 0) return () => {}
+      const timer = window.setTimeout(notify, remaining)
+      return () => window.clearTimeout(timer)
+    },
+    [deadline]
+  )
+  return useSyncExternalStore(
+    subscribe,
+    () => deadline !== null && !(Date.now() < deadline)
+  )
+}
+
+type CheckoutProps = { order: AlipayOrder; checkout?: AlipayOrder }
+
+export function AlipayCheckoutMaterial(props: CheckoutProps) {
+  const expired = useCheckoutExpired(props.order)
+  return <CheckoutMaterial {...props} expired={expired} />
+}
+
+function CheckoutMaterial(props: CheckoutProps & { expired: boolean }) {
   const { t } = useTranslation()
-  const [now, setNow] = useState(Date.now)
   const { order, checkout } = props
-  useEffect(() => {
-    if (order.status !== 'pending') return
-    const timer = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, order.expires_at * 1000 - Date.now())
-    )
-    return () => window.clearTimeout(timer)
-  }, [order.status, order.expires_at])
   if (order.status !== 'pending') return null
-  if (order.expires_at * 1000 <= now) {
+  if (props.expired) {
     return (
       <p>
         {t('Checkout expired. Refresh the order status before paying again.')}
@@ -122,16 +135,15 @@ export function AlipayDirectDialog(props: {
     quote.data.currency === 'CNY' &&
     Number.isSafeInteger(quote.data.amount_fen) &&
     quote.data.amount_fen > 0
+  const expired = useCheckoutExpired(order)
   const retryPayment =
     !!attempt &&
     (!order ||
-      (order.status === 'pending' &&
-        !!checkout?.checkout_error &&
-        order.expires_at * 1000 > Date.now()))
+      (order.status === 'pending' && !!checkout?.checkout_error && !expired))
   const canResume =
     !attempt &&
     order?.status === 'pending' &&
-    order.expires_at * 1000 > Date.now() &&
+    !expired &&
     (!checkout || checkout.checkout_error)
   const error =
     start.error ||
@@ -221,14 +233,16 @@ export function AlipayDirectDialog(props: {
           </AlertDescription>
         </Alert>
       )}
-      {checkout?.checkout_error && order?.status === 'pending' && (
+      {checkout?.checkout_error && order?.status === 'pending' && !expired && (
         <Alert>
           <AlertDescription>
             {t('Checkout is unavailable. Retry to continue the same order.')}
           </AlertDescription>
         </Alert>
       )}
-      {order && <AlipayCheckoutMaterial order={order} checkout={checkout} />}
+      {order && (
+        <CheckoutMaterial expired={expired} order={order} checkout={checkout} />
+      )}
     </Dialog>
   )
 }

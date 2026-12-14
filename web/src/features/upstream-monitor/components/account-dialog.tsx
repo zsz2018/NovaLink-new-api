@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
@@ -47,7 +47,7 @@ export function AccountDialog(props: {
           : (account?.fee_bearer ?? 'self'),
     },
   })
-  const siteID = form.watch('site_id')
+  const siteID = useWatch({ control: form.control, name: 'site_id' })
   const submit = async (values: AccountDraft) => {
     const next: MonitorAccount = {
       ...account,

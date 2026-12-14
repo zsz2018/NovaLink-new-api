@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -47,9 +47,11 @@ export function RenameDeploymentDialog({
   const [name, setName] = useState(currentName || '')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  useEffect(() => {
-    if (open) setName(currentName || '')
-  }, [open, currentName])
+  const [sourceName, setSourceName] = useState(currentName)
+  if (sourceName !== currentName || (!open && name !== (currentName ?? ''))) {
+    setSourceName(currentName)
+    setName(currentName ?? '')
+  }
 
   const trimmed = name.trim()
 

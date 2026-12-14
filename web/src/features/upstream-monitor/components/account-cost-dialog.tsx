@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useId, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
@@ -67,9 +67,9 @@ export function AccountCostDialog(props: {
       models: props.account.official_estimate?.models ?? [],
     },
   })
-  const enabled = form.watch('enabled')
-  const version = form.watch('catalog_version')
-  const models = form.watch('models')
+  const enabled = useWatch({ control: form.control, name: 'enabled' })
+  const version = useWatch({ control: form.control, name: 'catalog_version' })
+  const models = useWatch({ control: form.control, name: 'models' })
   const catalog = props.state.official_catalogs?.find(
     (item) => item.version === version
   )
