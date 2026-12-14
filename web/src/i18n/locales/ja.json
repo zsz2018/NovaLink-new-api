@@ -13,6 +13,7 @@
     "Manually edited": "手動で編集済み",
     "New group price accepted.": "グループの新しい価格を承認しました。",
     "Original announcement text": "お知らせの原文",
+    "Enterprise feature: Give each employee an API key with its own per-period quota.": "法人向け機能：従業員ごとに API キーを発行し、期間ごとのクォータを個別に設定できます。",
     "Period count": "期間の長さ",
     "Period unit": "期間の単位",
     "Periodic quota reset": "クォータの定期リセット",

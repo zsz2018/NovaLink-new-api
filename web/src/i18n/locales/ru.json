@@ -13,6 +13,7 @@
     "Manually edited": "Изменено вручную",
     "New group price accepted.": "Новая цена группы принята.",
     "Original announcement text": "Исходный текст объявления",
+    "Enterprise feature: Give each employee an API key with its own per-period quota.": "Корпоративная функция: выдайте каждому сотруднику ключ API с отдельной квотой на период.",
     "Period count": "Количество единиц в периоде",
     "Period unit": "Единица периода",
     "Periodic quota reset": "Периодический сброс квоты",

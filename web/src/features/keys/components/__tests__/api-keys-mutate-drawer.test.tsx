@@ -736,6 +736,20 @@ describe('API keys mutate drawer user quota query switch', () => {
 })
 
 describe('API key periodic quota reset', () => {
+  test('explains per-employee quotas before periodic reset is enabled', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer()
+
+    const resetSwitch = screen.getByRole('switch', {
+      name: 'Periodic quota reset',
+    })
+    const hint =
+      'Enterprise feature: Give each employee an API key with its own per-period quota.'
+    expect(resetSwitch).not.toBeChecked()
+    expect(screen.getByText(hint)).toBeVisible()
+    expect(resetSwitch).toHaveAccessibleDescription(hint)
+  })
+
   test('only shows reset controls with Unlimited selected and sends an explicit disabled configuration', async () => {
     const payloads: Array<Record<string, unknown>> = []
     installApiFixtures(payloads)

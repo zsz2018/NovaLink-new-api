@@ -13,6 +13,7 @@
     "Manually edited": "Đã chỉnh sửa thủ công",
     "New group price accepted.": "Đã chấp nhận giá mới của nhóm.",
     "Original announcement text": "Văn bản thông báo gốc",
+    "Enterprise feature: Give each employee an API key with its own per-period quota.": "Tính năng doanh nghiệp: cấp cho mỗi nhân viên một khóa API với hạn mức riêng cho từng kỳ.",
     "Period count": "Số đơn vị mỗi chu kỳ",
     "Period unit": "Đơn vị chu kỳ",
     "Periodic quota reset": "Đặt lại hạn mức định kỳ",

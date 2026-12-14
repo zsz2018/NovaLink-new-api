@@ -40,6 +40,7 @@ import { useTranslation } from 'react-i18next'
 import { sideDrawerSwitchItemClassName } from '@/components/drawer-layout'
 import {
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -70,9 +71,16 @@ export function ApiKeyQuotaResetFields(props: { currencyLabel: string }) {
 
         render={({ field }) => (
           <FormItem className={sideDrawerSwitchItemClassName()}>
-            <FormLabel className='text-sm'>
-              {t('Periodic quota reset')}
-            </FormLabel>
+            <div className='flex flex-col gap-0.5'>
+              <FormLabel className='text-sm'>
+                {t('Periodic quota reset')}
+              </FormLabel>
+              <FormDescription className='text-xs'>
+                {t(
+                  'Enterprise feature: Give each employee an API key with its own per-period quota.'
+                )}
+              </FormDescription>
+            </div>
             <FormControl>
               <Switch checked={field.value} onCheckedChange={field.onChange} />
             </FormControl>
