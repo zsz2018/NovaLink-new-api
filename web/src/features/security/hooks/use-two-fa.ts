@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 
 import type { TwoFAStatus } from '@/features/profile/types'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -38,28 +38,40 @@ export function useTwoFA(enabled = true) {
   const [status, setStatus] = useState<TwoFAStatus>(DEFAULT_STATUS)
   const [error, setError] = useState<string>()
 
-  const fetchStatus = useCallback(async () => {
-    if (!enabled) return
-
-    try {
-      setLoading(true)
-      setError(undefined)
-      setStatus(await get2FAStatus())
-    } catch (error) {
-      setError(AuthOperationError.from(error).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [enabled])
+  const statusRequest = useRef<symbol | null>(null)
+  const loadStatus = useCallback(() => {
+    const request = Symbol()
+    statusRequest.current = request
+    return get2FAStatus()
+      .then((result) => {
+        if (request !== statusRequest.current) return
+        setStatus(result)
+        setError(undefined)
+      })
+      .catch((error) => {
+        if (request === statusRequest.current) {
+          setError(AuthOperationError.from(error).message)
+        }
+      })
+      .finally(() => {
+        if (request === statusRequest.current) setLoading(false)
+      })
+  }, [])
 
   useEffect(() => {
-    fetchStatus()
-  }, [fetchStatus])
+    if (!enabled) return
+    void loadStatus()
+    return () => {
+      statusRequest.current = null
+    }
+  }, [enabled, loadStatus])
 
-  return {
-    status,
-    loading,
-    error,
-    refetch: fetchStatus,
-  }
+  const refetch = useCallback(() => {
+    if (!enabled) return
+    setLoading(true)
+    setError(undefined)
+    return loadStatus()
+  }, [enabled, loadStatus])
+
+  return { status, loading, error, refetch }
 }

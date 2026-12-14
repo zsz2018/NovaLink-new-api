@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -68,15 +68,20 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
     enabled: props.open,
   })
 
-  // The dialog edits a local copy so a half-typed row is never pushed to the
-  // server; it is re-seeded whenever the dialog opens with fresh server data.
-  useEffect(() => {
-    if (props.open && sourcesQuery.data) {
-      setDraft(
-        sourcesQuery.data.map((source) => ({ ...source, rowId: makeRowId() }))
-      )
-    }
-  }, [props.open, sourcesQuery.data])
+  // Seed once per open. A background refetch must not discard edits.
+  const [seeded, setSeeded] = useState(false)
+  if (!props.open && seeded) {
+    setSeeded(false)
+    setDraft([])
+  } else if (props.open && !seeded && sourcesQuery.data) {
+    setSeeded(true)
+    setDraft(
+      sourcesQuery.data.map((source, position) => ({
+        ...source,
+        rowId: `saved-${position}`,
+      }))
+    )
+  }
 
   const saveMutation = useMutation({
     mutationFn: updateMarketplaceSources,
@@ -174,12 +179,11 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
           ))}
           <Button
             variant='outline'
-            onClick={() =>
-              setDraft((rows) => [
-                ...rows,
-                { name: '', index_url: '', rowId: makeRowId() },
-              ])
-            }
+            disabled={!seeded}
+            onClick={() => {
+              const rowId = makeRowId()
+              setDraft((rows) => [...rows, { name: '', index_url: '', rowId }])
+            }}
           >
             <Plus />
             {t('Add source')}
@@ -198,7 +202,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
             {t('Cancel')}
           </Button>
           <Button
-            disabled={invalidRow || saveMutation.isPending}
+            disabled={!seeded || invalidRow || saveMutation.isPending}
             onClick={() =>
               saveMutation.mutate(
                 draft.map((row) => ({

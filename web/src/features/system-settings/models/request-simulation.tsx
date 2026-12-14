@@ -70,6 +70,92 @@ type RequestSimulationProps = {
   mode: 'token' | 'task'
 }
 
+function simulateRequest(
+  input: Pick<
+    RequestSimulationProps,
+    'expression' | 'tokens' | 'usage' | 'usageSchema'
+  > & {
+    body: string
+    headers: string
+    imageCount: string
+    timeMode: string
+    fixedTime: string
+    liveTime?: number
+  }
+) {
+  const { body, headers, imageCount, timeMode, fixedTime, liveTime, usage } =
+    input
+  let requestBody: unknown
+  let requestHeaders: unknown
+  try {
+    requestBody = JSON.parse(body)
+  } catch {
+    return { inputError: 'Request body must be a JSON object.' }
+  }
+  if (
+    requestBody === null ||
+    typeof requestBody !== 'object' ||
+    Array.isArray(requestBody)
+  ) {
+    return { inputError: 'Request body must be a JSON object.' }
+  }
+  try {
+    requestHeaders = JSON.parse(headers.trim() || '{}')
+  } catch {
+    return {
+      inputError: 'Request headers must be a JSON object with string values.',
+    }
+  }
+  if (
+    requestHeaders === null ||
+    typeof requestHeaders !== 'object' ||
+    Array.isArray(requestHeaders) ||
+    Object.values(requestHeaders).some((value) => typeof value !== 'string')
+  ) {
+    return {
+      inputError: 'Request headers must be a JSON object with string values.',
+    }
+  }
+  let now = liveTime === undefined ? undefined : new Date(liveTime)
+  if (timeMode === 'fixed') {
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+        fixedTime
+      )
+    ) {
+      return {
+        inputError: 'Enter an ISO date and time with a timezone offset.',
+      }
+    }
+    now = new Date(fixedTime)
+    const calendarDate = new Date(`${fixedTime.slice(0, 10)}T00:00:00Z`)
+    if (
+      !Number.isFinite(calendarDate.getTime()) ||
+      calendarDate.toISOString().slice(0, 10) !== fixedTime.slice(0, 10) ||
+      !Number.isFinite(now.getTime())
+    ) {
+      return {
+        inputError: 'Enter an ISO date and time with a timezone offset.',
+      }
+    }
+  }
+  for (const [field, schema] of Object.entries(input.usageSchema ?? {})) {
+    if (schema.type === 'boolean' && typeof usage?.[field] !== 'boolean') {
+      return { inputError: 'Simulation context is missing.' }
+    }
+  }
+  return evaluateBillingExpression(input.expression, {
+    imageCount: Number(imageCount),
+    tokens: input.tokens,
+    usage,
+    now,
+    request: {
+      body: requestBody,
+      headers: requestHeaders as Record<string, string>,
+    },
+  })
+}
+
 /** Explicitly opting in supplies an empty request; ordinary price displays never do. */
 export function RequestSimulation(props: RequestSimulationProps) {
   const { t, i18n } = useTranslation()
@@ -110,74 +196,17 @@ export function RequestSimulation(props: RequestSimulationProps) {
 
   const result = useMemo(() => {
     if (!open) return null
-    let requestBody: unknown
-    let requestHeaders: unknown
-    try {
-      requestBody = JSON.parse(body)
-    } catch {
-      return { inputError: 'Request body must be a JSON object.' }
-    }
-    if (
-      requestBody === null ||
-      typeof requestBody !== 'object' ||
-      Array.isArray(requestBody)
-    ) {
-      return { inputError: 'Request body must be a JSON object.' }
-    }
-    try {
-      requestHeaders = JSON.parse(headers.trim() || '{}')
-    } catch {
-      return {
-        inputError: 'Request headers must be a JSON object with string values.',
-      }
-    }
-    if (
-      requestHeaders === null ||
-      typeof requestHeaders !== 'object' ||
-      Array.isArray(requestHeaders) ||
-      Object.values(requestHeaders).some((value) => typeof value !== 'string')
-    ) {
-      return {
-        inputError: 'Request headers must be a JSON object with string values.',
-      }
-    }
-    let now = liveTime === undefined ? new Date() : new Date(liveTime)
-    if (timeMode === 'fixed') {
-      if (
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-          fixedTime
-        )
-      ) {
-        return {
-          inputError: 'Enter an ISO date and time with a timezone offset.',
-        }
-      }
-      now = new Date(fixedTime)
-      const calendarDate = new Date(`${fixedTime.slice(0, 10)}T00:00:00Z`)
-      if (
-        !Number.isFinite(calendarDate.getTime()) ||
-        calendarDate.toISOString().slice(0, 10) !== fixedTime.slice(0, 10) ||
-        !Number.isFinite(now.getTime())
-      ) {
-        return {
-          inputError: 'Enter an ISO date and time with a timezone offset.',
-        }
-      }
-    }
-    for (const [field, schema] of Object.entries(props.usageSchema ?? {})) {
-      if (schema.type === 'boolean' && typeof usage?.[field] !== 'boolean') {
-        return { inputError: 'Simulation context is missing.' }
-      }
-    }
-    return evaluateBillingExpression(props.expression, {
-      imageCount: Number(imageCount),
+    return simulateRequest({
+      expression: props.expression,
       tokens: props.tokens,
+      usageSchema: props.usageSchema,
       usage,
-      now,
-      request: {
-        body: requestBody,
-        headers: requestHeaders as Record<string, string>,
-      },
+      imageCount,
+      body,
+      headers,
+      timeMode,
+      fixedTime,
+      liveTime,
     })
   }, [
     open,

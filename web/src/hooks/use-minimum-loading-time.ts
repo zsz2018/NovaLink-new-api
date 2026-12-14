@@ -26,26 +26,21 @@ export function useMinimumLoadingTime(
   loading: boolean,
   minimumTime = 1000
 ): boolean {
-  const [showSkeleton, setShowSkeleton] = useState(loading)
-  // eslint-disable-next-line react-hooks/purity
-  const loadingStartRef = useRef(Date.now())
-
+  const [holding, setHolding] = useState(loading)
+  const [wasLoading, setWasLoading] = useState(loading)
+  const startedAt = useRef<number | null>(null)
+  if (wasLoading !== loading) {
+    setWasLoading(loading)
+    if (loading) setHolding(true)
+  }
   useEffect(() => {
-    if (loading) {
-      loadingStartRef.current = Date.now()
-      setShowSkeleton(true)
-    } else {
-      const elapsed = Date.now() - loadingStartRef.current
-      const remaining = Math.max(0, minimumTime - elapsed)
-
-      if (remaining === 0) {
-        setShowSkeleton(false)
-      } else {
-        const timer = setTimeout(() => setShowSkeleton(false), remaining)
-        return () => clearTimeout(timer)
-      }
-    }
-  }, [loading, minimumTime])
-
-  return showSkeleton
+    if (loading) startedAt.current = Date.now()
+  }, [loading])
+  useEffect(() => {
+    if (loading || !holding || startedAt.current === null) return
+    const remaining = Math.max(0, startedAt.current + minimumTime - Date.now())
+    const timer = window.setTimeout(() => setHolding(false), remaining)
+    return () => window.clearTimeout(timer)
+  }, [holding, loading, minimumTime])
+  return loading || holding
 }

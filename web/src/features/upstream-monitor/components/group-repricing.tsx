@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
@@ -207,7 +207,7 @@ function RepricingForm(props: {
       threshold: props.threshold ?? '',
     },
   })
-  const enabled = form.watch('enabled')
+  const enabled = useWatch({ control: form.control, name: 'enabled' })
 
   const save = async (draft: RepricingDraft): Promise<void> => {
     if (pending || stale) return

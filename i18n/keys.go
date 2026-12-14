@@ -55,6 +55,7 @@ const (
 	MsgRelayRequestRejected              = "relay.request_rejected"
 	MsgRelayRequestPluginFailed          = "relay.request_plugin_failed"
 	MsgRelayResponseRejected             = "relay.response_rejected"
+	MsgRelayUpstreamNoOutput             = "relay.upstream_no_output"
 )
 
 // Emails and the name of the token created at registration, in the
@@ -91,6 +92,15 @@ const (
 	MsgSecurityEventLoginLinked          = "email.security_event.login_linked"
 	MsgSecurityEventLoginUnlinked        = "email.security_event.login_unlinked"
 	MsgSecurityEventWeChatLinked         = "email.security_event.wechat_linked"
+)
+
+// Automatic upstream-monitor announcements.
+const (
+	MsgMonitorAnnouncementTitle    = "monitor_announcement.title"
+	MsgMonitorAnnouncementGroup    = "monitor_announcement.group"
+	MsgMonitorAnnouncementRepriced = "monitor_announcement.repriced"
+	MsgMonitorAnnouncementDisabled = "monitor_announcement.disabled"
+	MsgMonitorAnnouncementEnabled  = "monitor_announcement.enabled"
 )
 
 // Low-quota notices, in the recipient's saved language

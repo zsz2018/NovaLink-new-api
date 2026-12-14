@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { createServerError } from '@/lib/server-error-message'
 
@@ -44,17 +44,23 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
   })
   const sequence = useRef(0)
 
-  useEffect(() => {
-    sequence.current += 1
-    setState((previous) => {
-      if (previous.status === 'idle') return previous
-      if (!props.enabled) return { status: 'idle', models: [] }
-      return { status: 'stale', models: previous.models }
-    })
+  const request = props.enabled ? props.request : null
+  const [activeRequest, setActiveRequest] = useState(request)
+  if (activeRequest !== request) {
+    setActiveRequest(request)
+    if (state.status !== 'idle') {
+      setState(
+        request
+          ? { status: 'stale', models: state.models }
+          : { status: 'idle', models: [] }
+      )
+    }
+  }
+  useLayoutEffect(() => {
     return () => {
       sequence.current += 1
     }
-  }, [props.enabled, props.request])
+  }, [request])
 
   const fetch = useCallback(async () => {
     if (!props.enabled) return

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -66,6 +66,11 @@ interface NotificationTabProps {
   quotaRemindThreshold: number
 }
 
+// A zero threshold uses the site default and displays as an empty input.
+function thresholdValue(threshold: number): string {
+  return threshold ? String(quotaUnitsToDollars(threshold)) : ''
+}
+
 export function NotificationTab({
   profile,
   onUpdate,
@@ -76,8 +81,19 @@ export function NotificationTab({
   const role = profile?.role ?? 0
   const isAdmin = role >= ROLE.ADMIN
   const [loading, setLoading] = useState(false)
-  const [settings, setSettings] = useState(() => normalizeUserSettings())
-  const [thresholdInput, setThresholdInput] = useState('')
+  const [settings, setSettings] = useState(() =>
+    normalizeUserSettings(profile?.setting)
+  )
+  const [thresholdInput, setThresholdInput] = useState(() =>
+    thresholdValue(settings.quota_warning_threshold)
+  )
+  const [source, setSource] = useState(profile)
+  if (source?.id !== profile?.id || source?.setting !== profile?.setting) {
+    const next = normalizeUserSettings(profile?.setting)
+    setSource(profile)
+    setSettings(next)
+    setThresholdInput(thresholdValue(next.quota_warning_threshold))
+  }
 
   // Update form field helper
   const updateField = useCallback(
@@ -89,19 +105,6 @@ export function NotificationTab({
     },
     []
   )
-
-  useEffect(() => {
-    if (profile?.setting) {
-      const next = normalizeUserSettings(profile.setting)
-      setSettings(next)
-      // 0 means the site default and shows as an empty input.
-      setThresholdInput(
-        next.quota_warning_threshold
-          ? String(quotaUnitsToDollars(next.quota_warning_threshold))
-          : ''
-      )
-    }
-  }, [profile])
 
   const handleSave = async () => {
     try {

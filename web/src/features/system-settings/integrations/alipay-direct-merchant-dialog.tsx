@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useId } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
@@ -111,7 +111,7 @@ export function AlipayMerchantDialog(props: {
           public_key: '',
         },
   })
-  const mode = form.watch('mode')
+  const mode = useWatch({ control: form.control, name: 'mode' })
   const options = [
     { value: 'page', label: t('Alipay checkout page') },
     { value: 'qr', label: t('Alipay QR checkout') },

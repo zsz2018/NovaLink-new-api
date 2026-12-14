@@ -110,6 +110,9 @@ func adjustUserQuotaWithTx(tx *gorm.DB, userID, operatorRole int, mode string, v
 		if err := takeWalletQuotaWithTx(tx, user, 0, int(-delta)); err != nil {
 			return nil, err
 		}
+		if delta > 0 {
+			rearmWalletQuotaReminderIfRecovered(userID)
+		}
 	}
 	// An unchanged override succeeds on MySQL with changed-row counting too.
 	if after != user.Quota {

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -44,7 +44,10 @@ import {
 import type { EmailBindingFlow } from '@/features/profile/types'
 import { useCountdown } from '@/hooks/use-countdown'
 
-import { useAccountSecurity } from '../../hooks/use-account-security'
+import {
+  useAccountSecurity,
+  useAccountSessionKey,
+} from '../../hooks/use-account-security'
 
 const emailBindingSchema = z.object({
   email: z
@@ -69,6 +72,12 @@ interface EmailBindDialogProps {
 }
 
 export function EmailBindDialog(props: EmailBindDialogProps) {
+  const sessionKey = useAccountSessionKey()
+  if (!props.open) return null
+  return <EmailBindingForm key={sessionKey} {...props} />
+}
+
+function EmailBindingForm(props: EmailBindDialogProps) {
   const { t } = useTranslation()
   const security = useAccountSecurity()
   const [flow, setFlow] = useState<EmailBindingFlow | null>(null)
@@ -78,26 +87,6 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   })
   const resend = useCountdown({ initialSeconds: 60 })
   const deadline = useCountdown({ initialSeconds: 600 })
-  const reset = form.reset
-  const cancel = security.cancel
-  const resetResend = resend.reset
-  const resetDeadline = deadline.reset
-
-  useEffect(() => {
-    reset(emptyEmailForm)
-    setFlow(null)
-    resetResend()
-    resetDeadline()
-  }, [security.sessionKey, reset, resetResend, resetDeadline])
-  useEffect(() => {
-    if (!props.open) {
-      cancel()
-      reset(emptyEmailForm)
-      setFlow(null)
-      resetResend()
-      resetDeadline()
-    }
-  }, [props.open, cancel, reset, resetResend, resetDeadline])
 
   const terminalFailure =
     security.error?.code === 'EMAIL_BINDING_LOCKED' ||
@@ -121,8 +110,10 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
     form.setValue('newCode', '')
     form.setValue('oldCode', '')
     const now = Date.now() / 1000
-    resend.start(Math.max(1, Math.ceil(next.resend_at - now)))
-    deadline.start(Math.max(1, Math.ceil(next.expires_at - now)))
+    if (next.resend_at > now) resend.start(Math.ceil(next.resend_at - now))
+    else resend.reset()
+    if (next.expires_at > now) deadline.start(Math.ceil(next.expires_at - now))
+    else deadline.reset()
   }
   const submit = async (values: EmailBindingValues) => {
     if (!flow) {
@@ -169,6 +160,10 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   }
   const resendCodes = async () => {
     if (!flow || resend.isActive || expired) return
+    if (flow.expires_at * 1000 <= Date.now()) {
+      deadline.stop()
+      return
+    }
     const result = await security.run((signal) =>
       resendEmailBinding(flow.flow_token, signal)
     )
@@ -190,7 +185,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   return (
     <>
       <Dialog
-        open={props.open && !security.showVerification}
+        open={!security.showVerification}
         onOpenChange={handleOpenChange}
         title={t('Bind Email')}
         description={
@@ -232,7 +227,14 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
         <Form {...form}>
           <form
             id='email-bind-form'
-            onSubmit={form.handleSubmit(submit)}
+            onSubmit={(event) => {
+              if (flow && flow.expires_at * 1000 <= Date.now()) {
+                event.preventDefault()
+                deadline.stop()
+                return
+              }
+              return form.handleSubmit(submit)(event)
+            }}
             className='space-y-4'
           >
             <FormField

@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import { getCoreRowModel } from '@tanstack/react-table'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -8,6 +8,7 @@ import {
   StaticDataTable,
   type StaticDataTableColumn,
 } from '@/components/data-table'
+import { useTableInstance } from '@/components/data-table/hooks/use-table-instance'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 
@@ -45,7 +46,7 @@ export function MonitorHistoryTable<K extends keyof MonitorHistoryRows>(props: {
   const displayedPagination = query.data
     ? { pageIndex: query.data.page - 1, pageSize: query.data.page_size }
     : pagination
-  const table = useReactTable({
+  const table = useTableInstance({
     data: query.data?.items ?? [],
     columns: [],
     getCoreRowModel: getCoreRowModel(),

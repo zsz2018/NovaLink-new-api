@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -125,9 +125,8 @@ export function ModelMutateDrawer(props: {
     enabled: props.open,
   })
   const vendors = vendorsQuery.data?.data?.items ?? []
-  const selectedVendor = vendors.find(
-    (vendor) => vendor.id === form.watch('vendor_id')
-  )
+  const vendorId = useWatch({ control: form.control, name: 'vendor_id' })
+  const selectedVendor = vendors.find((vendor) => vendor.id === vendorId)
   const modelQuery = useQuery({
     queryKey: modelsQueryKeys.detail(currentRow?.id ?? 0),
     queryFn: async () => {
@@ -142,25 +141,28 @@ export function ModelMutateDrawer(props: {
   })
   const savedModel = modelQuery.data ?? currentRow
 
-  useEffect(() => {
-    if (!props.open) return
+  const target = props.open
+    ? JSON.stringify([
+        props.initialSection,
+        props.currentRow?.id,
+        props.currentRow?.model_name,
+      ])
+    : null
+  const [editingTarget, setEditingTarget] = useState(target)
+  if (editingTarget !== target) {
+    setEditingTarget(target)
+    setCreatedModel(null)
     setSection(props.initialSection ?? 'metadata')
     setPricingVisited(props.initialSection === 'pricing')
     setPricingName('')
     setPricingDirty(false)
     setPendingPricingName(null)
     setCloseConfirm(false)
-  }, [
-    props.open,
-    props.initialSection,
-    props.currentRow?.id,
-    props.currentRow?.model_name,
-  ])
+  }
 
   useEffect(() => {
     if (!props.open) {
       form.reset(MODEL_FORM_DEFAULT_VALUES)
-      setCreatedModel(null)
       loadedKey.current = ''
       return
     }
@@ -327,8 +329,7 @@ export function ModelMutateDrawer(props: {
                             <FormDescription>
                               {t('The unique identifier for this model')}
                               {isEditing &&
-                                form.watch('model_name') !==
-                                  currentRow?.model_name && (
+                                field.value !== currentRow?.model_name && (
                                   <span className='text-warning mt-1 block'>
                                     {t(
                                       'Renaming metadata does not rename channel models or move pricing. Existing prices stay with the original model name.'

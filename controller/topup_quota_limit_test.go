@@ -182,7 +182,7 @@ func TestCustomTopUpAmountOptionDatabaseMatrix(t *testing.T) {
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			require.NoError(t, db.AutoMigrate(append(model.PaymentGatewayPersistenceModels(), &model.SystemTask{})...))
 			key := operation_setting.CustomTopUpAmountOptionKey
 			const savedJSON = `{"enabled":false,"min":12,"max":50}`
 			var saveResponse struct{ Success bool }
@@ -285,6 +285,7 @@ func TestAlipayDirectAdminSettingsAndOrderQuery(t *testing.T) {
 
 func TestWalletCustomTopUpAmountPolicy(t *testing.T) {
 	setupEpayCallbackTest(t)
+	confirmPaymentComplianceForTest(t)
 	payment := operation_setting.GetPaymentSetting()
 	originalPayment := *payment
 	originalUnit := common.QuotaPerUnit
@@ -311,12 +312,17 @@ func TestWalletCustomTopUpAmountPolicy(t *testing.T) {
 	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey, setting.WaffoPancakeProductID = "test-merchant", "test-key", "test-product"
 
 	db := modelManagementDB(t, "sqlite", "")
-	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SubscriptionPlan{}, &model.AlipayDirectSettings{}, &model.AlipayDirectMerchant{}, &model.AlipayDirectOrder{}))
+	require.NoError(t, db.AutoMigrate(append(model.AlipayDirectPersistenceModels(), &model.SystemTask{}, &model.SubscriptionPlan{})...))
 	const userID = 42100
 	require.NoError(t, db.Create(&model.User{Id: userID, Username: "custom_topup_user", Status: common.UserStatusEnabled, Group: "default"}).Error)
 	t.Setenv("PAYMENT_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	require.NoError(t, model.SaveAlipayDirectSettings(model.AlipayDirectSettings{Enabled: true, Price: "1", MinTopUp: 1}))
-	require.NoError(t, db.Create(&model.AlipayDirectMerchant{AppId: "test-app", SellerId: "test-seller", Enabled: true, Mode: model.AlipayDirectModePage, RevisionId: 1}).Error)
+	privateKey, publicKey := newEpayRSAKeyPairForTest(t)
+	_, err := model.SaveAlipayDirectMerchant(0, model.AlipayDirectMerchantInput{
+		AlipayDirectMerchant: model.AlipayDirectMerchant{Alias: "Test merchant", AppId: "1234", SellerId: "5678", Enabled: true, Mode: model.AlipayDirectModePage},
+		PrivateKey:           privateKey, AlipayPublicKey: publicKey,
+	})
+	require.NoError(t, err)
 
 	call := func(handler gin.HandlerFunc, path, body string) *httptest.ResponseRecorder {
 		t.Helper()

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -64,7 +64,14 @@ export function ModelPricingPanel(props: {
   const canEdit = useCanEditModelPricing()
   const query = useModelPricing([props.modelName], Boolean(props.modelName))
   const save = useSaveModelPricing()
-  const [entry, setEntry] = useState<ModelPricingEntry | null>(null)
+  const loaded =
+    query.data?.entries.find((item) => item.model_name === props.modelName) ??
+    null
+  const [entry, setEntry] = useState<ModelPricingEntry | null>(loaded)
+  // Pin the version being edited through background refetches.
+  if (entry?.model_name !== props.modelName && entry !== loaded) {
+    setEntry(loaded)
+  }
   const [resetOpen, setResetOpen] = useState(false)
   const editor = useRef<ModelPricingEditorPanelHandle>(null)
   const editData = useMemo(() => {
@@ -77,15 +84,6 @@ export function ModelPricingPanel(props: {
     }
     return pricingRow(entry.model_name, values)
   }, [entry])
-
-  useEffect(() => {
-    const loaded = query.data?.entries.find(
-      (item) => item.model_name === props.modelName
-    )
-    if (loaded && (!entry || entry.model_name !== props.modelName)) {
-      setEntry(loaded)
-    }
-  }, [query.data, entry, props.modelName])
 
   const persist = async (reset = false) => {
     if (!entry) return
@@ -120,7 +118,7 @@ export function ModelPricingPanel(props: {
       </div>
     )
   }
-  if (query.isError) {
+  if (query.isError && !entry) {
     return (
       <ErrorState
         description={query.error.message}

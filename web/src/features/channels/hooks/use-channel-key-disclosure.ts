@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -42,9 +42,15 @@ export function useChannelKeyDisclosure(
   const [isChannelKeyLoading, setIsChannelKeyLoading] = useState(false)
   const operation = useRef<AbortController | null>(null)
 
-  useEffect(() => {
+  const target = open ? channelId : null
+  const [activeTarget, setActiveTarget] = useState(target)
+  if (activeTarget !== target) {
+    setActiveTarget(target)
     setDisclosedKey(null)
     setIsChannelKeyLoading(false)
+  }
+
+  useLayoutEffect(() => {
     return () => {
       operation.current?.abort()
       operation.current = null

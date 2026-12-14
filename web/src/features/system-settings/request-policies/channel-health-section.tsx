@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMemo, useRef, useEffect } from 'react'
-import { useForm } from 'react-hook-form'
+import { useMemo } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -58,6 +58,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import type { HealthSettings } from './defaults'
 import { useSavePolicy } from './use-save-policy'
@@ -222,8 +223,9 @@ export function ChannelHealthSection({
   const { t } = useTranslation()
   const updateOption = useSavePolicy()
   const channelHealthSchema = createChannelHealthSchema(t)
-  const baselineRef = useRef<NormalizedChannelHealthValues>(
-    normalizeDefaults(defaultValues)
+  const [baseline, setBaseline] = useSettingsDraft(
+    defaultValues,
+    normalizeDefaults
   )
 
   const formDefaults = useMemo(
@@ -241,12 +243,23 @@ export function ChannelHealthSection({
   })
 
   useResetForm(form, formDefaults)
-  useEffect(() => {
-    baselineRef.current = normalizeDefaults(defaultValues)
-  }, [defaultValues])
 
-  const autoDisableStatusCodes = form.watch('AutomaticDisableStatusCodes')
-  const channelTestMode = form.watch('monitor_setting.channel_test_mode')
+  const [autoDisable, autoEnable, autoTest] = useWatch({
+    control: form.control,
+    name: [
+      'AutomaticDisableChannelEnabled',
+      'AutomaticEnableChannelEnabled',
+      'monitor_setting.auto_test_channel_enabled',
+    ],
+  })
+  const autoDisableStatusCodes = useWatch({
+    control: form.control,
+    name: 'AutomaticDisableStatusCodes',
+  })
+  const channelTestMode = useWatch({
+    control: form.control,
+    name: 'monitor_setting.channel_test_mode',
+  })
   let channelTestModeDescription: string
   switch (channelTestMode) {
     case 'auto_ban_only':
@@ -273,7 +286,7 @@ export function ChannelHealthSection({
     const normalized = normalizeFormValues(values)
     const updates = (
       Object.keys(normalized) as Array<keyof NormalizedChannelHealthValues>
-    ).filter((key) => normalized[key] !== baselineRef.current[key])
+    ).filter((key) => normalized[key] !== baseline[key])
 
     if (updates.length === 0) {
       toast.info(t('No changes to save'))
@@ -284,7 +297,7 @@ export function ChannelHealthSection({
       await updateOption.mutateAsync(
         Object.fromEntries(updates.map((key) => [key, String(normalized[key])]))
       )
-      baselineRef.current = normalized
+      setBaseline(normalized)
     } catch (error) {
       handleServerError(error)
     }
@@ -295,7 +308,7 @@ export function ChannelHealthSection({
       <div className='text-muted-foreground space-y-1 text-sm'>
         <p>{t('Source: global settings. Changes take effect after saving.')}</p>
         <p>
-          {form.watch('AutomaticDisableChannelEnabled')
+          {autoDisable
             ? t(
                 'Channels must also enable Auto Ban before automatic disabling can take effect.'
               )
@@ -303,14 +316,13 @@ export function ChannelHealthSection({
                 'With these settings, automatic disabling is off for all channels.'
               )}
         </p>
-        {form.watch('AutomaticEnableChannelEnabled') &&
-          !form.watch('monitor_setting.auto_test_channel_enabled') && (
-            <p>
-              {t(
-                'Scheduled recovery is off. Bulk channel tests can still re-enable automatically disabled channels.'
-              )}
-            </p>
-          )}
+        {autoEnable && !autoTest && (
+          <p>
+            {t(
+              'Scheduled recovery is off. Bulk channel tests can still re-enable automatically disabled channels.'
+            )}
+          </p>
+        )}
       </div>
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>

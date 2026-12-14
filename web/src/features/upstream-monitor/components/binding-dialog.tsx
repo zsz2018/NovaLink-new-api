@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useId, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
@@ -88,12 +88,12 @@ export function BindingDialog(props: {
       confirmed: false,
     },
   })
-  const accountID = form.watch('account_id')
-  const channelID = form.watch('channel_id')
-  const group = form.watch('upstream_group')
-  const localModels = form.watch('local_models')
+  const accountID = useWatch({ control: form.control, name: 'account_id' })
+  const channelID = useWatch({ control: form.control, name: 'channel_id' })
+  const group = useWatch({ control: form.control, name: 'upstream_group' })
+  const localModels = useWatch({ control: form.control, name: 'local_models' })
   const localModel = localModels.length === 1 ? localModels[0] : undefined
-  const token = form.watch('token_id').trim()
+  const token = useWatch({ control: form.control, name: 'token_id' }).trim()
   const pending = form.formState.isSubmitting
   const scope = {
     channel_id: channelID,

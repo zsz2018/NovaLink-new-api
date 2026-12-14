@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
@@ -38,34 +38,45 @@ export function useProfile() {
   const [loading, setLoading] = useState(true)
   const [updating, setUpdating] = useState(false)
 
-  // Fetch user profile (with optional silent mode)
-  const fetchProfile = useCallback(async (silent = false) => {
-    try {
-      if (!silent) {
-        setLoading(true)
-      }
-      const response = await getUserProfile()
-
-      if (response.success && response.data) {
-        setProfile(response.data)
-      } else if (!silent) {
-        handleServerError(response, i18next.t('Failed to load profile'))
-      }
-    } catch (error) {
-      if (!silent) {
-        handleServerError(error, i18next.t('Failed to load profile'))
-      }
-    } finally {
-      if (!silent) {
-        setLoading(false)
-      }
-    }
+  const profileRequest = useRef<symbol | null>(null)
+  const loadProfile = useCallback((silent: boolean) => {
+    const request = Symbol()
+    profileRequest.current = request
+    return getUserProfile()
+      .then((response) => {
+        if (request !== profileRequest.current) return
+        if (response.success && response.data) {
+          setProfile(response.data)
+        } else if (!silent) {
+          handleServerError(response, i18next.t('Failed to load profile'))
+        }
+      })
+      .catch((error) => {
+        if (!silent && request === profileRequest.current) {
+          handleServerError(error, i18next.t('Failed to load profile'))
+        }
+      })
+      .finally(() => {
+        if (request === profileRequest.current) setLoading(false)
+      })
   }, [])
 
-  // Refresh profile silently (without loading state)
-  const refreshProfile = useCallback(async () => {
-    await fetchProfile(true)
-  }, [fetchProfile])
+  useEffect(() => {
+    void loadProfile(false)
+    return () => {
+      profileRequest.current = null
+    }
+  }, [loadProfile])
+
+  const fetchProfile = useCallback(
+    (silent = false) => {
+      if (!silent) setLoading(true)
+      return loadProfile(silent)
+    },
+    [loadProfile]
+  )
+
+  const refreshProfile = useCallback(() => loadProfile(true), [loadProfile])
 
   // Update user profile
   const updateProfile = useCallback(
@@ -116,11 +127,6 @@ export function useProfile() {
     },
     [refreshProfile]
   )
-
-  // Initial fetch
-  useEffect(() => {
-    fetchProfile()
-  }, [fetchProfile])
 
   return {
     profile,

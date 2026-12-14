@@ -214,17 +214,10 @@ export function useChannelPriorityOrder(props: {
     }
   }
 
+  // Tear down the outgoing gesture when leaving a view, without interrupting a save.
   useEffect(() => {
-    cancel()
-    // View/filter/page changes cancel a pending gesture, but not an in-flight save.
+    return cancel
   }, [props.scope, props.enabled, cancel])
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current)
-      session.current = null
-    },
-    []
-  )
 
   const items = useMemo(() => {
     if (savedPreview) {

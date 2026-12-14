@@ -16,14 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  getCoreRowModel,
-  getPaginationRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { getCoreRowModel, getPaginationRowModel } from '@tanstack/react-table'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
+
+import { useTableInstance } from '@/components/data-table/hooks/use-table-instance'
 
 import { DataTablePagination } from '../pagination'
 
@@ -35,7 +33,7 @@ function Fixture(props: {
   compact?: boolean
   showPageSize?: boolean
 }) {
-  const table = useReactTable({
+  const table = useTableInstance({
     data: props.empty ? emptyRows : rows,
     columns: [{ accessorKey: 'id' }],
     getCoreRowModel: getCoreRowModel(),

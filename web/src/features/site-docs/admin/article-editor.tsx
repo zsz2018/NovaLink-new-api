@@ -89,7 +89,10 @@ function fields(article?: AdminArticle): Fields {
   }
 }
 
-export function ArticleEditor(props: {
+export function ArticleEditor({
+  ref,
+  ...props
+}: {
   initial?: AdminArticle
   groupId: string
   onGroupChange: (groupId: string) => void
@@ -203,7 +206,7 @@ export function ArticleEditor(props: {
     () => persist(false),
     () => form.reset(fields(saved))
   )
-  useImperativeHandle(props.ref, () => ({ leave: guard.request }))
+  useImperativeHandle(ref, () => ({ leave: guard.request }))
 
   const editorPane = (
     <div className='flex h-full min-h-0 min-w-0 flex-col'>

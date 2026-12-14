@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo, useRef } from 'react'
-import { useForm } from 'react-hook-form'
+import { useMemo } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -51,6 +51,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
@@ -116,13 +117,10 @@ export function MonitoringSettingsSection({
 }: MonitoringSettingsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const baselineRef = useRef<FlatMonitoringDefaults>(
-    normalizeDefaults(defaultValues)
+  const [baseline, setBaseline] = useSettingsDraft(
+    JSON.stringify(normalizeDefaults(defaultValues)),
+    () => normalizeDefaults(defaultValues)
   )
-  const baselineSerializedRef = useRef<string>(
-    JSON.stringify(normalizeDefaults(defaultValues))
-  )
-
   const formDefaults = useMemo(
     () => buildFormDefaults(defaultValues),
     [defaultValues]
@@ -135,21 +133,16 @@ export function MonitoringSettingsSection({
 
   useResetForm(form, formDefaults)
 
-  useEffect(() => {
-    const normalized = normalizeDefaults(defaultValues)
-    const serialized = JSON.stringify(normalized)
-    if (serialized === baselineSerializedRef.current) return
-    baselineRef.current = normalized
-    baselineSerializedRef.current = serialized
-  }, [defaultValues])
-
-  const perfMetricsEnabled = form.watch('perf_metrics_setting.enabled')
+  const perfMetricsEnabled = useWatch({
+    control: form.control,
+    name: 'perf_metrics_setting.enabled',
+  })
 
   const onSubmit = async (values: MonitoringFormValues) => {
     const normalized = normalizeFormValues(values)
     const updates = (
       Object.keys(normalized) as Array<keyof FlatMonitoringDefaults>
-    ).filter((key) => normalized[key] !== baselineRef.current[key])
+    ).filter((key) => normalized[key] !== baseline[key])
 
     if (updates.length === 0) {
       toast.info(t('No changes to save'))
@@ -163,8 +156,7 @@ export function MonitoringSettingsSection({
       })
     }
 
-    baselineRef.current = normalized
-    baselineSerializedRef.current = JSON.stringify(normalized)
+    setBaseline(normalized)
   }
 
   return (

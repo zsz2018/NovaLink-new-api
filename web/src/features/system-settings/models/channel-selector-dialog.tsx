@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef, RowSelectionState } from '@tanstack/react-table'
 import { Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/select'
 import { useDebounce } from '@/hooks/use-debounce'
 
+import { useSettingsDraft } from '../hooks/use-settings-draft'
 import type { UpstreamChannel } from '../types'
 import {
   CHANNEL_STATUS_CONFIG,
@@ -83,25 +84,18 @@ export function ChannelSelectorDialog({
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebounce(search, 200)
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
-
-  useEffect(() => {
-    if (!selectedChannelIds.length) {
-      setRowSelection({})
-      return
-    }
-
-    const availableChannelIds = new Set(channels.map((channel) => channel.id))
-    const newSelection: RowSelectionState = {}
-
-    selectedChannelIds.forEach((id) => {
-      if (availableChannelIds.has(id)) {
-        newSelection[id.toString()] = true
-      }
-    })
-
-    setRowSelection(newSelection)
+  const initialSelection = useMemo<RowSelectionState>(() => {
+    const available = new Set(channels.map((channel) => channel.id))
+    return Object.fromEntries(
+      selectedChannelIds
+        .filter((id) => available.has(id))
+        .map((id) => [id, true])
+    )
   }, [selectedChannelIds, channels])
+  const [rowSelection, setRowSelection] = useSettingsDraft(
+    initialSelection,
+    (selection) => selection
+  )
 
   const updateEndpoint = useCallback(
     (channelId: number, endpoint: string) => {

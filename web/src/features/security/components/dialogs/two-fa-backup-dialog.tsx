@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -28,7 +28,10 @@ import { Button } from '@/components/ui/button'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { regenerate2FABackupCodes } from '@/lib/api'
 
-import { useAccountSecurity } from '../../hooks/use-account-security'
+import {
+  useAccountSecurity,
+  useAccountSessionKey,
+} from '../../hooks/use-account-security'
 
 interface TwoFABackupDialogProps {
   open: boolean
@@ -37,15 +40,15 @@ interface TwoFABackupDialogProps {
 }
 
 export function TwoFABackupDialog(props: TwoFABackupDialogProps) {
+  const sessionKey = useAccountSessionKey()
+  if (!props.open) return null
+  return <TwoFABackupFlow key={sessionKey} {...props} />
+}
+
+function TwoFABackupFlow(props: TwoFABackupDialogProps) {
   const { t } = useTranslation()
   const [backupCodes, setBackupCodes] = useState<string[]>([])
   const security = useAccountSecurity()
-  const cancel = security.cancel
-
-  useEffect(() => {
-    setBackupCodes([])
-    if (!props.open) cancel()
-  }, [props.open, security.sessionKey, cancel])
 
   const handleOpenChange = (open: boolean) => {
     const changed = !open && backupCodes.length > 0
@@ -72,9 +75,7 @@ export function TwoFABackupDialog(props: TwoFABackupDialogProps) {
   return (
     <>
       <ConfirmDialog
-        open={
-          props.open && backupCodes.length === 0 && !security.showVerification
-        }
+        open={backupCodes.length === 0 && !security.showVerification}
         onOpenChange={handleOpenChange}
         title={t('Regenerate Backup Codes')}
         desc={t(
@@ -85,7 +86,7 @@ export function TwoFABackupDialog(props: TwoFABackupDialogProps) {
         handleConfirm={handleRegenerate}
       />
       <Dialog
-        open={props.open && backupCodes.length > 0}
+        open={backupCodes.length > 0}
         onOpenChange={handleOpenChange}
         title={t('Regenerate Backup Codes')}
         description={t('Your new backup codes are ready')}

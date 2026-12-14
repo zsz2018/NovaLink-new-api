@@ -16,7 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useId, useState, type ComponentProps } from 'react'
+import {
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
@@ -41,6 +48,7 @@ export function PricingAmountInput({
   onChange,
   currency = USD_PRICING_CURRENCY,
   grouped,
+  ref,
   ...props
 }: PricingAmountInputProps) {
   const { t } = useTranslation()
@@ -81,15 +89,20 @@ export function PricingAmountInput({
     : ''
   const Control = grouped ? InputGroupInput : Input
 
+  const input = useRef<HTMLInputElement>(null)
+  useImperativeHandle<HTMLInputElement | null, HTMLInputElement | null>(
+    ref,
+    () => input.current
+  )
+  useLayoutEffect(() => {
+    input.current?.setCustomValidity(error)
+  }, [error, grouped])
+
   return (
     <>
       <Control
         {...props}
-        ref={(element) => {
-          element?.setCustomValidity(error)
-          if (typeof props.ref === 'function') return props.ref(element)
-          if (props.ref) props.ref.current = element
-        }}
+        ref={input}
         data-pricing-amount=''
         type='text'
         inputMode='decimal'

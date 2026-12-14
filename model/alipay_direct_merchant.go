@@ -102,6 +102,11 @@ type AlipayDirectMerchant struct {
 	SellerBudgetId        int    `json:"-" gorm:"not null;index"`
 }
 
+// AlipayDirectPersistenceModels lists the tables required by direct checkout.
+func AlipayDirectPersistenceModels() []any {
+	return []any{&AlipayDirectSettings{}, &AlipayDirectMerchant{}, &AlipayDirectCredentials{}, &alipayDirectSellerBudget{}, &AlipayDirectOrder{}}
+}
+
 type AlipayDirectMerchantInput struct {
 	AlipayDirectMerchant
 	PrivateKey      string `json:"-"`

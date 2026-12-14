@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
@@ -29,6 +29,7 @@ import {
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
@@ -77,9 +78,20 @@ export function Wallet(props: WalletProps) {
   const [subscriptionVersion, setSubscriptionVersion] = useState(0)
   const referral = useQuery(referralAccountQuery)
   const refetchReferral = referral.refetch
-  const [user, setUser] = useState<UserWalletData | null>(null)
-  const [userLoading, setUserLoading] = useState(true)
-  const [topupAmount, setTopupAmount] = useState(0)
+  const {
+    data: user = null,
+    isFetching: userLoading,
+    refetch: fetchUser,
+  } = useQuery({
+    queryKey: ['wallet', 'self', accountId],
+    queryFn: async () => {
+      const response = requireServerSuccess(await getSelf())
+      return (response.data as UserWalletData | undefined) ?? null
+    },
+    gcTime: 0,
+    retry: false,
+  })
+  const [enteredAmount, setTopupAmount] = useState<number>()
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>()
@@ -90,7 +102,13 @@ export function Wallet(props: WalletProps) {
   const [epayOpen, setEpayOpen] = useState(false)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
-  const [billingDialogOpen, setBillingDialogOpen] = useState(false)
+  const showHistory = !!props.initialShowHistory
+  const [previousShowHistory, setPreviousShowHistory] = useState(showHistory)
+  const [billingDialogOpen, setBillingDialogOpen] = useState(showHistory)
+  if (previousShowHistory !== showHistory) {
+    setPreviousShowHistory(showHistory)
+    if (showHistory) setBillingDialogOpen(true)
+  }
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -126,22 +144,6 @@ export function Wallet(props: WalletProps) {
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
 
-  // Fetch and refresh user data
-  const fetchUser = useCallback(async () => {
-    try {
-      setUserLoading(true)
-      const response = await getSelf()
-      if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
-      }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
-    } finally {
-      setUserLoading(false)
-    }
-  }, [])
-
   const refreshAfterAlipay = useCallback(() => {
     void fetchUser()
     void refetchReferral()
@@ -154,35 +156,36 @@ export function Wallet(props: WalletProps) {
   )
 
   useEffect(() => {
-    fetchUser()
-  }, [fetchUser])
-
-  useEffect(() => {
     if (props.initialShowHistory) {
-      setBillingDialogOpen(true)
       window.history.replaceState({}, '', window.location.pathname)
     }
   }, [props.initialShowHistory])
 
-  // Initialize topup amount when topup info is loaded
-  const topupAmountInitializedRef = useRef(false)
-  useEffect(() => {
-    if (topupInfo && !topupAmountInitializedRef.current) {
-      topupAmountInitializedRef.current = true
-      const minimum = getMinTopupAmount(topupInfo)
-      const custom = topupInfo.custom_amount
-      if (custom?.enabled === false) return
-      const amount = Math.max(minimum, custom?.min ?? 1)
-      if (!isRechargeAmountAllowed(topupInfo, amount)) return
-      setTopupAmount(amount)
+  const minimum = Math.max(
+    getMinTopupAmount(topupInfo),
+    topupInfo?.custom_amount?.min ?? 1
+  )
+  const defaultAmount =
+    topupInfo &&
+    topupInfo.custom_amount?.enabled !== false &&
+    isRechargeAmountAllowed(topupInfo, minimum)
+      ? minimum
+      : 0
+  const topupAmount = enteredAmount ?? defaultAmount
 
-      // Calculate initial payment amount with default payment type
-      const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      if (!topupInfo.enable_alipay_direct) {
-        void calculatePaymentAmount(amount, defaultPaymentType)
-      }
+  useEffect(() => {
+    if (
+      enteredAmount === undefined &&
+      defaultAmount &&
+      topupInfo &&
+      !topupInfo.enable_alipay_direct
+    ) {
+      void calculatePaymentAmount(
+        defaultAmount,
+        getDefaultPaymentType(topupInfo)
+      )
     }
-  }, [topupInfo, calculatePaymentAmount])
+  }, [enteredAmount, defaultAmount, topupInfo, calculatePaymentAmount])
 
   // Get current payment type (selected or default)
   const getCurrentPaymentType = useCallback(() => {
@@ -387,7 +390,9 @@ export function Wallet(props: WalletProps) {
                 userQuota={user?.quota}
                 alipayLocked={alipay.locked}
                 onAlipaySelect={(planId) => alipay.show({ plan_id: planId })}
-                onPurchaseSuccess={fetchUser}
+                onPurchaseSuccess={async () => {
+                  await fetchUser()
+                }}
               />
             </div>
 

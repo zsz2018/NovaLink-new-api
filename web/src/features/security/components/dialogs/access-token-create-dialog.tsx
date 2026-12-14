@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { DateTimePicker } from '@/components/datetime-picker'
@@ -63,7 +63,7 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
     resolver: zodResolver(accessTokenFormSchema),
     defaultValues: defaultAccessTokenFormValues,
   })
-  const expiry = form.watch('expiry')
+  const expiry = useWatch({ control: form.control, name: 'expiry' })
   const groups = accessTokenPermissionGroups(props.catalog)
 
   const close = () => {
@@ -71,11 +71,11 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
     form.reset(defaultAccessTokenFormValues)
     props.onOpenChange(false)
   }
-  const submit = async (values: AccessTokenFormValues) => {
+  const submit = async (values: AccessTokenFormValues, submittedAt: number) => {
     const created = await props.onCreate({
       name: values.name.trim(),
       scopes: permissionMatrixToScopes(values.permissions),
-      expires_at: resolveAccessTokenExpiry(values, Date.now()),
+      expires_at: resolveAccessTokenExpiry(values, submittedAt),
     })
     if (!created) return
     form.reset(defaultAccessTokenFormValues)
@@ -115,7 +115,12 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
         <form
           id='access-token-create-form'
           className='space-y-5 py-2'
-          onSubmit={form.handleSubmit(submit)}
+          onSubmit={(event) => {
+            const submittedAt = Date.now()
+            return form.handleSubmit((values) => submit(values, submittedAt))(
+              event
+            )
+          }}
         >
           <FormField
             control={form.control}

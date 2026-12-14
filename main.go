@@ -283,6 +283,9 @@ func main() {
 	if httpErr != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", httpErr))
 	}
+	if err := controller.WaitForAccountEmails(ctx); err != nil {
+		common.SysError(common.LogText("Timed out waiting for account emails during shutdown"))
+	}
 	taskErr := service.StopSystemTaskRunner(ctx)
 	requestErr := requestDrain.Wait(ctx)
 	// Shutdown does not wait for hijacked connections. Only certify the final

@@ -21,6 +21,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -102,6 +103,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const { t } = useTranslation()
   const inputsId = useId()
   const [mode, setMode] = useState<'visual' | 'json'>('visual')
+  const [externalValue, setExternalValue] = useState<string>()
   const [rows, setRows] = useState<MappingRow[]>([])
   const [jsonValue, setJsonValue] = useState(props.value)
   const [jsonError, setJsonError] = useState<string | null>(null)
@@ -158,13 +160,12 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       }
       setRows((previousRows) => {
         const remainingRows = [...previousRows]
+        const usedIds = new Set(previousRows.map((row) => row.id))
+        let nextId = 0
         const mapped = entries.map(([from, to], index) => {
           const toString = String(to)
           const existingIndex = remainingRows.findIndex(
-            (row) =>
-              row.from === from ||
-              (row.from === from && row.to === toString) ||
-              previousRows[index]?.id === row.id
+            (row) => row.from === from || previousRows[index]?.id === row.id
           )
           if (existingIndex >= 0) {
             const [existing] = remainingRows.splice(existingIndex, 1)
@@ -174,8 +175,9 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               to: toString,
             }
           }
+          while (usedIds.has(`parsed-${nextId}`)) nextId++
           return {
-            id: createRowId(),
+            id: `parsed-${nextId++}`,
             from,
             to: toString,
           }
@@ -196,20 +198,22 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     }
   }
 
-  const syncExternalValue = useEffectEvent(() => {
-    lastEmittedRef.current = props.value
-    setJsonValue(props.value)
-    parseJsonToRows(props.value)
-  })
+  // A controlled echo already has the exact draft rows, including incomplete ones.
+  if (externalValue !== props.value) {
+    setExternalValue(props.value)
+    if (externalValue === undefined || props.value !== jsonValue) {
+      setJsonValue(props.value)
+      parseJsonToRows(props.value)
+    }
+  }
+
+  useLayoutEffect(() => {
+    lastEmittedRef.current = jsonValue
+  }, [jsonValue])
 
   const commit = () => {
     props.onCommit?.(lastEmittedRef.current)
   }
-
-  // Only replace the draft when the external value changes, not on language changes.
-  useEffect(() => {
-    syncExternalValue()
-  }, [props.value])
 
   // A freshly added row exists one commit after the click, so focus it once
   // its inputs are rendered.

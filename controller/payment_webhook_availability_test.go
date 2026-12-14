@@ -479,8 +479,10 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 	router.POST("/creem", CreemWebhook)
 	for index, tc := range []struct {
 		name, provider, currency                                  string
+		unboundSession                                            bool
 		tampered, missingAmount, missingUser, receiptWriteFailure bool
 	}{
+		{name: "stripe unrelated session cannot settle a referenced order", provider: model.PaymentProviderStripe, currency: "USD", unboundSession: true},
 		{name: "stripe receipt failure retry and duplicate", provider: model.PaymentProviderStripe, currency: "USD", receiptWriteFailure: true},
 		{name: "stripe zero decimal currency", provider: model.PaymentProviderStripe, currency: "JPY"},
 		{name: "stripe tampered amount", provider: model.PaymentProviderStripe, currency: "USD", tampered: true},
@@ -493,6 +495,10 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			userID := 1100 + index
 			tradeNo := fmt.Sprintf("verified-webhook-%d", index)
+			sessionID := fmt.Sprintf("cs_live_receipt_%d", index)
+			if tc.provider == model.PaymentProviderStripe {
+				tradeNo = stripeTradeNo(sessionID)
+			}
 			if !tc.missingUser {
 				require.NoError(t, db.Create(&model.User{Id: userID, Username: tradeNo, AffCode: tradeNo, Status: common.UserStatusEnabled}).Error)
 			}
@@ -500,7 +506,11 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 			require.NoError(t, db.Create(&order).Error)
 			var payload map[string]any
 			if tc.provider == model.PaymentProviderStripe {
-				object := map[string]any{"id": "cs_live_receipt", "object": "checkout.session", "client_reference_id": tradeNo, "status": "complete", "payment_status": "paid", "amount_total": 1234, "currency": tc.currency}
+				object := map[string]any{"id": sessionID, "object": "checkout.session", "status": "complete", "payment_status": "paid", "amount_total": 1234, "currency": tc.currency}
+				if tc.unboundSession {
+					object["id"] = "cs_live_unrelated"
+					object["client_reference_id"] = tradeNo
+				}
 				eventType := "checkout.session.completed"
 				if tc.missingUser {
 					eventType = "checkout.session.async_payment_succeeded"
@@ -552,6 +562,8 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				router.ServeHTTP(recorder, request)
 				switch {
+				case tc.unboundSession:
+					assert.Equal(t, http.StatusForbidden, recorder.Code)
 				case tc.tampered:
 					assert.GreaterOrEqual(t, recorder.Code, 400)
 				case attempt < 2 && (tc.missingUser || tc.receiptWriteFailure):
@@ -575,9 +587,12 @@ func TestVerifiedPaymentWebhookReceipts(t *testing.T) {
 			require.NoError(t, db.First(&completed, order.Id).Error)
 			var receipts []model.PaymentReceipt
 			require.NoError(t, db.Where("trade_no = ?", tradeNo).Find(&receipts).Error)
-			if tc.tampered {
+			if tc.tampered || tc.unboundSession {
 				assert.Equal(t, common.TopUpStatusPending, completed.Status)
 				assert.Empty(t, receipts)
+				var uncredited model.User
+				require.NoError(t, db.First(&uncredited, userID).Error)
+				assert.Zero(t, uncredited.Quota)
 				return
 			}
 			assert.Equal(t, common.TopUpStatusSuccess, completed.Status)
