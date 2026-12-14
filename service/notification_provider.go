@@ -125,14 +125,10 @@ func (config NotificationProviderConfig) validate(kind string) (*url.URL, error)
 
 // The deployment key must survive restarts and be shared by all nodes.
 func notificationProviderAEAD() (cipher.AEAD, error) {
-	secret := os.Getenv("NOTIFICATION_CREDENTIAL_KEY")
-	if secret == "" {
-		if os.Getenv("CRYPTO_SECRET") == "" && os.Getenv("SESSION_SECRET") == "" {
-			return nil, ErrNotificationCredentials
-		}
-		secret = common.CryptoSecret
+	if os.Getenv("CRYPTO_SECRET") == "" && os.Getenv("SESSION_SECRET") == "" {
+		return nil, ErrNotificationCredentials
 	}
-	key := sha256.Sum256([]byte("notification-provider-v1\x00" + secret))
+	key := sha256.Sum256([]byte("notification-provider-v1\x00" + common.CryptoSecret))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, ErrNotificationCredentials

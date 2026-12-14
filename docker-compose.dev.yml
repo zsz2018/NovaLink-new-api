@@ -37,7 +37,6 @@ services:
       - "CRYPTO_SECRET=${CRYPTO_SECRET:-}"
       - "UPSTREAM_MONITOR_KEY=${UPSTREAM_MONITOR_KEY:-}"
       - "PAYMENT_CREDENTIAL_KEY=${PAYMENT_CREDENTIAL_KEY:-}"
-      - "NOTIFICATION_CREDENTIAL_KEY=${NOTIFICATION_CREDENTIAL_KEY:-}"
       # Local HTTP dev mode: keep Secure=false and leave TRUSTED_URL unset. This disables the refresh/logout OriginGuard so the :5173 -> :3000 dev proxy works.
       - SESSION_COOKIE_SECURE=false
       # For HTTPS only: set Secure=true and list every exact trusted HTTPS browser Origin. This does not configure relay CORS.
