@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -188,4 +190,96 @@ func TestChannelNoticesFollowEachAdministratorsSwitch(t *testing.T) {
 			"channel_test 通道测试完成",
 		},
 	}, received)
+}
+
+func TestNotificationProviderDeliveryContracts(t *testing.T) {
+	key := strings.Repeat("a", 30)
+	for _, tc := range []struct {
+		kind                     string
+		config                   NotificationProviderConfig
+		host, receipt, rejection string
+		payload                  map[string]any
+	}{
+		{NotifyWeCom, NotificationProviderConfig{URL: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample"}, "qyapi.weixin.qq.com", `{"errcode":0}`, `{"errcode":40001}`, map[string]any{"msgtype": "text", "text": map[string]any{"content": "Notice\nSample"}}},
+		{NotifyFeishu, NotificationProviderConfig{URL: "https://open.feishu.cn/open-apis/bot/v2/hook/sample", Secret: "secret"}, "open.feishu.cn", `{"code":0}`, `{"code":19021}`, map[string]any{"msg_type": "text", "content": map[string]any{"text": "Notice\nSample"}, "timestamp": "1700000000", "sign": "fiWS2+gh28DOydAv7hzONH/mDn9+b1Y4Y5ivXWXy8vA="}},
+		{NotifyDingTalk, NotificationProviderConfig{URL: "https://oapi.dingtalk.com/robot/send?access_token=sample", Secret: "secret"}, "oapi.dingtalk.com", `{"errcode":0}`, `{"errcode":310000}`, map[string]any{"msgtype": "text"}},
+		{NotifyTelegram, NotificationProviderConfig{Token: "123456:" + key, Target: "-100123"}, "api.telegram.org", `{"ok":true}`, `{"ok":false}`, map[string]any{"chat_id": "-100123", "text": "Notice\nSample"}},
+		{NotifySlack, NotificationProviderConfig{URL: "https://hooks.slack.com/services/team/channel/sample"}, "hooks.slack.com", "ok", "invalid_payload", map[string]any{"text": "Notice\nSample", "mrkdwn": false}},
+		{NotifyDiscord, NotificationProviderConfig{URL: "https://discord.com/api/webhooks/123/sample"}, "discord.com", `{"id":"123"}`, `{"code":10015}`, map[string]any{"content": "Notice\nSample", "allowed_mentions": map[string]any{"parse": []any{}}}},
+		{NotifyNtfy, NotificationProviderConfig{Target: "account-alerts", Token: "tk_sample"}, "ntfy.sh", `{"id":"abc","event":"message"}`, `{"id":"abc","event":"error"}`, map[string]any{"topic": "account-alerts", "title": "Notice", "message": "Notice\nSample"}},
+		{NotifyPushover, NotificationProviderConfig{Token: key, Target: key}, "api.pushover.net", `{"status":1}`, `{"status":0}`, map[string]any{"token": key, "user": key, "title": "Notice", "message": "Notice\nSample"}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			req, err := providerNotificationRequest(context.Background(), tc.kind, tc.config, "Notice", "Sample", time.Unix(1700000000, 0))
+			require.NoError(t, err)
+			defer req.Body.Close()
+			assert.Equal(t, http.MethodPost, req.Method)
+			assert.Equal(t, tc.host, req.URL.Hostname())
+			var actual map[string]any
+			if tc.kind == NotifyPushover {
+				require.NoError(t, req.ParseForm())
+				actual = make(map[string]any)
+				for k := range req.PostForm {
+					actual[k] = req.PostForm.Get(k)
+				}
+			} else {
+				require.NoError(t, common.DecodeJson(req.Body, &actual))
+			}
+			for field, value := range tc.payload {
+				assert.Equal(t, value, actual[field], field)
+			}
+			switch tc.kind {
+			case NotifyDingTalk:
+				assert.Equal(t, "1700000000000", req.URL.Query().Get("timestamp"))
+				assert.Equal(t, "OuzzJR5+xZ4/EYwqtNt6sMYZQMTa/HEGvc9miJe7XzY=", req.URL.Query().Get("sign"))
+			case NotifyDiscord:
+				assert.Equal(t, "true", req.URL.Query().Get("wait"))
+			case NotifyNtfy:
+				assert.Equal(t, "Bearer tk_sample", req.Header.Get("Authorization"))
+			}
+			rec := httptest.NewRecorder()
+			_, err = rec.WriteString(tc.receipt)
+			require.NoError(t, err)
+			result := rec.Result()
+			defer result.Body.Close()
+			assert.NoError(t, notificationProviderReceipt(tc.kind, result))
+			rec = httptest.NewRecorder()
+			_, err = rec.WriteString(tc.rejection)
+			require.NoError(t, err)
+			result = rec.Result()
+			defer result.Body.Close()
+			assert.ErrorIs(t, notificationProviderReceipt(tc.kind, result), ErrNotificationDelivery)
+		})
+	}
+}
+
+func TestNotificationProviderCredentials(t *testing.T) {
+	t.Setenv("NOTIFICATION_CREDENTIAL_KEY", "notification-key-for-automated-tests")
+	config := NotificationProviderConfig{URL: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample"}
+	sealed, err := SealNotificationProvider(22, NotifyWeCom, config)
+	require.NoError(t, err)
+	assert.NotContains(t, sealed, "sample")
+	setting := dto.UserSetting{NotifyType: NotifyWeCom, NotificationProviderCiphertext: sealed}
+	decoded, err := openNotificationProvider(22, setting)
+	require.NoError(t, err)
+	assert.Equal(t, config, decoded)
+	_, err = openNotificationProvider(23, setting)
+	assert.ErrorIs(t, err, ErrNotificationCredentials)
+	setting.NotifyType = NotifyFeishu
+	_, err = openNotificationProvider(22, setting)
+	assert.ErrorIs(t, err, ErrNotificationCredentials)
+}
+
+func TestNotificationProviderRejectsUnexpectedEndpoint(t *testing.T) {
+	for _, tc := range []struct{ kind, endpoint, target string }{
+		{NotifyWeCom, "https://example.com/cgi-bin/webhook/send?key=sample", ""},
+		{NotifySlack, "https://hooks.slack.com/services/a/b/c?unexpected=1", ""},
+		{NotifyNtfy, "https://127.0.0.1", "account-alerts"},
+		{NotifyNtfy, "http://ntfy.sh", "account-alerts"},
+		{NotifyNtfy, "https://ntfy.sh", "not a topic"},
+	} {
+		_, err := providerNotificationRequest(context.Background(), tc.kind, NotificationProviderConfig{URL: tc.endpoint, Target: tc.target}, "Notice", "Sample", time.Unix(1700000000, 0))
+		assert.ErrorIs(t, err, ErrNotificationConfig)
+	}
+	assert.ErrorIs(t, rejectNotificationRedirect(nil, nil), http.ErrUseLastResponse)
 }

@@ -540,6 +540,15 @@ func GetSelf(c *gin.Context) {
 // administrator-only remarks.
 func buildSelfUserData(user *model.User) map[string]any {
 	userSetting := user.GetSetting()
+	publicSetting := user.Setting
+	if userSetting.NotificationProviderCiphertext != "" {
+		userSetting.NotificationProviderCiphertext = ""
+		publicSettingBytes, _ := common.Marshal(struct {
+			dto.UserSetting
+			NotificationProviderConfigured bool `json:"notification_provider_configured"`
+		}{userSetting, true})
+		publicSetting = string(publicSettingBytes)
+	}
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	return map[string]any{
@@ -565,7 +574,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"aff_history_quota": user.AffHistoryQuota,
 		"inviter_id":        user.InviterId,
 		"linux_do_id":       user.LinuxDOId,
-		"setting":           user.Setting,
+		"setting":           publicSetting,
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
@@ -1366,20 +1375,21 @@ func TopUp(c *gin.Context) {
 }
 
 type UpdateUserSettingRequest struct {
-	QuotaWarningType                 string  `json:"notify_type"`
-	QuotaWarningThreshold            float64 `json:"quota_warning_threshold"`
-	QuotaWarningEnabled              *bool   `json:"quota_warning_enabled,omitempty"`
-	WebhookUrl                       string  `json:"webhook_url,omitempty"`
-	WebhookSecret                    string  `json:"webhook_secret,omitempty"`
-	NotificationEmail                string  `json:"notification_email,omitempty"`
-	BarkUrl                          string  `json:"bark_url,omitempty"`
-	GotifyUrl                        string  `json:"gotify_url,omitempty"`
-	GotifyToken                      string  `json:"gotify_token,omitempty"`
-	GotifyPriority                   int     `json:"gotify_priority,omitempty"`
-	UpstreamModelUpdateNotifyEnabled *bool   `json:"upstream_model_update_notify_enabled,omitempty"`
-	ChannelNotifyEnabled             *bool   `json:"channel_notify_enabled,omitempty"`
-	AcceptUnsetModelRatioModel       bool    `json:"accept_unset_model_ratio_model"`
-	RecordIpLog                      bool    `json:"record_ip_log"`
+	NotificationProvider             *service.NotificationProviderConfig `json:"notification_provider,omitempty"`
+	QuotaWarningType                 string                              `json:"notify_type"`
+	QuotaWarningThreshold            float64                             `json:"quota_warning_threshold"`
+	QuotaWarningEnabled              *bool                               `json:"quota_warning_enabled,omitempty"`
+	WebhookUrl                       string                              `json:"webhook_url,omitempty"`
+	WebhookSecret                    string                              `json:"webhook_secret,omitempty"`
+	NotificationEmail                string                              `json:"notification_email,omitempty"`
+	BarkUrl                          string                              `json:"bark_url,omitempty"`
+	GotifyUrl                        string                              `json:"gotify_url,omitempty"`
+	GotifyToken                      string                              `json:"gotify_token,omitempty"`
+	GotifyPriority                   int                                 `json:"gotify_priority,omitempty"`
+	UpstreamModelUpdateNotifyEnabled *bool                               `json:"upstream_model_update_notify_enabled,omitempty"`
+	ChannelNotifyEnabled             *bool                               `json:"channel_notify_enabled,omitempty"`
+	AcceptUnsetModelRatioModel       bool                                `json:"accept_unset_model_ratio_model"`
+	RecordIpLog                      bool                                `json:"record_ip_log"`
 }
 
 func UpdateUserSetting(c *gin.Context) {
@@ -1390,7 +1400,8 @@ func UpdateUserSetting(c *gin.Context) {
 	}
 
 	// 验证预警类型
-	if req.QuotaWarningType != dto.NotifyTypeEmail && req.QuotaWarningType != dto.NotifyTypeWebhook && req.QuotaWarningType != dto.NotifyTypeBark && req.QuotaWarningType != dto.NotifyTypeGotify {
+	nativeProvider := service.IsNativeNotificationProvider(req.QuotaWarningType)
+	if !nativeProvider && req.QuotaWarningType != dto.NotifyTypeEmail && req.QuotaWarningType != dto.NotifyTypeWebhook && req.QuotaWarningType != dto.NotifyTypeBark && req.QuotaWarningType != dto.NotifyTypeGotify {
 		common.ApiErrorT(c, "Invalid warning type")
 		return
 	}
@@ -1472,6 +1483,25 @@ func UpdateUserSetting(c *gin.Context) {
 	// 从已保存的设置出发，语言、侧边栏、扣费策略等不由此表单管理的字段保持不变；
 	// 请求未携带的开关也保持原值
 	settings := user.GetSetting()
+	if nativeProvider {
+		if req.NotificationProvider != nil {
+			sealed, err := service.SealNotificationProvider(user.Id, req.QuotaWarningType, *req.NotificationProvider)
+			if errors.Is(err, service.ErrNotificationCredentials) {
+				common.ApiErrorT(c, "Notification credentials are unavailable. Contact the administrator or replace your saved configuration.")
+				return
+			}
+			if err != nil {
+				common.ApiErrorT(c, "Invalid notification channel configuration")
+				return
+			}
+			settings.NotificationProviderCiphertext = sealed
+		} else if settings.NotifyType != req.QuotaWarningType || settings.NotificationProviderCiphertext == "" {
+			common.ApiErrorT(c, "Notification channel is not configured")
+			return
+		}
+	} else {
+		settings.NotificationProviderCiphertext = ""
+	}
 	settings.NotifyType = req.QuotaWarningType
 	settings.QuotaWarningThreshold = req.QuotaWarningThreshold
 	settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
@@ -1519,4 +1549,29 @@ func UpdateUserSetting(c *gin.Context) {
 	}
 
 	common.ApiSuccessT(c, "Settings updated", nil)
+}
+
+func TestUserNotification(c *gin.Context) {
+	identity, ok := requireBrowserSession(c)
+	if !ok {
+		return
+	}
+	user, err := model.GetSelfUserById(identity.UserID)
+	if err != nil {
+		common.ApiErrorT(c, "Unable to send test notification. Check the saved notification settings and try again.")
+		return
+	}
+	err = service.SendNotificationTest(c.Request.Context(), user.Id, user.GetSetting())
+	switch {
+	case err == nil:
+		common.ApiSuccessT(c, "Test notification sent", nil)
+	case errors.Is(err, service.ErrNotificationConfig):
+		common.ApiErrorT(c, "Notification channel is not configured")
+	case errors.Is(err, service.ErrNotificationTestLimit):
+		common.ApiErrorT(c, "Notification test rate limit reached")
+	case errors.Is(err, service.ErrNotificationCredentials):
+		common.ApiErrorT(c, "Notification credentials are unavailable. Contact the administrator or replace your saved configuration.")
+	default:
+		common.ApiErrorT(c, "Unable to send test notification. Check the saved notification settings and try again.")
+	}
 }

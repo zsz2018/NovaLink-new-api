@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -342,5 +343,147 @@ describe('notifications a user receives', () => {
     )
     await save(onUpdate)
     expect(sentBody(put)).toMatchObject({ channel_notify_enabled: true })
+  })
+
+  it('a saved native configuration stays omitted when saving other settings and test sends no body', async () => {
+    const saved = {
+      ...settings,
+      notify_type: 'telegram',
+      notification_provider_configured: true,
+    }
+    const put = mockSave(ROLE.USER, saved)
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, message: 'Test notification sent' },
+    })
+    vi.spyOn(toast, 'success').mockImplementation(() => 'toast-id')
+    const onUpdate = renderNotificationTab(ROLE.USER, saved)
+    expect(
+      screen.getByText('Notification channel configured')
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText('Bot Token')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Send test notification' })
+    ).toBeEnabled()
+    await save(onUpdate)
+    expect(sentBody(put)).not.toHaveProperty('notification_provider')
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Send test notification' })
+      )
+    })
+    expect(post).toHaveBeenCalledWith('/api/user/setting/notification-test')
+  })
+
+  it('switching to Telegram requires credentials and saves the provider atomically', async () => {
+    const put = mockSave(ROLE.USER, { notify_type: 'email' })
+    const onUpdate = renderNotificationTab(ROLE.USER, { notify_type: 'email' })
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
+    expect(screen.getByLabelText('Bot Token')).toHaveAccessibleDescription(
+      'This field is required'
+    )
+    expect(
+      screen.getByLabelText('Numeric Chat ID')
+    ).toHaveAccessibleDescription('This field is required')
+    expect(put).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Bot Token'), {
+      target: { value: 'bot-token' },
+    })
+    fireEvent.change(screen.getByLabelText('Numeric Chat ID'), {
+      target: { value: '123456789' },
+    })
+    await save(onUpdate)
+    expect(sentBody(put)).toMatchObject({
+      notify_type: 'telegram',
+      notification_provider: { token: 'bot-token', target: '123456789' },
+    })
+  })
+
+  it('invalid Telegram chat IDs cannot be saved', async () => {
+    const put = mockSave(ROLE.USER, { notify_type: 'email' })
+    renderNotificationTab(ROLE.USER, { notify_type: 'email' })
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
+    fireEvent.change(screen.getByLabelText('Bot Token'), {
+      target: { value: 'bot-token' },
+    })
+    fireEvent.change(screen.getByLabelText('Numeric Chat ID'), {
+      target: { value: 'not-a-number' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
+    expect(
+      await screen.findByText('Enter a numeric chat ID')
+    ).toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('replacing a configured provider submits only the new complete configuration', async () => {
+    const saved = {
+      ...settings,
+      notify_type: 'slack',
+      notification_provider_configured: true,
+    }
+    const put = mockSave(ROLE.USER, saved)
+    const onUpdate = renderNotificationTab(ROLE.USER, saved)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Replace configuration' })
+    )
+    fireEvent.change(screen.getByLabelText('Webhook URL'), {
+      target: { value: 'https://hooks.slack.com/services/new' },
+    })
+    await save(onUpdate)
+    expect(sentBody(put)).toMatchObject({
+      notify_type: 'slack',
+      notification_provider: { url: 'https://hooks.slack.com/services/new' },
+    })
+  })
+
+  it('ntfy warns about public topics and uses the default server when the URL is blank', async () => {
+    const put = mockSave(ROLE.USER, { notify_type: 'email' })
+    const onUpdate = renderNotificationTab(ROLE.USER, { notify_type: 'email' })
+    fireEvent.click(screen.getByRole('button', { name: 'ntfy' }))
+    expect(
+      screen.getByLabelText('HTTPS Server URL (Optional)')
+    ).toHaveAttribute('placeholder', 'https://ntfy.sh')
+    expect(screen.getByText(/^Public ntfy topics/)).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Send test notification' })
+    ).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Topic'), {
+      target: { value: 'my-notifications' },
+    })
+    await save(onUpdate)
+    expect(sentBody(put)).toMatchObject({
+      notify_type: 'ntfy',
+      notification_provider: { target: 'my-notifications' },
+    })
+    expect(sentBody(put)).not.toHaveProperty('notification_provider.url')
+  })
+
+  it('a rate-limited test reports the server message and allows retry', async () => {
+    const message = 'Notification test rate limit reached'
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: false, message },
+    })
+    const errorToast = vi
+      .spyOn(toast, 'error')
+      .mockImplementation(() => 'toast-id')
+    renderNotificationTab(ROLE.USER, {
+      notify_type: 'pushover',
+      notification_provider_configured: true,
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Send test notification' })
+    )
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith(message))
+    expect(
+      await screen.findByRole('button', { name: 'Send test notification' })
+    ).toBeEnabled()
+  })
+
+  it('does not offer test delivery for legacy notification methods', () => {
+    renderNotificationTab(ROLE.USER, { notify_type: 'webhook' })
+    expect(
+      screen.queryByRole('button', { name: 'Send test notification' })
+    ).not.toBeInTheDocument()
   })
 })

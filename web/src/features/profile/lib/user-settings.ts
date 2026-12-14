@@ -16,15 +16,66 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { z } from 'zod'
+
 import { NOTIFICATION_METHODS } from '../constants'
-import type { NotifyType, UpdateUserSettingsRequest } from '../types'
+import type {
+  NativeNotifyType,
+  NotificationProviderConfig,
+  NotifyType,
+  UpdateUserSettingsRequest,
+} from '../types'
 import { parseUserSettings } from './format'
+
+export type NotificationProviderDraft = Required<NotificationProviderConfig>
+export type NotificationProviderErrors = Partial<NotificationProviderDraft>
+
+export const EMPTY_NOTIFICATION_PROVIDER: NotificationProviderDraft = {
+  url: '',
+  secret: '',
+  token: '',
+  target: '',
+}
+
+const requiredValue = z.string().trim().min(1, 'This field is required')
+const optionalValue = z
+  .string()
+  .trim()
+  .transform((value) => value || undefined)
+const httpsUrl = z.url({
+  protocol: /^https$/,
+  error: 'Enter a valid HTTPS URL',
+})
+const requiredUrl = z.object({ url: requiredValue.pipe(httpsUrl) })
+const signedWebhook = requiredUrl.extend({ secret: optionalValue })
+
+export const notificationProviderSchemas = {
+  wecom: requiredUrl,
+  feishu: signedWebhook,
+  telegram: z.object({
+    token: requiredValue,
+    target: requiredValue.regex(/^-?\d+$/, 'Enter a numeric chat ID'),
+  }),
+  dingtalk: signedWebhook,
+  slack: requiredUrl,
+  discord: requiredUrl,
+  ntfy: z.object({
+    url: optionalValue.pipe(httpsUrl.optional()),
+    target: requiredValue,
+    token: optionalValue,
+  }),
+  pushover: z.object({ token: requiredValue, target: requiredValue }),
+} satisfies Record<NativeNotifyType, z.ZodType>
+
+export function isNativeNotifyType(type: NotifyType): type is NativeNotifyType {
+  return Object.hasOwn(notificationProviderSchemas, type)
+}
 
 /** Switches whose absence means "never chosen", which the server resolves */
 type DefaultedSwitch = 'quota_warning_enabled' | 'channel_notify_enabled'
 
 type NormalizedUserSettings = Required<
-  Omit<UpdateUserSettingsRequest, DefaultedSwitch>
+  Omit<UpdateUserSettingsRequest, DefaultedSwitch | 'notification_provider'>
 > &
   Pick<UpdateUserSettingsRequest, DefaultedSwitch> & { notify_type: NotifyType }
 

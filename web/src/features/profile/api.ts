@@ -88,6 +88,11 @@ export async function updateUserSettings(
   return res.data
 }
 
+export async function sendTestNotification(): Promise<ApiResponse> {
+  const res = await api.post('/api/user/setting/notification-test')
+  return res.data
+}
+
 /**
  * Update interface language preference
  */

@@ -16,7 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
+import {
+  Bell,
+  Loader2,
+  Mail,
+  MessageCircle,
+  MessageSquare,
+  Radio,
+  Send,
+  Server,
+  Webhook,
+} from 'lucide-react'
 import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -41,16 +51,37 @@ import {
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 
-import { updateUserSettings } from '../../api'
+import { sendTestNotification, updateUserSettings } from '../../api'
 import { NOTIFICATION_METHODS } from '../../constants'
-import { normalizeUserSettings } from '../../lib/user-settings'
-import type { UserProfile, NotifyType } from '../../types'
+import { parseUserSettings } from '../../lib/format'
+import {
+  EMPTY_NOTIFICATION_PROVIDER,
+  isNativeNotifyType,
+  normalizeUserSettings,
+  notificationProviderSchemas,
+  type NotificationProviderDraft,
+  type NotificationProviderErrors,
+} from '../../lib/user-settings'
+import type {
+  NotificationProviderConfig,
+  UserProfile,
+  NotifyType,
+} from '../../types'
+import { NotificationProviderFields } from './NotificationProviderFields'
 
 const NOTIFICATION_ICONS: Record<NotifyType, typeof Mail> = {
   email: Mail,
   webhook: Webhook,
   bark: Bell,
   gotify: Server,
+  wecom: MessageSquare,
+  feishu: MessageCircle,
+  telegram: Send,
+  dingtalk: MessageSquare,
+  slack: MessageCircle,
+  discord: MessageSquare,
+  ntfy: Radio,
+  pushover: Bell,
 }
 
 // ============================================================================
@@ -87,12 +118,47 @@ export function NotificationTab({
   const [thresholdInput, setThresholdInput] = useState(() =>
     thresholdValue(settings.quota_warning_threshold)
   )
+  const [providerDraft, setProviderDraft] = useState(
+    EMPTY_NOTIFICATION_PROVIDER
+  )
+  const [providerErrors, setProviderErrors] =
+    useState<NotificationProviderErrors>({})
+  const [replacing, setReplacing] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [savedProvider, setSavedProvider] = useState(() => ({
+    type: settings.notify_type,
+    configured:
+      parseUserSettings(profile?.setting).notification_provider_configured ===
+      true,
+  }))
   const [source, setSource] = useState(profile)
   if (source?.id !== profile?.id || source?.setting !== profile?.setting) {
     const next = normalizeUserSettings(profile?.setting)
     setSource(profile)
     setSettings(next)
     setThresholdInput(thresholdValue(next.quota_warning_threshold))
+    setSavedProvider({
+      type: next.notify_type,
+      configured:
+        parseUserSettings(profile?.setting).notification_provider_configured ===
+        true,
+    })
+    setProviderDraft(EMPTY_NOTIFICATION_PROVIDER)
+    setProviderErrors({})
+    setReplacing(false)
+  }
+
+  const notifyType = settings.notify_type
+  const providerConfigured =
+    savedProvider.type === notifyType && savedProvider.configured
+  const canTest =
+    isNativeNotifyType(notifyType) && providerConfigured && !replacing
+  const busy = loading || testing
+
+  function changeReplacement(next: boolean): void {
+    setReplacing(next)
+    setProviderDraft(EMPTY_NOTIFICATION_PROVIDER)
+    setProviderErrors({})
   }
 
   // Update form field helper
@@ -107,12 +173,34 @@ export function NotificationTab({
   )
 
   const handleSave = async () => {
+    const native = isNativeNotifyType(notifyType)
+    let provider: NotificationProviderConfig | undefined
+    if (native && (!providerConfigured || replacing)) {
+      const parsed =
+        notificationProviderSchemas[notifyType].safeParse(providerDraft)
+      if (!parsed.success) {
+        const errors: NotificationProviderErrors = {}
+        for (const issue of parsed.error.issues) {
+          const field = issue.path[0] as keyof NotificationProviderDraft
+          errors[field] ??= issue.message
+        }
+        setProviderErrors(errors)
+        return
+      }
+      provider = parsed.data
+    }
+
     try {
       setLoading(true)
       const { record_ip_log: _recordIpLog, ...notificationSettings } = settings
-      const response = await updateUserSettings(notificationSettings)
+      const response = await updateUserSettings({
+        ...notificationSettings,
+        ...(provider && { notification_provider: provider }),
+      })
 
       if (response.success) {
+        setSavedProvider({ type: notifyType, configured: native })
+        changeReplacement(false)
         toast.success(t('Settings updated successfully'))
         onUpdate()
       } else {
@@ -125,7 +213,25 @@ export function NotificationTab({
     }
   }
 
-  const notifyType = settings.notify_type
+  const handleTest = async () => {
+    if (!canTest || busy) return
+    const fallback = t(
+      'Unable to send test notification. Check the saved notification settings and try again.'
+    )
+    try {
+      setTesting(true)
+      const response = await sendTestNotification()
+      if (response.success) {
+        toast.success(t(response.message || 'Test notification sent'))
+      } else {
+        handleServerError(response, fallback)
+      }
+    } catch (error) {
+      handleServerError(error, fallback)
+    } finally {
+      setTesting(false)
+    }
+  }
   // Switches the user never chose: reminders stay on, and root alone gets
   // channel notifications.
   const quotaWarningEnabled = settings.quota_warning_enabled ?? true
@@ -152,8 +258,10 @@ export function NotificationTab({
                 const nextValue = value.find((item) => item !== notifyType)
                 if (nextValue) {
                   updateField('notify_type', nextValue as NotifyType)
+                  changeReplacement(false)
                 }
               }}
+              disabled={busy}
               aria-label={t('Notification Method')}
               variant='outline'
               size='lg'
@@ -168,7 +276,10 @@ export function NotificationTab({
                     value={method.value}
                     className='h-auto min-h-14 w-full flex-col gap-1.5 px-3 py-3 sm:min-h-16'
                   >
-                    <Icon className='h-4 w-4 sm:h-5 sm:w-5' />
+                    <Icon
+                      className='h-4 w-4 sm:h-5 sm:w-5'
+                      aria-hidden='true'
+                    />
                     <span className='max-w-full truncate text-xs font-medium sm:text-sm'>
                       {t(method.label)}
                     </span>
@@ -176,7 +287,60 @@ export function NotificationTab({
                 )
               })}
             </ToggleGroup>
+            {isAdmin && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'All enabled notifications, including administrator notices, use this one method.'
+                )}
+              </p>
+            )}
           </div>
+
+          {isNativeNotifyType(notifyType) && (
+            <>
+              <NotificationProviderFields
+                key={notifyType}
+                provider={notifyType}
+                configured={providerConfigured}
+                replacing={replacing}
+                draft={providerDraft}
+                errors={providerErrors}
+                disabled={busy}
+                onReplaceChange={changeReplacement}
+                onFieldChange={(field, value) => {
+                  setProviderDraft((draft) => ({ ...draft, [field]: value }))
+                  setProviderErrors((errors) => ({
+                    ...errors,
+                    [field]: undefined,
+                  }))
+                }}
+              />
+              <div className='space-y-2'>
+                <Button
+                  variant='outline'
+                  onClick={handleTest}
+                  disabled={!canTest || busy}
+                  aria-describedby='notification-test-description'
+                >
+                  {testing && (
+                    <Loader2
+                      className='h-4 w-4 animate-spin'
+                      aria-hidden='true'
+                    />
+                  )}
+                  {testing ? t('Sending...') : t('Send test notification')}
+                </Button>
+                <p
+                  id='notification-test-description'
+                  className='text-muted-foreground text-sm'
+                >
+                  {t(
+                    'Save your configuration before sending a test notification.'
+                  )}
+                </p>
+              </div>
+            </>
+          )}
 
           {/* Email Settings */}
           {notifyType === 'email' && (
@@ -443,7 +607,7 @@ export function NotificationTab({
 
       {/* Save Button */}
       <div className='flex justify-end'>
-        <Button onClick={handleSave} disabled={loading}>
+        <Button onClick={handleSave} disabled={busy}>
           {loading && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
           {loading ? t('Saving...') : t('Save Settings')}
         </Button>

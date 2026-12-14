@@ -83,6 +83,8 @@ email.security_event.login_unlinked: "Login account unlinked"
 email.security_event.wechat_linked: "WeChat account linked"
 
 # Low-quota notices
+notify.test_title: "Test notification"
+notify.test_content: "This is a test of your saved notification channel."
 notify.quota_low_title: "Your quota is running low"
 notify.subscription_quota_low_title: "Your subscription quota is running low"
 notify.quota_low_bark: "{{.Prompt}}, remaining quota: {{.Quota}}. Please top up soon"

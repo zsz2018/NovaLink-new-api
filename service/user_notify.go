@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -122,7 +124,28 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 		}
 		return sendGotifyNotify(gotifyUrl, gotifyToken, userSetting.GotifyPriority, data)
 	}
+	if IsNativeNotificationProvider(notifyType) {
+		return sendProviderNotification(context.Background(), userId, userSetting, data)
+	}
 	return nil
+}
+
+// SendNotificationTest uses only the saved native destination and a fixed,
+// localized message. Its rate limit is independent of real notifications.
+func SendNotificationTest(ctx context.Context, userID int, setting dto.UserSetting) error {
+	if !IsNativeNotificationProvider(setting.NotifyType) || setting.NotificationProviderCiphertext == "" {
+		return ErrNotificationConfig
+	}
+	allowed, err := CheckNotificationLimit(userID, "notification_test")
+	if err != nil {
+		return ErrNotificationDelivery
+	}
+	if !allowed {
+		return ErrNotificationTestLimit
+	}
+	title := i18n.Translate(setting.Language, "notify.test_title")
+	content := i18n.Translate(setting.Language, "notify.test_content")
+	return sendProviderNotification(ctx, userID, setting, dto.NewNotify("notification_test", title, content, nil))
 }
 
 func sendEmailNotify(userEmail string, data dto.Notify) error {

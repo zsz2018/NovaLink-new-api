@@ -16,16 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-// ============================================================================
-// Profile Constants
-// ============================================================================
+import type { NotifyType } from './types'
 
-/**
- * Notification methods
- */
 export const NOTIFICATION_METHODS = [
-  { value: 'email' as const, label: 'Email' },
-  { value: 'webhook' as const, label: 'Webhook' },
-  { value: 'bark' as const, label: 'Bark' },
-  { value: 'gotify' as const, label: 'Gotify' },
-] as const
+  { value: 'email', label: 'Email' },
+  { value: 'webhook', label: 'Webhook' },
+  { value: 'bark', label: 'Bark' },
+  { value: 'gotify', label: 'Gotify' },
+  { value: 'wecom', label: 'WeCom' },
+  { value: 'feishu', label: 'Feishu' },
+  { value: 'telegram', label: 'Telegram' },
+  { value: 'dingtalk', label: 'DingTalk' },
+  { value: 'slack', label: 'Slack' },
+  { value: 'discord', label: 'Discord' },
+  { value: 'ntfy', label: 'ntfy' },
+  { value: 'pushover', label: 'Pushover' },
+] as const satisfies readonly { value: NotifyType; label: string }[]

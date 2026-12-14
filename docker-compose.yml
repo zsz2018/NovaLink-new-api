@@ -48,6 +48,7 @@ services:
       # 按功能启用，首次各自运行 openssl rand -base64 32。已有凭据时沿用原值，密钥与数据库分开备份。
       - "UPSTREAM_MONITOR_KEY=${UPSTREAM_MONITOR_KEY:-}"
       - "PAYMENT_CREDENTIAL_KEY=${PAYMENT_CREDENTIAL_KEY:-}"
+      - "NOTIFICATION_CREDENTIAL_KEY=${NOTIFICATION_CREDENTIAL_KEY:-}"
       # 公网 HTTPS 同时设置 true 和精确的 HTTPS Origin 列表。仅本地 HTTP 开发留空或用 false，且不填 Origin。
       - "SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-false}"
       - "SESSION_COOKIE_TRUSTED_URL=${SESSION_COOKIE_TRUSTED_URL:-}"
