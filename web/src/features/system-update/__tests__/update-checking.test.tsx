@@ -107,7 +107,7 @@ afterEach(() => {
 
 describe('administrator update entry', () => {
   test.each([null, ROLE.USER])(
-    'hides the entry and makes no release request for role %s',
+    'hides update controls and repository links and makes no release request for role %s',
     (role) => {
       useAuthStore
         .getState()
@@ -120,64 +120,29 @@ describe('administrator update entry', () => {
         { wrapper: Wrapper }
       )
       expect(screen.queryByRole('button')).not.toBeInTheDocument()
+      expect(screen.queryByRole('link')).not.toBeInTheDocument()
       expect(fetchMock).not.toHaveBeenCalled()
     }
   )
 
-  test('shows a keyboard-accessible repository link only at the brand position for a regular user', async () => {
+  test('removes update controls and release links when an administrator is replaced by a regular user', async () => {
     const user = userEvent.setup()
-    useAuthStore
-      .getState()
-      .auth.setUser({ id: 2, username: 'user', role: ROLE.USER })
-    render(
-      <>
-        <SystemUpdateAction />
-        <SystemUpdateAction presentation='version' />
-      </>,
-      { wrapper: Wrapper }
-    )
-    const link = screen.getByRole('link', { name: 'Go to GitHub' })
-    expect(link).toHaveAttribute(
-      'href',
-      'https://github.com/zsz2018/NovaLink-new-api'
-    )
-    expect(link).toHaveAttribute('target', '_blank')
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    await user.tab()
-    expect(link).toHaveFocus()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  test('removes the repository link on logout and swaps it for updates when an administrator signs in', async () => {
-    useAuthStore.getState().auth.reset()
     render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
-    expect(screen.queryByRole('link')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    await user.click(
+      await screen.findByRole('button', { name: /New version available:/ })
+    )
+    expect(screen.getByRole('link', { name: 'Go to GitHub' })).toBeInTheDocument()
+
     act(() =>
       useAuthStore
         .getState()
         .auth.setUser({ id: 2, username: 'user', role: ROLE.USER })
     )
-    expect(
-      screen.getByRole('link', { name: 'Go to GitHub' })
-    ).toBeInTheDocument()
-    act(() => useAuthStore.getState().auth.reset())
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
-    expect(fetchMock).not.toHaveBeenCalled()
-    act(() =>
-      useAuthStore
-        .getState()
-        .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-    )
-    expect(
-      await screen.findByRole('button', {
-        name: /System updates, current version:/,
-      })
-    ).toBeInTheDocument()
-    expect(screen.queryByRole('link')).not.toBeInTheDocument()
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   test.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
