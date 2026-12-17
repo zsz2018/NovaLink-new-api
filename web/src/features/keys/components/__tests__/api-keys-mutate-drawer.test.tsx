@@ -453,6 +453,12 @@ test.each(['paused', '', 'auto'])(
         key: 'Escape',
       })
 
+      if (savedGroup === 'auto') {
+        const order = screen.getByRole('group', { name: 'Auto group order' })
+        const [paused] = within(order).getAllByRole('listitem')
+        expect(within(paused).getByText('2x')).toBeVisible()
+      }
+
       changeInput(getControlByLabel('Name'), 'renamed key')
       fireEvent.click(findButton('Save changes', true))
       await waitFor(() => expect(updatedPayloads).toHaveLength(1))

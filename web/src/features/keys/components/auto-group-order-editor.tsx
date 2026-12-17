@@ -42,6 +42,7 @@ type AutoGroupOrderEditorProps = Omit<ComponentProps<'div'>, 'onChange'> & {
   value: string[]
   mode: 'inherit' | 'custom'
   options: ApiKeyGroupOption[]
+  ratioOptions?: ApiKeyGroupOption[]
   globalOptions: ApiKeyGroupOption[]
   maxCount: number
   onChange: (value: { groups: string[]; mode: 'inherit' | 'custom' }) => void
@@ -224,7 +225,15 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
               count={props.value.length}
               onMove={handleMove}
               onRemove={handleRemove}
-            />
+            >
+              <GroupRatioBadge
+                ratio={
+                  (props.ratioOptions ?? props.options).find(
+                    (option) => option.value === group
+                  )?.ratio
+                }
+              />
+            </AutoGroupOrderItem>
           ))}
         </Reorder.Group>
       )}

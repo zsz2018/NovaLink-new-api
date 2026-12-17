@@ -79,6 +79,8 @@ function Harness(props: { initialGroups?: string[] }) {
           { value: 'default', label: 'default', ratio: 1 },
           { value: 'vip', label: 'vip', ratio: 2 },
           { value: 'team', label: 'team', ratio: 3 },
+          { value: 'free', label: 'free', ratio: 0 },
+          { value: 'unknown', label: 'unknown' },
         ]}
         globalOptions={globalOptions}
         maxCount={2}
@@ -154,6 +156,20 @@ function getCommandItem(label: string): HTMLElement {
 }
 
 describe('Auto group order editor', () => {
+  test('shows each custom group’s multiplier beside its name', () => {
+    const { getAllByRole } = render(<Harness initialGroups={['vip', 'free']} />)
+    const [vip, free] = getAllByRole('listitem')
+
+    expect(within(vip).getByText('2x')).toBeVisible()
+    expect(within(free).getByText('0x')).toBeVisible()
+  })
+
+  test('omits the multiplier when a saved custom group has no ratio', () => {
+    const { getByRole } = render(<Harness initialGroups={['unknown']} />)
+
+    expect(getByRole('listitem')).toHaveTextContent(/^unknown$/)
+  })
+
   test('enforces the limit and exposes accessible reorder controls', () => {
     const { container } = render(<Harness />)
 

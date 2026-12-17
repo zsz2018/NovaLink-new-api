@@ -465,6 +465,7 @@ export function ApiKeysMutateDrawer({
                           value={field.value}
                           mode={autoGroupsMode}
                           options={selectableGroups}
+                          ratioOptions={groups}
                           globalOptions={globalAutoGroupOptions}
                           maxCount={maxAutoGroups}
                           onChange={(value) => {
