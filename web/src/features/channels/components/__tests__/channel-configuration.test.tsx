@@ -1411,6 +1411,7 @@ test('quick options show only applicable shortcuts when the provider changes', a
   render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
   let quick = within(screen.getByRole('group', { name: 'Quick options' }))
+  expect(quick.getAllByRole('switch')).toHaveLength(6)
   expect(
     quick.getByRole('switch', { name: "Don't charge failures without output" })
   ).not.toBeChecked()
@@ -1431,6 +1432,7 @@ test('quick options show only applicable shortcuts when the provider changes', a
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /^DeepSeek / }))
   quick = within(screen.getByRole('group', { name: 'Quick options' }))
+  expect(quick.getAllByRole('switch')).toHaveLength(5)
   expect(
     quick.getByRole('switch', { name: "Don't charge failures without output" })
   ).not.toBeChecked()
@@ -3011,6 +3013,7 @@ test('on wide screens the quick options move into the header as a compact toggle
   await screen.findByDisplayValue('Existing channel')
   const quick = screen.getByRole('group', { name: 'Quick options' })
   expect(quick.closest('[data-slot="sheet-header"]')).not.toBeNull()
+  expect(within(quick).getAllByRole('switch')).toHaveLength(6)
   expect(
     within(quick).getByRole('switch', {
       name: "Don't charge failures without output",
