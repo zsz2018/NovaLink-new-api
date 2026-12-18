@@ -251,7 +251,7 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 | Routing | Configure model mappings, channel priorities and weights, retries, channel affinity, and multiple upstream keys |
 | Usage and costs | Manage quotas, subscriptions, usage logs, cache accounting, and expression-based pricing for different usage tiers |
 | Access control | Manage users, groups, fine-grained permissions, and API key restrictions; use OAuth/OIDC, passkeys, two-factor authentication, and login session management |
-| Asynchronous tasks | Extend image, video, and other task APIs with JavaScript plugins, including task status and output retrieval |
+| Asynchronous tasks | Extend image, video, and other task APIs with JavaScript plugins, including task status and output retrieval; configure per-plugin concurrency, parked-call limits, and idle runtimes |
 | Web console | Configure channels and models, inspect usage and audit logs, and try models in the playground; available in English, Simplified Chinese, Traditional Chinese, French, Japanese, Russian, and Vietnamese |
 
 ### Protocols and endpoints
