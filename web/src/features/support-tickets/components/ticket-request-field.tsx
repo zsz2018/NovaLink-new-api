@@ -38,33 +38,23 @@ export function TicketRequestField(props: { disabled: boolean }) {
         return (
           <FormItem className='min-w-0'>
             <FormLabel>{t('Request ID (optional)')}</FormLabel>
-            <FormControl>
-              <Input
-                {...field}
-                dir='ltr'
-                autoComplete='off'
-                autoCapitalize='off'
-                spellCheck={false}
-                readOnly={props.disabled}
-                onChange={(event) => {
-                  setSelection(undefined)
-                  clearErrors('request_id')
-                  field.onChange(event)
-                }}
-              />
-            </FormControl>
-            <div>
-              {selected ? (
-                <TicketRequestSummary request={selected} />
-              ) : (
-                !field.value && (
-                  <p className='text-muted-foreground text-sm'>
-                    {t('No request attached')}
-                  </p>
-                )
-              )}
-            </div>
-            <div className='flex flex-wrap gap-2'>
+            <div className='flex flex-row items-start gap-2'>
+              <FormControl>
+                <Input
+                  {...field}
+                  className='min-w-0 flex-1'
+                  dir='ltr'
+                  autoComplete='off'
+                  autoCapitalize='off'
+                  spellCheck={false}
+                  readOnly={props.disabled}
+                  onChange={(event) => {
+                    setSelection(undefined)
+                    clearErrors('request_id')
+                    field.onChange(event)
+                  }}
+                />
+              </FormControl>
               <TicketRequestPicker
                 open={open}
                 onOpenChange={setOpen}
@@ -86,6 +76,19 @@ export function TicketRequestField(props: { disabled: boolean }) {
                   </Button>
                 }
               />
+            </div>
+            <div>
+              {selected ? (
+                <TicketRequestSummary request={selected} />
+              ) : (
+                !field.value && (
+                  <p className='text-muted-foreground text-sm'>
+                    {t('No request attached')}
+                  </p>
+                )
+              )}
+            </div>
+            <div className='flex flex-wrap gap-2'>
               {field.value && (
                 <Button
                   type='button'

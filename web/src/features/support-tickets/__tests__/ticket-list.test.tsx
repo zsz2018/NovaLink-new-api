@@ -196,6 +196,26 @@ it('submits an account ticket with a description as its only text field', async 
   })
 })
 
+it('offers the reference support ticket categories', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue(listResponse([], 0))
+  const user = userEvent.setup()
+  await renderList('/support-tickets')
+
+  const dialog = await openTicketForm(user)
+  await user.click(dialog.getByRole('combobox', { name: 'Category' }))
+
+  for (const label of [
+    'General',
+    'Technical support',
+    'Billing',
+    'Feature request',
+    'Issue report',
+    'Other',
+  ]) {
+    expect(await screen.findByRole('option', { name: label })).toBeVisible()
+  }
+})
+
 it('submits a content report using the dedicated category', async () => {
   vi.spyOn(api, 'get').mockResolvedValue(listResponse([], 0))
   const post = vi.spyOn(api, 'post').mockResolvedValue({
@@ -465,7 +485,12 @@ it('wraps a long ID on mobile and preserves the attachment when the picker is di
   )
   expect(form.getByText(request.request_id)).toHaveClass('wrap-anywhere')
 
+  const requestInput = form.getByRole('textbox', {
+    name: 'Request ID (optional)',
+  })
   const change = form.getByRole('button', { name: 'Change request' })
+  expect(requestInput.parentElement).toHaveClass('flex-row')
+  expect(requestInput.parentElement).toContainElement(change)
   await user.click(change)
   const reopened = within(
     await screen.findByRole('dialog', { name: 'Select a request' })

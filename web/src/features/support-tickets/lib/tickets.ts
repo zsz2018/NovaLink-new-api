@@ -21,9 +21,12 @@ export type TicketListSearch = z.infer<typeof ticketListSearchSchema>
 export function ticketCategoryOptions(t: TFunction) {
   return [
     { value: 'api_error', label: t('API error') },
+    { value: 'general', label: t('General') },
+    { value: 'technical_support', label: t('Technical support') },
     { value: 'account', label: t('Account') },
-    { value: 'payment', label: t('Payment') },
+    { value: 'payment', label: t('Billing') },
     { value: 'feature_request', label: t('Feature request') },
+    { value: 'issue_report', label: t('Issue report') },
     { value: 'report', label: t('Content report') },
     { value: 'other', label: t('Other') },
   ] as const

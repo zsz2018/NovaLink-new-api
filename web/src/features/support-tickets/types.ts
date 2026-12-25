@@ -1,8 +1,11 @@
 export const ticketCategories = [
   'api_error',
+  'general',
+  'technical_support',
   'account',
   'payment',
   'feature_request',
+  'issue_report',
   'report',
   'other',
 ] as const
