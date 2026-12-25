@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -183,6 +184,8 @@ func VerifyWaffoPancakeWebhook(payload string, signatureHeader string) (*WaffoPa
 	}, nil
 }
 
+var ErrWaffoPancakeOrderLookup = errors.New("waffo pancake order lookup failed")
+
 // ResolveWaffoPancakeTradeNo maps a verified webhook event to a local TopUp
 // trade_no via OrderMerchantExternalID, and rejects buyer-identity mismatches.
 func ResolveWaffoPancakeTradeNo(event *WaffoPancakeWebhookEvent) (string, error) {
@@ -193,7 +196,10 @@ func ResolveWaffoPancakeTradeNo(event *WaffoPancakeWebhookEvent) (string, error)
 	if tradeNo == "" {
 		return "", fmt.Errorf("missing webhook orderMerchantExternalId")
 	}
-	topUp := model.GetTopUpByTradeNo(tradeNo)
+	topUp, err := model.FindTopUpByTradeNo(tradeNo)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrWaffoPancakeOrderLookup, err)
+	}
 	if topUp == nil || topUp.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", fmt.Errorf("waffo pancake order not found for tradeNo=%s", tradeNo)
 	}
@@ -220,7 +226,10 @@ func ResolveWaffoPancakeSubscriptionTradeNo(event *WaffoPancakeWebhookEvent) (st
 	if tradeNo == "" {
 		return "", fmt.Errorf("missing webhook orderMerchantExternalId")
 	}
-	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	order, err := model.FindSubscriptionOrderByTradeNo(tradeNo)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrWaffoPancakeOrderLookup, err)
+	}
 	if order == nil || order.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", fmt.Errorf("waffo pancake subscription order not found for tradeNo=%s", tradeNo)
 	}

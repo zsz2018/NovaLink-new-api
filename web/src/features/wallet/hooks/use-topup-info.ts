@@ -24,7 +24,7 @@ import { getTopupInfo } from '../api'
 import {
   generatePresetAmounts,
   mergePresetAmounts,
-  getMinTopupAmount,
+  getLowestTopupAmount,
   isRechargeAmountAllowed,
 } from '../lib'
 import type {
@@ -211,7 +211,7 @@ export function useTopupInfo() {
       } else if (processedData.custom_amount?.enabled === false) {
         setPresetAmounts([])
       } else {
-        const minTopup = getMinTopupAmount(processedData)
+        const minTopup = getLowestTopupAmount(processedData)
         const defaultPresets = generatePresetAmounts(
           Math.max(minTopup, processedData.custom_amount?.min ?? 1)
         ).filter(({ value }) => isRechargeAmountAllowed(processedData, value))

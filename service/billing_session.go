@@ -23,6 +23,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// A handler that outlives the drain deadline can still submit a refund.
+// Each non-empty period has its own completion signal, so a late submission
+// can never race a WaitGroup being reused by a previous waiter.
+var billingRefunds struct {
+	mu     sync.Mutex
+	active int
+	idle   chan struct{}
+}
+
+// WaitBillingRefunds joins accepted refunds after their producers stop.
+func WaitBillingRefunds(ctx context.Context) error {
+	for {
+		billingRefunds.mu.Lock()
+		idle := billingRefunds.idle
+		billingRefunds.mu.Unlock()
+		if idle == nil {
+			return nil
+		}
+		if err := common.WaitForShutdown(ctx, idle); err != nil {
+			return err
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // BillingSession — 统一计费会话
 // ---------------------------------------------------------------------------
@@ -47,11 +71,13 @@ type BillingSession struct {
 }
 
 // Settle 根据实际消耗额度进行结算。
-// 资金来源和令牌额度分两步提交：若资金来源已提交但令牌调整失败，
-// 会标记 fundingSettled 防止 Refund 对已提交的资金来源执行退款。
+// 事务回滚后可重试相同的差额。已交付的请求不能再按失败请求退款。
 func (s *BillingSession) Settle(actualQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.relayInfo.RealtimeCommitUnknown {
+		return model.ErrSettlementCommitUnknown
+	}
 	if s.settled {
 		if wallet, ok := s.funding.(*WalletFunding); ok && wallet.usageKey != "" && actualQuota != s.actualQuota {
 			return model.ErrWalletUsageConflict
@@ -61,7 +87,10 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	if actualQuota < 0 || s.refunded {
 		return errors.New("invalid billing settlement")
 	}
-	if wallet, ok := s.funding.(*WalletFunding); ok && wallet.usageKey != "" && s.relayInfo.TaskRelayInfo == nil {
+	// Persisted tasks finalize through their task row. A direct settlement for
+	// a durable hold (including a streamed task whose row could not be saved)
+	// must carry the wallet, token and quota-cycle deltas into the retry ledger.
+	if wallet, ok := s.funding.(*WalletFunding); ok && wallet.usageKey != "" {
 		if actualQuota > common.MaxWalletQuota || s.settlementRequested && s.actualQuota != actualQuota {
 			return model.ErrWalletUsageConflict
 		}
@@ -81,29 +110,29 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		}
 		return err
 	}
-	delta := actualQuota - s.preConsumedQuota
+	delta := actualQuota - s.preConsumedQuota - s.relayInfo.RealtimeChargedQuota
+	if s.settlementRequested && s.actualQuota != actualQuota {
+		return errors.New("cannot change quota during settlement retry")
+	}
+	s.settlementRequested, s.actualQuota = true, actualQuota
+	if s.settlementErr != nil {
+		return s.settlementErr
+	}
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
 	if !s.fundingSettled {
-		var err error
-		if wallet, ok := s.funding.(*WalletFunding); ok && wallet.usageKey != "" {
-			err = wallet.settleActual(actualQuota)
-		} else {
-			err = s.funding.Settle(delta)
-		}
-		if err != nil {
+		if err := s.funding.Settle(delta, settlementToken(s.relayInfo)); err != nil {
+			if errors.Is(err, model.ErrSettlementCommitUnknown) {
+				s.settlementErr = err
+			}
 			return err
 		}
 		s.fundingSettled = true
 	}
-	// 2) 调整令牌额度
+	// The ordinary wallet and subscription funding paths already update the
+	// token atomically. Only a quota-cycle reservation still needs reconciliation.
 	var tokenErr error
-	if !s.relayInfo.IsPlayground && delta != 0 {
-		if delta > 0 {
-			tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, delta)
-		} else {
-			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
-		}
-		tokenErr = errors.Join(tokenErr, model.AdjustTokenQuotaCycle(context.Background(), s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenQuotaCycleGeneration, actualQuota-s.tokenConsumed))
+	if !s.relayInfo.IsPlayground && s.relayInfo.TokenQuotaCycleGeneration > 0 {
+		tokenErr = model.AdjustTokenQuotaCycle(context.Background(), s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenQuotaCycleGeneration, actualQuota-s.tokenConsumed)
 		if tokenErr != nil {
 			// 资金来源已提交，令牌调整失败只能记录日志；标记 settled 防止 Refund 误退资金
 			common.SysLog(common.LogText("error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s",
@@ -143,7 +172,22 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
 
+	billingRefunds.mu.Lock()
+	if billingRefunds.active == 0 {
+		billingRefunds.idle = make(chan struct{})
+	}
+	billingRefunds.active++
+	billingRefunds.mu.Unlock()
 	gopool.Go(func() {
+		defer func() {
+			billingRefunds.mu.Lock()
+			billingRefunds.active--
+			if billingRefunds.active == 0 {
+				close(billingRefunds.idle)
+				billingRefunds.idle = nil
+			}
+			billingRefunds.mu.Unlock()
+		}()
 		// 1) 退还资金来源
 		if err := funding.Refund(); err != nil {
 			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
@@ -171,7 +215,7 @@ func (s *BillingSession) NeedsRefund() bool {
 }
 
 func (s *BillingSession) needsRefundLocked() bool {
-	if s.settled || s.refunded || s.fundingSettled || s.settlementRequested {
+	if s.settled || s.refunded || s.fundingSettled || s.settlementRequested || s.relayInfo.RealtimeCommitUnknown {
 		// fundingSettled 时资金来源已提交结算，不能再退预扣费
 		return false
 	}
@@ -192,7 +236,7 @@ func (s *BillingSession) needsRefundLocked() bool {
 func (s *BillingSession) GetPreConsumedQuota() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.preConsumedQuota
+	return s.preConsumedQuota + s.relayInfo.RealtimeChargedQuota
 }
 
 func (s *BillingSession) Reserve(targetQuota int) error {

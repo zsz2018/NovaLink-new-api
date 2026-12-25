@@ -7,8 +7,9 @@ import { Label } from '@/components/ui/label'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { PAYMENT_TYPES } from '../../constants'
 import { requestPaymentAmount, usePayment } from '../../hooks/use-payment'
-import { isRechargeAmountAllowed } from '../../lib/payment'
+import { getPaymentMinimum, isRechargeAmountAllowed } from '../../lib/payment'
 import type { TopupInfo } from '../../types'
 import { EpayChannelPicker } from '../epay-channel-picker'
 import { PaymentConfirmDialog } from './payment-confirm-dialog'
@@ -24,19 +25,19 @@ export function EpayRechargeDialog(props: {
   const inputId = useId()
   const custom = props.info.custom_amount
   const customEnabled = custom?.enabled !== false
+  const minimum = getPaymentMinimum(props.info, { type: PAYMENT_TYPES.EPAY })
   const [amountInput, setAmountInput] = useState(
-    String(
-      props.initialAmount || Math.max(props.info.min_topup, custom?.min ?? 1)
-    )
+    String(props.initialAmount || Math.max(minimum, custom?.min ?? 1))
   )
   const [manualMethod, setManualMethod] = useState('')
   const amount = Number(amountInput)
   const validAmount =
-    isRechargeAmountAllowed(props.info, amount) &&
-    amount >= props.info.min_topup
+    isRechargeAmountAllowed(props.info, amount) && amount >= minimum
   const methods = props.info.epay_pay_methods || []
   const eligible = validAmount
-    ? methods.filter((method) => amount >= (method.min_topup || 0))
+    ? methods.filter(
+        (method) => amount >= getPaymentMinimum(props.info, method)
+      )
     : []
   const selected =
     eligible.find((method) => method.type === manualMethod) ??
@@ -45,13 +46,7 @@ export function EpayRechargeDialog(props: {
   const quote = useQuery({
     queryKey: ['epay-recharge-quote', inputId, amount, selected?.type],
     enabled: !!selected,
-    queryFn: async () => {
-      const value = await requestPaymentAmount(amount, selected?.type || '')
-      if (!(value > 0) || !Number.isFinite(value)) {
-        throw new Error('Invalid payment quote')
-      }
-      return value
-    },
+    queryFn: () => requestPaymentAmount(amount, selected?.type || ''),
     retry: false,
     gcTime: 0,
     meta: { errorToast: false },
@@ -86,7 +81,7 @@ export function EpayRechargeDialog(props: {
                 id={inputId}
                 type='number'
                 step={1}
-                min={Math.max(props.info.min_topup, custom?.min ?? 1)}
+                min={Math.max(minimum, custom?.min ?? 1)}
                 max={custom?.max || undefined}
                 value={amountInput}
                 disabled={processing}
@@ -118,7 +113,7 @@ export function EpayRechargeDialog(props: {
             selected={selected?.type}
             onSelect={setManualMethod}
             amount={validAmount ? amount : 0}
-            minimum={Math.max(1, props.info.min_topup)}
+            minimum={minimum}
             disabled={processing}
           />
         </div>

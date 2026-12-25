@@ -31,17 +31,14 @@ export const DEFAULT_PRESET_MULTIPLIERS = [1, 5, 10, 30, 50, 100, 300, 500]
  */
 export const PAYMENT_TYPES = {
   ALIPAY: 'alipay',
+  ALIPAY_DIRECT: 'alipay_direct',
+  EPAY: 'epay',
   WECHAT: 'wxpay',
   STRIPE: 'stripe',
   CREEM: 'creem',
   WAFFO: 'waffo',
   WAFFO_PANCAKE: 'waffo_pancake',
 } as const
-
-/**
- * Default payment type
- */
-export const DEFAULT_PAYMENT_TYPE = PAYMENT_TYPES.ALIPAY
 
 /**
  * Payment icon colors (HEX format for react-icons)

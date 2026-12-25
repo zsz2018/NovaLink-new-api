@@ -149,6 +149,8 @@ func TestUserRewardControl(t *testing.T) {
 			provider string
 			amount   int64
 			money    float64
+			credit   *int
+			purchase int
 			minimum  int
 			unit     float64
 			want     bool
@@ -168,14 +170,20 @@ func TestUserRewardControl(t *testing.T) {
 			{name: "creem amount is quota", provider: PaymentProviderCreem, amount: 1, minimum: 1, unit: 10, want: true},
 			{name: "creem does not scale amount", provider: PaymentProviderCreem, amount: 1, money: 100, minimum: 11, unit: 10},
 			{name: "creem at quota threshold", provider: PaymentProviderCreem, amount: 11, minimum: 11, unit: 10, want: true},
+			{name: "fractional checkout qualifies by exact credit", provider: PaymentProviderEpay, credit: new(11), minimum: 11, unit: 10, want: true},
+			{name: "current conversion does not override exact credit", provider: PaymentProviderStripe, money: 100, credit: new(10), minimum: 11, unit: 10},
+			{name: "purchase ledger takes precedence over checkout credit", provider: PaymentProviderEpay, credit: new(11), purchase: 10, minimum: 11, unit: 10},
 			{name: "unreachable bigint threshold", provider: PaymentProviderEpay, amount: math.MaxInt64, minimum: common.MaxWalletQuota, unit: 0.000001},
 			{name: "unreachable units still permits creem", provider: PaymentProviderCreem, amount: common.MaxWalletQuota, minimum: common.MaxWalletQuota, unit: 0.000001, want: true},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				common.QuotaPerUnit = test.unit
 				user := creditCoreUser(t, fmt.Sprintf("purchase-threshold-%d", i))
-				order := TopUp{UserId: user.Id, TradeNo: fmt.Sprintf("purchase-threshold-%d", i), Amount: test.amount, Money: test.money, PaymentProvider: test.provider, Status: common.TopUpStatusSuccess}
+				order := TopUp{UserId: user.Id, TradeNo: fmt.Sprintf("purchase-threshold-%d", i), Amount: test.amount, CreditQuota: test.credit, Money: test.money, PaymentProvider: test.provider, Status: common.TopUpStatusSuccess}
 				require.NoError(t, DB.Create(&order).Error)
+				if test.purchase > 0 {
+					require.NoError(t, DB.Create(&UserCreditPurchase{UserID: user.Id, SourceKind: "topup", SourceID: order.Id, SourceKey: fmt.Sprintf("topup:%d", order.Id), CreditedQuota: test.purchase}).Error)
+				}
 				policy := UserPurchaseRewardConfig{MinPurchaseQuota: test.minimum}
 				qualified, err := historicalQualifyingPurchase(DB, user.Id, "redemption", 0, policy)
 				require.NoError(t, err)

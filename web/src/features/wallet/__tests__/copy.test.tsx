@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -26,6 +26,10 @@ import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billi
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { RechargeFormCard } from '../components/recharge-form-card'
 
@@ -74,6 +78,49 @@ it('translates billing history statuses and updates them when the language chang
   for (const label of ['Success', 'Pending', 'Expired']) {
     expect(screen.getByText(label)).toBeVisible()
   }
+})
+
+it('shows the credited token quantity after the conversion rate changes', async ({
+  onTestFinished,
+}) => {
+  const previous = useSystemConfigStore.getState().config
+  onTestFinished(() => useSystemConfigStore.getState().setConfig(previous))
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'TOKENS',
+      quotaPerUnit: 1000000,
+    },
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            id: 1,
+            status: 'success',
+            amount: 1.5,
+            credit_quota: 750000,
+            money: 1.5,
+            trade_no: 'fractional-order',
+            payment_method: 'alipay',
+            create_time: 1,
+          },
+        ],
+      },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={new QueryClient()}>
+        <BillingHistoryDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  await screen.findByText('fractional-order')
+  expect(screen.getByText('750000')).toBeVisible()
 })
 
 it.each([
@@ -132,6 +179,8 @@ it.each([
 
 it('shows Official Alipay first and groups Epay channels without advertising another gateway’s price', async () => {
   await act(() => i18n.changeLanguage('en'))
+  const onAlipaySelect = vi.fn()
+  const onEpaySelect = vi.fn()
   render(
     <I18nextProvider i18n={i18n}>
       <RechargeFormCard
@@ -152,6 +201,8 @@ it('shows Official Alipay first and groups Epay channels without advertising ano
         topupAmount={1}
         paymentAmount={7.3}
         calculating={false}
+        onAlipaySelect={onAlipaySelect}
+        onEpaySelect={onEpaySelect}
         paymentLoading={null}
         redemptionCode=''
         redeeming={false}
@@ -176,4 +227,8 @@ it('shows Official Alipay first and groups Epay channels without advertising ano
     screen.queryByRole('button', { name: 'WeChat channel' })
   ).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: '20' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Alipay (Official)' }))
+  expect(onAlipaySelect).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('button', { name: 'Epay' }))
+  expect(onEpaySelect).toHaveBeenCalledOnce()
 })

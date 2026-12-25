@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -1123,4 +1124,82 @@ func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
 	assert.Equal(t, operation_setting.EpaySignTypeMD5, returned[signTypeKey])
 	assert.NotContains(t, returned, publicKeyKey)
 	assert.NotContains(t, returned, privateKeyKey)
+}
+
+func TestStripePaidWebhookRetries(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	db := setupPaymentWebhookDB(t, append([]any{&model.User{}, &model.TopUp{}, &model.Redemption{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}, &model.Log{}, &model.PaymentReceipt{}}, model.UserOperationModels()...)...)
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"StripeApiSecret": "sk_test_fixture", "StripeWebhookSecret": "whsec_fixture", "StripePriceId": "price_test",
+	}))
+	stripeRevision := stoppedWebhookRevision(t, model.PaymentProviderStripe)
+	require.NoError(t, db.Create(&model.UserAnnualLevelEpoch{ID: 1}).Error)
+	_, err := model.SaveUserCreditConfig(model.DefaultUserCreditConfig())
+	require.NoError(t, err)
+
+	u := model.User{Username: "stripe-test", Quota: 7, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&u).Error)
+	plan := model.SubscriptionPlan{Title: "Test", PriceAmount: 2, Enabled: true, DurationUnit: "day", DurationValue: 1, TotalAmount: 5000}
+	require.NoError(t, db.Create(&plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+
+	deliver := func(sessionID, eventType, status string, valid bool) int {
+		body, marshalErr := common.Marshal(gin.H{"type": eventType, "data": gin.H{"object": gin.H{
+			"id": sessionID, "status": "complete", "payment_status": status, "customer": "cus_fixture", "amount_total": 200, "currency": "usd",
+		}}})
+		require.NoError(t, marshalErr)
+		signature := "invalid"
+		if valid {
+			signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: "whsec_fixture"})
+			signature = signed.Header
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", bytes.NewReader(body))
+		c.Request.Header.Set("Stripe-Signature", signature)
+		StripeWebhook(c)
+		c.Writer.WriteHeaderNow()
+		return w.Code
+	}
+	const completed = "checkout.session.completed"
+	const asyncPaid = "checkout.session.async_payment_succeeded"
+	topup := model.TopUp{UserId: u.Id, TradeNo: stripeTradeNo("cs_wallet"), Amount: 2, Money: 2, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: stripeRevision.RevisionID}
+	require.NoError(t, topup.Insert())
+	assert.Equal(t, http.StatusBadRequest, deliver("cs_wallet", completed, "paid", false))
+	assert.Equal(t, http.StatusForbidden, deliver("cs_unrelated", completed, "paid", true))
+	assert.Equal(t, http.StatusOK, deliver("cs_wallet", completed, "unpaid", true))
+	require.NoError(t, db.First(&topup, topup.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, topup.Status)
+
+	// A broken subscription lookup must be retried rather than treated as an absent subscription.
+	require.NoError(t, db.Migrator().RenameTable("subscription_orders", "unavailable_orders"))
+	assert.Equal(t, http.StatusInternalServerError, deliver("cs_wallet", completed, "paid", true))
+	require.NoError(t, db.Migrator().RenameTable("unavailable_orders", "subscription_orders"))
+
+	require.NoError(t, db.Exec("CREATE TRIGGER fail_credit BEFORE UPDATE OF quota ON users BEGIN SELECT RAISE(ABORT, 'credit failed'); END").Error)
+	assert.Equal(t, http.StatusInternalServerError, deliver("cs_wallet", completed, "paid", true))
+	require.NoError(t, db.First(&topup, topup.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, topup.Status)
+	require.NoError(t, db.First(&u, u.Id).Error)
+	require.Equal(t, 7, u.Quota)
+	require.NoError(t, db.Exec("DROP TRIGGER fail_credit").Error)
+	assert.Equal(t, http.StatusOK, deliver("cs_wallet", completed, "paid", true))
+	assert.Equal(t, http.StatusOK, deliver("cs_wallet", asyncPaid, "paid", true))
+	require.NoError(t, db.First(&u, u.Id).Error)
+	require.Equal(t, 1000007, u.Quota)
+
+	sub := model.SubscriptionOrder{UserId: u.Id, PlanId: plan.Id, TradeNo: stripeTradeNo("cs_plan"), Money: 2, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending, PaymentCredentialRevisionID: stripeRevision.RevisionID}
+	require.NoError(t, sub.Insert())
+	require.NoError(t, db.Exec("CREATE TRIGGER fail_plan BEFORE INSERT ON user_subscriptions BEGIN SELECT RAISE(ABORT, 'activation failed'); END").Error)
+	assert.Equal(t, http.StatusInternalServerError, deliver("cs_plan", asyncPaid, "paid", true))
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, sub.Status)
+	require.NoError(t, db.Exec("DROP TRIGGER fail_plan").Error)
+	for range 2 {
+		assert.Equal(t, http.StatusOK, deliver("cs_plan", asyncPaid, "paid", true))
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ? AND plan_id = ?", u.Id, plan.Id).Count(&count).Error)
+	require.Equal(t, int64(1), count)
 }

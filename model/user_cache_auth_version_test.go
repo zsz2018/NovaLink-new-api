@@ -290,7 +290,13 @@ func useUserCacheHydrationDatabase(t *testing.T, dialect string) {
 	})
 	require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}, &Redemption{}, &PaymentReceipt{}))
 	require.NoError(t, db.AutoMigrate(UserOperationModels()...))
-	require.NoError(t, db.Create(&UserAnnualLevelEpoch{ID: 1}).Error)
+	epoch := UserAnnualLevelEpoch{ID: 1}
+	created := db.FirstOrCreate(&epoch, 1)
+	require.NoError(t, created.Error)
+	if created.RowsAffected != 0 {
+		t.Cleanup(func() { assert.NoError(t, db.Delete(&epoch).Error) })
+	}
+	require.Zero(t, epoch.StartedAt)
 	var version string
 	query := "SELECT version()"
 	if dialect == "sqlite" {
@@ -414,7 +420,7 @@ func TestUserCacheHydrationDatabaseMatrix(t *testing.T) {
 						// NX quota writes must preserve its subsequent reservation, and
 						// the delayed caller must receive that actual cache balance.
 						require.NoError(t, populateUserCache(user))
-						result, err := cacheTryReserveUserQuota(user.Id, 70)
+						result, _, err := cacheTryReserveUserQuota(user.Id, 70)
 						require.NoError(t, err)
 						require.Equal(t, cacheQuotaOK, result)
 					} else if writerFirst {
@@ -447,7 +453,7 @@ func TestUserCacheHydrationDatabaseMatrix(t *testing.T) {
 					}
 					// Reserve while SQL remains at 150. Sync must add only the grant
 					// to the same hash, retaining this not-yet-flushed deduction.
-					result, err := cacheTryReserveUserQuota(user.Id, 30)
+					result, _, err := cacheTryReserveUserQuota(user.Id, 30)
 					require.NoError(t, err)
 					require.Equal(t, cacheQuotaOK, result)
 					require.NoError(t, syncUserQuotaAdjustment(&UserQuotaAdjustment{UserID: user.Id, OperationID: "hydrate-credit"}))
@@ -522,7 +528,7 @@ func TestCreditQuotaCacheOutboxDatabaseMatrix(t *testing.T) {
 						}
 						if scenario != "cold" {
 							require.NoError(t, populateUserCache(user))
-							result, err := cacheTryReserveUserQuota(user.Id, 30)
+							result, _, err := cacheTryReserveUserQuota(user.Id, 30)
 							require.NoError(t, err)
 							require.Equal(t, cacheQuotaOK, result)
 						}
@@ -585,7 +591,7 @@ func TestCreditQuotaCacheOutboxDatabaseMatrix(t *testing.T) {
 							if assert.NoError(t, err) {
 								assert.Equal(t, 150, loaded.Quota)
 							}
-							result, err := cacheTryReserveUserQuota(user.Id, 30)
+							result, _, err := cacheTryReserveUserQuota(user.Id, 30)
 							assert.NoError(t, err)
 							assert.Equal(t, cacheQuotaOK, result)
 						}

@@ -33,27 +33,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	receiveChan := make(chan []byte, 100)
 	errChan := make(chan error, 2)
 
-	var localUsage, clientUsage, sumUsage dto.RealtimeUsage
-	var usageMu sync.Mutex
-	var readers sync.WaitGroup
-	reportErr := func(err error) {
-		select {
-		case errChan <- err:
-		default:
-		}
-	}
-	countTokens := func(event dto.RealtimeEvent) (int, int, error) {
-		usageMu.Lock()
-		defer usageMu.Unlock()
-		return service.CountTokenRealtime(info, event, info.UpstreamModelName)
-	}
-	takeClientUsage := func() dto.RealtimeUsage {
-		usageMu.Lock()
-		defer usageMu.Unlock()
-		delta := clientUsage
-		clientUsage = dto.RealtimeUsage{}
-		return delta
-	}
+	var usage realtimeUsageTracker
 
 	// The request plugins answer the client and cancel upstream responses
 	// from either reader, so each socket takes one writer at a time.
@@ -70,11 +50,17 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	}
 	plugins := requestplugin.NewRealtime(c, info, func(message []byte) {
 		if err := writeClient(message); err != nil {
-			reportErr(fmt.Errorf("error writing to client: %v", err))
+			select {
+			case errChan <- fmt.Errorf("error writing to client: %v", err):
+			default:
+			}
 		}
 	}, func(message []byte) {
 		if err := writeTarget(message); err != nil {
-			reportErr(fmt.Errorf("error writing to target: %v", err))
+			select {
+			case errChan <- fmt.Errorf("error writing to target: %v", err):
+			default:
+			}
 		}
 	})
 	if plugins != nil {
@@ -82,12 +68,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		defer plugins.Close(info)
 	}
 
-	readers.Add(1)
 	gopool.Go(func() {
-		defer readers.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				reportErr(fmt.Errorf("panic in client reader: %v", r))
+				errChan <- fmt.Errorf("panic in client reader: %v", r)
 			}
 		}()
 		for {
@@ -98,7 +82,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				_, message, err := clientConn.ReadMessage()
 				if err != nil {
 					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-						reportErr(fmt.Errorf("error reading from client: %v", err))
+						errChan <- fmt.Errorf("error reading from client: %v", err)
 					}
 					close(clientClosed)
 					return
@@ -107,7 +91,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
 				if err != nil {
-					reportErr(fmt.Errorf("error unmarshalling message: %v", err))
+					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 					return
 				}
 				if plugins != nil {
@@ -118,34 +102,31 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					if patched != nil {
 						message, realtimeEvent = patched, &dto.RealtimeEvent{}
 						if err = common.Unmarshal(message, realtimeEvent); err != nil {
-							reportErr(fmt.Errorf("error unmarshalling message: %v", err))
+							errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 							return
 						}
 					}
 				}
 
-				if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate && realtimeEvent.Session != nil && realtimeEvent.Session.Tools != nil {
-					usageMu.Lock()
-					info.RealtimeTools = realtimeEvent.Session.Tools
-					usageMu.Unlock()
+				if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate {
+					if realtimeEvent.Session != nil {
+						if realtimeEvent.Session.Tools != nil {
+							info.RealtimeTools = realtimeEvent.Session.Tools
+						}
+					}
 				}
 
-				textToken, audioToken, err := countTokens(*realtimeEvent)
+				textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
 				if err != nil {
-					reportErr(fmt.Errorf("error counting text token: %v", err))
+					errChan <- fmt.Errorf("error counting text token: %v", err)
 					return
 				}
 				logger.LogInfo(c, common.LogText("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-				usageMu.Lock()
-				addRealtimeUsage(&clientUsage, &dto.RealtimeUsage{
-					TotalTokens: textToken + audioToken, InputTokens: textToken + audioToken,
-					InputTokenDetails: dto.InputTokenDetails{TextTokens: textToken, AudioTokens: audioToken},
-				})
-				usageMu.Unlock()
+				usage.record(textToken, audioToken, true)
 
 				err = writeTarget(message)
 				if err != nil {
-					reportErr(fmt.Errorf("error writing to target: %v", err))
+					errChan <- fmt.Errorf("error writing to target: %v", err)
 					return
 				}
 
@@ -157,12 +138,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		}
 	})
 
-	readers.Add(1)
 	gopool.Go(func() {
-		defer readers.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				reportErr(fmt.Errorf("panic in target reader: %v", r))
+				errChan <- fmt.Errorf("panic in target reader: %v", r)
 			}
 		}()
 		for {
@@ -173,7 +152,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				_, message, err := targetConn.ReadMessage()
 				if err != nil {
 					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-						reportErr(fmt.Errorf("error reading from target: %v", err))
+						errChan <- fmt.Errorf("error reading from target: %v", err)
 					}
 					close(targetClosed)
 					return
@@ -182,7 +161,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
 				if err != nil {
-					reportErr(fmt.Errorf("error unmarshalling message: %v", err))
+					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 					return
 				}
 
@@ -193,56 +172,35 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					if realtimeEvent.Response != nil {
 						realtimeUsage = realtimeEvent.Response.Usage
 					}
-					inputUsage := takeClientUsage()
-					var responseUsage dto.RealtimeUsage
-					if realtimeUsage != nil {
-						// Provider usage replaces local estimates for this response.
-						addRealtimeUsage(&responseUsage, realtimeUsage)
-					} else {
-						addRealtimeUsage(&localUsage, &inputUsage)
-						textToken, audioToken, err := countTokens(*realtimeEvent)
+					if realtimeUsage == nil {
+						textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
 						if err != nil {
-							reportErr(fmt.Errorf("error counting text token: %v", err))
+							errChan <- fmt.Errorf("error counting text token: %v", err)
 							return
 						}
-						logger.LogInfo(c, common.LogText("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-						usageMu.Lock()
 						info.IsFirstRequest = false
-						usageMu.Unlock()
-						addRealtimeUsage(&localUsage, &dto.RealtimeUsage{
-							TotalTokens: textToken + audioToken, InputTokens: textToken + audioToken,
-							InputTokenDetails: dto.InputTokenDetails{TextTokens: textToken, AudioTokens: audioToken},
-						})
-						responseUsage = localUsage
+						usage.record(textToken, audioToken, true)
 					}
-					// Drain the response before reserving so shutdown cannot replay it.
-					localUsage = dto.RealtimeUsage{}
-					quota, err = preConsumeUsage(c, info, &responseUsage, &sumUsage)
+					quota, err = usage.chargeResponse(c, info, realtimeUsage)
 					if err != nil {
-						reportErr(fmt.Errorf("error consume usage: %v", err))
+						errChan <- fmt.Errorf("error consume usage: %w", err)
 						return
 					}
-					logger.LogInfo(c, common.LogText("realtime streaming sumUsage: %v", &sumUsage))
-
 				} else if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdated || realtimeEvent.Type == dto.RealtimeEventTypeSessionCreated {
 					realtimeSession := realtimeEvent.Session
 					if realtimeSession != nil {
-						usageMu.Lock()
+						// update audio format
 						info.InputAudioFormat = common.GetStringIfEmpty(realtimeSession.InputAudioFormat, info.InputAudioFormat)
 						info.OutputAudioFormat = common.GetStringIfEmpty(realtimeSession.OutputAudioFormat, info.OutputAudioFormat)
-						usageMu.Unlock()
 					}
 				} else {
-					textToken, audioToken, err := countTokens(*realtimeEvent)
+					textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
 					if err != nil {
-						reportErr(fmt.Errorf("error counting text token: %v", err))
+						errChan <- fmt.Errorf("error counting text token: %v", err)
 						return
 					}
 					logger.LogInfo(c, common.LogText("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-					addRealtimeUsage(&localUsage, &dto.RealtimeUsage{
-						TotalTokens: textToken + audioToken, OutputTokens: textToken + audioToken,
-						OutputTokenDetails: dto.OutputTokenDetails{TextTokens: textToken, AudioTokens: audioToken},
-					})
+					usage.record(textToken, audioToken, false)
 				}
 
 				if plugins != nil {
@@ -252,7 +210,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					}
 					plugins.ServerEvent(realtimeEvent.Type, message, responseUsage, quota)
 				} else if err = writeClient(message); err != nil {
-					reportErr(fmt.Errorf("error writing to client: %v", err))
+					errChan <- fmt.Errorf("error writing to client: %v", err)
 					return
 				}
 
@@ -273,24 +231,81 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	case <-c.Done():
 	}
 
-	// Stop both readers before flushing pending usage so closing and
-	// response.done cannot account for the same usage concurrently.
-	_ = clientConn.Close()
-	_ = targetConn.Close()
-	readers.Wait()
-	inputUsage := takeClientUsage()
-	addRealtimeUsage(&localUsage, &inputUsage)
-	if localUsage.TotalTokens != 0 {
-		if _, err := preConsumeUsage(c, info, &localUsage, &sumUsage); err != nil {
-			logger.LogError(c, common.LogText("error consume usage: %v", err))
-		}
-	}
-	return nil, &sumUsage
+	return nil, usage.finish(c, info)
 }
 
-func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage, totalUsage *dto.RealtimeUsage) (int, error) {
-	// The provider has already done the work. A failed hold stops the socket
-	// but does not remove this usage from final settlement.
+// The client can disconnect while response.done is charging on the upstream
+// reader. Finish must observe the outcome before it decides whether to retry.
+type realtimeUsageTracker struct {
+	mu      sync.Mutex
+	closed  bool
+	local   dto.RealtimeUsage
+	total   dto.RealtimeUsage
+	pending *dto.RealtimeUsage
+}
+
+func (u *realtimeUsageTracker) record(text, audio int, input bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return
+	}
+	u.local.TotalTokens += text + audio
+	if input {
+		u.local.InputTokens += text + audio
+		u.local.InputTokenDetails.TextTokens += text
+		u.local.InputTokenDetails.AudioTokens += audio
+	} else {
+		u.local.OutputTokens += text + audio
+		u.local.OutputTokenDetails.TextTokens += text
+		u.local.OutputTokenDetails.AudioTokens += audio
+	}
+}
+
+func (u *realtimeUsageTracker) chargeResponse(c *gin.Context, info *relaycommon.RelayInfo, reported *dto.RealtimeUsage) (int, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return 0, nil
+	}
+	if reported == nil {
+		local := u.local
+		reported = &local
+	}
+	u.local = dto.RealtimeUsage{}
+	quota, err := preConsumeUsage(c, info, reported, &u.total)
+	if err != nil && !info.RealtimeCommitUnknown {
+		u.pending = reported
+	}
+	return quota, err
+}
+
+func (u *realtimeUsageTracker) finish(c *gin.Context, info *relaycommon.RelayInfo) *dto.RealtimeUsage {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return &u.total
+	}
+	u.closed = true
+	if info.RealtimeCommitUnknown {
+		return &u.total
+	}
+	if u.pending != nil {
+		// The response is already included in total. Retry only its charge.
+		_, _ = service.PreWssConsumeQuota(c, info, u.pending)
+	}
+	if u.local.TotalTokens != 0 && !info.RealtimeCommitUnknown {
+		_, _ = preConsumeUsage(c, info, &u.local, &u.total)
+	}
+	return &u.total
+}
+
+func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, totalUsage *dto.RealtimeUsage) (int, error) {
+	if usage == nil || totalUsage == nil {
+		return 0, fmt.Errorf("invalid usage pointer")
+	}
+
+	// Upstream already generated this usage even if its reservation fails.
 	addRealtimeUsage(totalUsage, usage)
 	return service.PreWssConsumeQuota(ctx, info, usage)
 }
@@ -298,8 +313,7 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage, total
 func addRealtimeUsage(total, usage *dto.RealtimeUsage) {
 	clamped := false
 	add := func(current, delta int) int {
-		// Bound before adding to prevent overflow and keep counts exactly
-		// representable by the pricing and log serializers.
+		// Bound before adding and keep counters exactly representable in logs.
 		safeDelta := min(max(delta, 0), common.MaxWalletQuota-current)
 		clamped = clamped || delta != safeDelta
 		return current + safeDelta

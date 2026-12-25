@@ -110,6 +110,8 @@ const (
 	MsgNotifyQuotaLowBark              = "notify.quota_low_bark"
 	MsgNotifyQuotaLowGotify            = "notify.quota_low_gotify"
 	MsgNotifyQuotaLowEmail             = "notify.quota_low_email"
+	MsgNotifyTestTitle                 = "notify.test_title"
+	MsgNotifyTestContent               = "notify.test_content"
 )
 
 // Channel notices sent to administrators who receive them and to model update

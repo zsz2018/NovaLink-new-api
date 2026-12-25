@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -96,26 +97,6 @@ func createRegistrationRewardsWithTx(tx *gorm.DB, user *User, inviterID int) err
 	return tx.Create(&gifts).Error
 }
 
-func topUpCreditedQuota(topUp *TopUp) (int, error) {
-	if !finiteCreditNumber(common.QuotaPerUnit, 0.000001, float64(common.MaxWalletQuota)) || !finiteCreditNumber(topUp.Money, 0, float64(common.MaxWalletQuota)) {
-		return 0, ErrInvalidTopUpQuota
-	}
-	var value decimal.Decimal
-	switch topUp.PaymentProvider {
-	case PaymentProviderStripe:
-		value = decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-	case PaymentProviderCreem:
-		value = decimal.NewFromInt(topUp.Amount)
-	default:
-		value = decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-	}
-	quota, err := common.WalletQuotaFromDecimalStrict(value)
-	if err != nil || quota <= 0 {
-		return 0, ErrInvalidTopUpQuota
-	}
-	return quota, nil
-}
-
 func historicalQualifyingPurchase(tx *gorm.DB, userID int, kind string, sourceID int, policy UserPurchaseRewardConfig) (bool, error) {
 	minimum := max(1, policy.MinPurchaseQuota)
 	var count int64
@@ -139,14 +120,17 @@ func historicalQualifyingPurchase(tx *gorm.DB, userID int, kind string, sourceID
 	if remainder.IsPositive() {
 		minimumAmount = minimumAmount.Add(decimal.NewFromInt(1))
 	}
-	qualifying := tx.Where("payment_provider = ? AND money >= ?", PaymentProviderStripe, minimumUnits).
-		Or("payment_provider = ? AND amount >= ?", PaymentProviderCreem, minimum).
-		Or("payment_provider = ? AND EXISTS (SELECT 1 FROM user_credit_purchases AS p WHERE p.source_kind = ? AND p.source_id = top_ups.id AND p.user_id = top_ups.user_id AND p.credited_quota >= ?)", PaymentProviderAlipayDirect, "topup", minimum)
+	legacy := tx.Where("payment_provider = ? AND money >= ?", PaymentProviderStripe, minimumUnits).
+		Or("payment_provider = ? AND amount >= ?", PaymentProviderCreem, minimum)
 	// A valid quota/unit ratio can require more whole units than BIGINT stores.
-	// That branch has no qualifying history; other providers still participate.
 	if minimumAmount.LessThanOrEqual(decimal.NewFromInt(math.MaxInt64)) {
-		qualifying = qualifying.Or("payment_provider NOT IN ? AND amount >= ?", []string{PaymentProviderStripe, PaymentProviderCreem}, minimumAmount)
+		legacy = legacy.Or("payment_provider NOT IN ? AND amount >= ?", []string{PaymentProviderStripe, PaymentProviderCreem, PaymentProviderAlipayDirect}, minimumAmount)
 	}
+	// Frozen credited principal takes precedence over historical display amounts.
+	purchase := tx.Table("user_credit_purchases AS p").Select("p.credited_quota").
+		Where("p.source_kind = ? AND p.source_id = top_ups.id AND p.user_id = top_ups.user_id", "topup")
+	qualifying := tx.Where("COALESCE((?), credit_quota) >= ?", purchase, minimum).
+		Or(tx.Where("COALESCE((?), credit_quota) IS NULL", purchase).Where(legacy))
 	query := tx.Model(&TopUp{}).Where("user_id = ? AND status = ?", userID, common.TopUpStatusSuccess)
 	if kind == "topup" {
 		query = query.Where("id <> ?", sourceID)
@@ -338,6 +322,12 @@ func payUserReward(id int64, now int64) error {
 	if candidate.Status != UserRewardPending {
 		return nil
 	}
+	var options *sql.TxOptions
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		// Participant row locks already serialize a user's payouts. Avoid gap
+		// locks on missing credit profiles deadlocking unrelated first payouts.
+		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
 	var paidUserID int
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockSQLiteRewardWriter(tx, id); err != nil {
@@ -420,7 +410,7 @@ func payUserReward(id int64, now int64) error {
 			paidUserID = user.Id
 		}
 		return nil
-	})
+	}, options)
 	if err == nil && paidUserID > 0 {
 		err = syncUserRewardCache(id, paidUserID)
 	}

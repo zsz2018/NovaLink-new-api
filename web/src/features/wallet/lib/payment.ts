@@ -21,7 +21,6 @@ import { getServerMessage } from '@/lib/server-error-message'
 import {
   PAYMENT_TYPES,
   DEFAULT_PRESET_MULTIPLIERS,
-  DEFAULT_PAYMENT_TYPE,
   DEFAULT_MIN_TOPUP,
 } from '../constants'
 import type { PaymentMethod, PresetAmount, TopupInfo } from '../types'
@@ -137,32 +136,52 @@ export async function dispatchSelectedPayment(
   return processors.regular(topupAmount, paymentMethod.type)
 }
 
-/**
- * Get default payment type from topup info
- */
-export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
-  if (!topupInfo) {
-    return DEFAULT_PAYMENT_TYPE
+/** A method-specific minimum can raise its own provider's minimum only. */
+export function getPaymentMinimum(
+  info: TopupInfo | null,
+  method: Pick<PaymentMethod, 'type' | 'min_topup'>
+): number {
+  let minimum = info?.min_topup ?? DEFAULT_MIN_TOPUP
+  if (isStripePayment(method.type)) {
+    minimum = info?.stripe_min_topup ?? DEFAULT_MIN_TOPUP
+  } else if (isWaffoPancakePayment(method.type)) {
+    minimum = info?.waffo_pancake_min_topup ?? DEFAULT_MIN_TOPUP
+  } else if (isWaffoPayment(method.type)) {
+    minimum = info?.waffo_min_topup ?? DEFAULT_MIN_TOPUP
+  } else if (method.type === PAYMENT_TYPES.ALIPAY_DIRECT) {
+    minimum = info?.alipay_direct_min_topup ?? DEFAULT_MIN_TOPUP
   }
+  return Math.max(DEFAULT_MIN_TOPUP, minimum, method.min_topup ?? 0)
+}
 
-  // Return first available payment method or default
-  if (topupInfo.pay_methods?.length > 0) {
-    return topupInfo.pay_methods[0].type
+// Epay and Waffo expose their channels separately from the standard methods.
+function quotablePaymentMethods(
+  info: TopupInfo | null
+): Pick<PaymentMethod, 'type' | 'min_topup'>[] {
+  const methods: Pick<PaymentMethod, 'type' | 'min_topup'>[] = [
+    ...(info?.enable_online_topup ? (info.epay_pay_methods ?? []) : []),
+    ...(info?.pay_methods ?? []),
+  ]
+  if (info?.enable_waffo_topup && info.waffo_pay_methods?.length) {
+    methods.push({ type: PAYMENT_TYPES.WAFFO })
   }
+  return methods
+}
 
-  if (topupInfo.enable_stripe_topup) {
-    return PAYMENT_TYPES.STRIPE
+export function getLowestTopupAmount(info: TopupInfo | null): number {
+  const methods = quotablePaymentMethods(info)
+  if (info?.enable_alipay_direct) {
+    methods.push({ type: PAYMENT_TYPES.ALIPAY_DIRECT })
   }
+  return methods.length
+    ? Math.min(...methods.map((method) => getPaymentMinimum(info, method)))
+    : DEFAULT_MIN_TOPUP
+}
 
-  if (topupInfo.enable_waffo_topup) {
-    return PAYMENT_TYPES.WAFFO
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return PAYMENT_TYPES.WAFFO_PANCAKE
-  }
-
-  return DEFAULT_PAYMENT_TYPE
+export function getDefaultPaymentType(info: TopupInfo | null, amount: number) {
+  return quotablePaymentMethods(info).find(
+    (method) => amount >= getPaymentMinimum(info, method)
+  )?.type
 }
 
 export function isRechargeAmountAllowed(
@@ -173,30 +192,6 @@ export function isRechargeAmountAllowed(
   if (!info?.custom_amount || info.amount_options.includes(amount)) return true
   const { enabled, min, max } = info.custom_amount
   return enabled && amount >= min && (max === 0 || amount <= max)
-}
-
-/**
- * Get minimum topup amount from topup info
- */
-export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
-  if (!topupInfo) {
-    return DEFAULT_MIN_TOPUP
-  }
-
-  const minima = [
-    topupInfo.enable_alipay_direct
-      ? topupInfo.alipay_direct_min_topup
-      : undefined,
-    topupInfo.enable_online_topup ? topupInfo.min_topup : undefined,
-    topupInfo.enable_stripe_topup ? topupInfo.stripe_min_topup : undefined,
-    topupInfo.enable_waffo_topup ? topupInfo.waffo_min_topup : undefined,
-    topupInfo.enable_waffo_pancake_topup
-      ? topupInfo.waffo_pancake_min_topup
-      : undefined,
-  ].filter((value): value is number => typeof value === 'number' && value > 0)
-  if (minima.length) return Math.min(...minima)
-
-  return DEFAULT_MIN_TOPUP
 }
 
 /**

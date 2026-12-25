@@ -192,6 +192,10 @@ export function ApiKeysMutateDrawer({
       ),
     [groups, groupsData]
   )
+  const groupOptions = useMemo(
+    () => [{ value: '', label: t('Follow user group') }, ...selectableGroups],
+    [selectableGroups, t]
+  )
   const globalAutoGroupOptions = useMemo(() => {
     const groupsByValue = new Map(
       selectableGroups.map((group) => [group.value, group])
@@ -426,7 +430,7 @@ export function ApiKeysMutateDrawer({
                     <FormLabel>{t('Group')}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={selectableGroups}
+                        options={groupOptions}
                         value={field.value}
                         onValueChange={(group) => {
                           field.onChange(group)

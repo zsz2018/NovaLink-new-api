@@ -37,11 +37,13 @@ import {
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { PAYMENT_TYPES } from '../constants'
 import {
   formatCurrency,
   getDiscountLabel,
   getPaymentIcon,
-  getMinTopupAmount,
+  getLowestTopupAmount,
+  getPaymentMinimum,
   isRechargeAmountAllowed,
   calculatePresetPricing,
 } from '../lib'
@@ -83,7 +85,6 @@ interface RechargeFormCardProps {
   onCreemProductSelect?: (product: CreemProduct) => void
   enableWaffoTopup?: boolean
   waffoPayMethods?: WaffoPayMethod[]
-  waffoMinTopup?: number
   onWaffoMethodSelect?: (method: WaffoPayMethod, index: number) => void
   enableWaffoPancakeTopup?: boolean
 }
@@ -117,7 +118,6 @@ export function RechargeFormCard({
   onCreemProductSelect,
   enableWaffoTopup,
   waffoPayMethods,
-  waffoMinTopup,
   onWaffoMethodSelect,
   enableWaffoPancakeTopup,
 }: RechargeFormCardProps) {
@@ -130,9 +130,8 @@ export function RechargeFormCard({
     onTopupAmountChange(Number(value))
   }
 
-  const hasEpay =
-    topupInfo?.enable_online_topup &&
-    (topupInfo.epay_pay_methods?.length ?? 0) > 0
+  const epayMethods = topupInfo?.epay_pay_methods ?? []
+  const hasEpay = topupInfo?.enable_online_topup && epayMethods.length > 0
   const hasAlipay = topupInfo?.enable_alipay_direct
   const hasConfigurableTopup =
     hasEpay ||
@@ -145,14 +144,26 @@ export function RechargeFormCard({
     ...(hasAlipay
       ? [
           {
-            type: 'alipay_direct',
+            type: PAYMENT_TYPES.ALIPAY_DIRECT,
             name: t('Alipay (Official)'),
             icon: 'SiAlipay',
             min_topup: topupInfo.alipay_direct_min_topup,
           },
         ]
       : []),
-    ...(hasEpay ? [{ type: 'epay', name: 'Epay' }] : []),
+    ...(hasEpay
+      ? [
+          {
+            type: PAYMENT_TYPES.EPAY,
+            name: 'Epay',
+            min_topup: Math.min(
+              ...epayMethods.map((method) =>
+                getPaymentMinimum(topupInfo, method)
+              )
+            ),
+          },
+        ]
+      : []),
     ...(topupInfo?.pay_methods ?? []),
   ]
   const hasStandardPaymentMethods = methods.length > 0
@@ -161,7 +172,8 @@ export function RechargeFormCard({
   const custom = topupInfo?.custom_amount
   const customEnabled = custom?.enabled !== false
   const amountAllowed = isRechargeAmountAllowed(topupInfo, topupAmount)
-  const minTopup = Math.max(getMinTopupAmount(topupInfo), custom?.min ?? 1)
+  const minTopup = Math.max(getLowestTopupAmount(topupInfo), custom?.min ?? 1)
+  const waffoMin = getPaymentMinimum(topupInfo, { type: PAYMENT_TYPES.WAFFO })
   const redemptionEnabled = topupInfo?.enable_redemption !== false
 
   if (loading) {
@@ -361,7 +373,7 @@ export function RechargeFormCard({
                           <Skeleton className='h-5 w-16' />
                         ) : (
                           <span className='text-sm font-semibold'>
-                            {amountAllowed
+                            {amountAllowed && paymentAmount > 0
                               ? formatCurrency(paymentAmount)
                               : '—'}
                           </span>
@@ -393,11 +405,15 @@ export function RechargeFormCard({
                 {hasStandardPaymentMethods ? (
                   <div className='grid grid-cols-2 gap-1.5 sm:gap-3 lg:grid-cols-3'>
                     {methods.map((method) => {
-                      const gatewayMinimum = method.min_topup || 1
-                      const isEpay = method.type === 'epay'
-                      const isAlipay = method.type === 'alipay_direct'
+                      const gatewayMinimum = getPaymentMinimum(
+                        topupInfo,
+                        method
+                      )
+                      const isEpay = method.type === PAYMENT_TYPES.EPAY
+                      const isAlipay =
+                        method.type === PAYMENT_TYPES.ALIPAY_DIRECT
                       const disabled =
-                        !isEpay &&
+                        (!isEpay || !customEnabled) &&
                         !(isAlipay && checkoutLocked) &&
                         gatewayMinimum > topupAmount
                       const disabledReason = disabled
@@ -492,7 +508,6 @@ export function RechargeFormCard({
                       {waffoPayMethods?.map((method, index) => {
                         const loadingKey = `waffo-${index}`
                         const methodKey = `${method.payMethodType ?? 'unknown'}-${method.payMethodName ?? method.name}`
-                        const waffoMin = waffoMinTopup || 0
                         const belowMin = waffoMin > topupAmount
                         const disabledReason = belowMin
                           ? t('Minimum topup amount: {{amount}}', {

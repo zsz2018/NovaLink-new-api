@@ -55,14 +55,14 @@ import {
 import { useAlipayDirect } from './hooks/use-alipay-direct'
 import {
   getDefaultPaymentType,
-  getMinTopupAmount,
+  getLowestTopupAmount,
+  getPaymentMinimum,
   dispatchSelectedPayment,
   isRechargeAmountAllowed,
 } from './lib'
 import type {
   UserWalletData,
   PaymentMethod,
-  PresetAmount,
   CreemProduct,
   WaffoPayMethod,
 } from './types'
@@ -93,11 +93,12 @@ export function Wallet(props: WalletProps) {
   })
   const [enteredAmount, setTopupAmount] = useState<number>()
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
-  const [selectedPaymentMethod, setSelectedPaymentMethod] =
-    useState<PaymentMethod>()
-  const [selectedWaffoMethodIndex, setSelectedWaffoMethodIndex] = useState<
-    number | null
-  >(null)
+  const [checkout, setCheckout] = useState<{
+    method: PaymentMethod
+    amount: number
+    quote: number
+    waffoIndex: number | null
+  }>()
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
   const [epayOpen, setEpayOpen] = useState(false)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
@@ -162,7 +163,7 @@ export function Wallet(props: WalletProps) {
   }, [props.initialShowHistory])
 
   const minimum = Math.max(
-    getMinTopupAmount(topupInfo),
+    getLowestTopupAmount(topupInfo),
     topupInfo?.custom_amount?.min ?? 1
   )
   const defaultAmount =
@@ -182,66 +183,59 @@ export function Wallet(props: WalletProps) {
     ) {
       void calculatePaymentAmount(
         defaultAmount,
-        getDefaultPaymentType(topupInfo)
+        getDefaultPaymentType(topupInfo, defaultAmount)
       )
     }
   }, [enteredAmount, defaultAmount, topupInfo, calculatePaymentAmount])
 
-  // Get current payment type (selected or default)
-  const getCurrentPaymentType = useCallback(() => {
-    return selectedPaymentMethod?.type || getDefaultPaymentType(topupInfo)
-  }, [selectedPaymentMethod, topupInfo])
-
-  // Handle preset selection
-  const handleSelectPreset = (preset: PresetAmount) => {
-    setTopupAmount(preset.value)
-    setSelectedPreset(preset.value)
-    if (!topupInfo?.enable_alipay_direct) {
-      void calculatePaymentAmount(preset.value, getCurrentPaymentType())
-    }
-  }
-
-  // Handle topup amount change
-  const handleTopupAmountChange = (amount: number) => {
+  const updateTopupAmount = (amount: number, preset: number | null) => {
     setTopupAmount(amount)
-    setSelectedPreset(null)
+    setSelectedPreset(preset)
+    let quoteType: string | undefined
     if (
       !topupInfo?.enable_alipay_direct &&
       isRechargeAmountAllowed(topupInfo, amount)
     ) {
-      void calculatePaymentAmount(amount, getCurrentPaymentType())
+      quoteType = getDefaultPaymentType(topupInfo, amount)
+      if (checkout && amount >= getPaymentMinimum(topupInfo, checkout.method)) {
+        quoteType = checkout.method.type
+      }
     }
+    // Even without an eligible method, invalidate any quote for the previous amount.
+    void calculatePaymentAmount(amount, quoteType)
   }
 
-  // Handle payment method selection
-  const handlePaymentMethodSelect = async (method: PaymentMethod) => {
-    setSelectedPaymentMethod(method)
-    setSelectedWaffoMethodIndex(null)
-    setPaymentLoading(method.type)
+  const handlePaymentMethodSelect = async (
+    method: PaymentMethod,
+    waffoIndex: number | null = null
+  ) => {
+    if (
+      alipay.locked ||
+      !isRechargeAmountAllowed(topupInfo, topupAmount) ||
+      topupAmount < getPaymentMinimum(topupInfo, method)
+    ) {
+      return
+    }
+    setPaymentLoading(waffoIndex === null ? method.type : `waffo-${waffoIndex}`)
 
     try {
-      // Validate minimum topup
-      const minTopup = getMinTopupAmount(topupInfo)
-      if (topupAmount < minTopup) {
-        return
+      const quote = await calculatePaymentAmount(topupAmount, method.type, true)
+      if (quote > 0) {
+        setCheckout({ method, amount: topupAmount, quote, waffoIndex })
+        setConfirmDialogOpen(true)
       }
-
-      // Calculate payment amount and show confirmation dialog
-      await calculatePaymentAmount(topupAmount, method.type)
-      setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }
   }
 
-  // Handle payment confirmation
   const handlePaymentConfirm = async () => {
-    if (!selectedPaymentMethod) return
+    if (!checkout || alipay.locked) return
 
     const success = await dispatchSelectedPayment(
-      selectedPaymentMethod,
-      topupAmount,
-      selectedWaffoMethodIndex,
+      checkout.method,
+      checkout.amount,
+      checkout.waffoIndex,
       {
         regular: processPayment,
         waffo: processWaffoPayment,
@@ -293,31 +287,11 @@ export function Wallet(props: WalletProps) {
     }
   }
 
-  const handleWaffoMethodSelect = async (
-    method: WaffoPayMethod,
-    index: number
-  ) => {
-    const loadingKey = `waffo-${index}`
-    setSelectedPaymentMethod({
-      name: method.name,
-      type: PAYMENT_TYPES.WAFFO,
-      icon: method.icon,
-    })
-    setSelectedWaffoMethodIndex(index)
-    setPaymentLoading(loadingKey)
-
-    try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
-      setConfirmDialogOpen(true)
-    } finally {
-      setPaymentLoading(null)
-    }
-  }
-
-  // Get discount rate for current topup amount
-  const getDiscountRate = useCallback(() => {
-    return topupInfo?.discount?.[topupAmount] || DEFAULT_DISCOUNT_RATE
-  }, [topupInfo, topupAmount])
+  const handleWaffoMethodSelect = (method: WaffoPayMethod, index: number) =>
+    handlePaymentMethodSelect(
+      { name: method.name, type: PAYMENT_TYPES.WAFFO, icon: method.icon },
+      index
+    )
 
   const handleSubscriptionAvailabilityChange = useCallback(
     (available: boolean) => {
@@ -346,9 +320,13 @@ export function Wallet(props: WalletProps) {
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
                   selectedPreset={selectedPreset}
-                  onSelectPreset={handleSelectPreset}
+                  onSelectPreset={(preset) =>
+                    updateTopupAmount(preset.value, preset.value)
+                  }
                   topupAmount={topupAmount}
-                  onTopupAmountChange={handleTopupAmountChange}
+                  onTopupAmountChange={(amount) =>
+                    updateTopupAmount(amount, null)
+                  }
                   paymentAmount={paymentAmount}
                   calculating={calculating}
                   onPaymentMethodSelect={handlePaymentMethodSelect}
@@ -375,7 +353,6 @@ export function Wallet(props: WalletProps) {
                   onCreemProductSelect={handleCreemProductSelect}
                   enableWaffoTopup={topupInfo?.enable_waffo_topup}
                   waffoPayMethods={topupInfo?.waffo_pay_methods}
-                  waffoMinTopup={topupInfo?.waffo_min_topup}
                   onWaffoMethodSelect={handleWaffoMethodSelect}
                   enableWaffoPancakeTopup={
                     topupInfo?.enable_waffo_pancake_topup
@@ -435,18 +412,22 @@ export function Wallet(props: WalletProps) {
           }}
         />
       )}
-      <PaymentConfirmDialog
-        open={confirmDialogOpen}
-        onOpenChange={setConfirmDialogOpen}
-        onConfirm={handlePaymentConfirm}
-        topupAmount={topupAmount}
-        paymentAmount={paymentAmount}
-        paymentMethod={selectedPaymentMethod}
-        calculating={calculating}
-        processing={processing || waffoProcessing || pancakeProcessing}
-        discountRate={getDiscountRate()}
-        usdExchangeRate={effectiveUsdExchangeRate}
-      />
+      {checkout && (
+        <PaymentConfirmDialog
+          open={confirmDialogOpen}
+          onOpenChange={setConfirmDialogOpen}
+          onConfirm={handlePaymentConfirm}
+          topupAmount={checkout.amount}
+          paymentAmount={checkout.quote}
+          paymentMethod={checkout.method}
+          calculating={false}
+          processing={processing || waffoProcessing || pancakeProcessing}
+          discountRate={
+            topupInfo?.discount?.[checkout.amount] || DEFAULT_DISCOUNT_RATE
+          }
+          usdExchangeRate={effectiveUsdExchangeRate}
+        />
+      )}
 
       <TransferDialog
         open={transferDialogOpen}

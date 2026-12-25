@@ -2,15 +2,12 @@ package service
 
 import (
 	"context"
-	"net"
-	"net/http"
-	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/gin-gonic/gin"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,102 +61,6 @@ func countSystemTasks(t *testing.T, taskType string) int64 {
 	var count int64
 	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", taskType).Count(&count).Error)
 	return count
-}
-
-func TestWorkDrainWaitsForActiveHTTPHandlersAndRejectsNewRequests(t *testing.T) {
-	drain := NewWorkDrain()
-	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	router := gin.New()
-	router.Use(drain.Middleware())
-	router.GET("/", func(c *gin.Context) {
-		close(entered)
-		<-release
-		c.Status(http.StatusOK)
-	})
-	go func() {
-		defer close(returned)
-		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-	}()
-	<-entered
-	drain.Stop()
-	denied := httptest.NewRecorder()
-	router.ServeHTTP(denied, httptest.NewRequest(http.MethodGet, "/", nil))
-	assert.Equal(t, http.StatusServiceUnavailable, denied.Code)
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	require.ErrorIs(t, drain.Wait(cancelled), context.Canceled, "an admitted handler still owns its shutdown slot")
-	close(release)
-	<-returned
-	require.NoError(t, drain.Wait(context.Background()))
-	drain.Stop()
-	assert.False(t, drain.Begin(), "drained admission cannot reopen")
-}
-
-func TestWorkDrainCountsHijackedHandlersAfterHTTPShutdown(t *testing.T) {
-	drain := NewWorkDrain()
-	entered, release := make(chan error, 1), make(chan struct{})
-	router := gin.New()
-	router.Use(drain.Middleware())
-	router.GET("/", func(c *gin.Context) {
-		connection, _, err := c.Writer.Hijack()
-		entered <- err
-		if err != nil {
-			return
-		}
-		defer connection.Close()
-		<-release
-	})
-	server := httptest.NewServer(router)
-	defer server.Close()
-	connection, err := net.Dial("tcp", server.Listener.Addr().String())
-	require.NoError(t, err)
-	defer connection.Close()
-	_, err = connection.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
-	require.NoError(t, err)
-	require.NoError(t, <-entered)
-	drain.Stop()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	require.NoError(t, server.Config.Shutdown(ctx), "the HTTP server does not wait for hijacked connections")
-	cancelled, end := context.WithCancel(context.Background())
-	end()
-	require.ErrorIs(t, drain.Wait(cancelled), context.Canceled, "the upgraded handler can still settle usage")
-	close(release)
-	require.NoError(t, drain.Wait(ctx))
-}
-
-func TestStopSystemTaskRunnerWaitsForSettlementAndLeavesNewTasksPending(t *testing.T) {
-	truncate(t)
-	previousDrain := systemTaskDrain
-	systemTaskDrain = NewWorkDrain()
-	t.Cleanup(func() { systemTaskDrain = previousDrain })
-	entered, release := make(chan struct{}), make(chan struct{})
-	handler := &stubScheduledHandler{taskType: "test_drain_settlement", onRun: func(_ context.Context, task *model.SystemTask, runnerID string) {
-		close(entered)
-		<-release
-		_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, nil, "")
-	}}
-	withSystemTaskRegistry(t, handler)
-	first, err := model.CreateSystemTask(handler.taskType, nil, nil)
-	require.NoError(t, err)
-	runSystemTaskClaimPass("drain-runner")
-	<-entered
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	require.ErrorIs(t, StopSystemTaskRunner(cancelled), context.Canceled, "billing task must finish before coverage closes")
-	close(release)
-	ctx, end := context.WithTimeout(context.Background(), 5*time.Second)
-	defer end()
-	require.NoError(t, StopSystemTaskRunner(ctx))
-	finished, err := model.GetSystemTaskByTaskID(first.TaskID)
-	require.NoError(t, err)
-	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
-	second, err := model.CreateSystemTask(handler.taskType, nil, nil)
-	require.NoError(t, err)
-	runSystemTaskClaimPass("stopped-runner")
-	pending, err := model.GetSystemTaskByTaskID(second.TaskID)
-	require.NoError(t, err)
-	assert.Equal(t, model.SystemTaskStatusPending, pending.Status)
 }
 
 func TestSystemTaskSchedulerCreatesWhenDueAndDedups(t *testing.T) {
@@ -227,7 +128,9 @@ func TestSystemTaskClaimPassDispatchesByType(t *testing.T) {
 	_, err := model.CreateSystemTask(handler.taskType, nil, nil)
 	require.NoError(t, err)
 
-	runSystemTaskClaimPass("runner-dispatch")
+	var running sync.WaitGroup
+	defer running.Wait()
+	runSystemTaskClaimPass(t.Context(), "runner-dispatch", &running)
 
 	select {
 	case got := <-ran:
@@ -284,7 +187,9 @@ func TestSystemTaskClaimPassDispatchesEarliestPendingByType(t *testing.T) {
 	firstB, err := model.CreateSystemTask(handlerB.taskType, nil, nil)
 	require.NoError(t, err)
 
-	runSystemTaskClaimPass("runner-dispatch")
+	var running sync.WaitGroup
+	defer running.Wait()
+	runSystemTaskClaimPass(t.Context(), "runner-dispatch", &running)
 
 	got := map[string]bool{}
 	for range 2 {
@@ -331,4 +236,75 @@ func TestEnqueueSystemTaskReportsCreatedAndExistingActive(t *testing.T) {
 	require.True(t, created)
 	require.NotNil(t, second)
 	assert.NotEqual(t, first.TaskID, second.TaskID)
+}
+
+func TestStopSystemTaskRunnerJoinsSettlementAndPreventsNewClaims(t *testing.T) {
+	truncate(t)
+	oldMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	seedUser(t, 1, 900)
+	handler := &stubScheduledHandler{taskType: "shutdown_settlement", onRun: func(ctx context.Context, task *model.SystemTask, runnerID string) {
+		close(entered)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		_ = model.IncreaseUserQuota(1, 100, false)
+		_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, nil, "")
+	}}
+	withSystemTaskRegistry(t, handler)
+	t.Cleanup(func() {
+		unblock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, StopSystemTaskRunner(ctx))
+		systemTaskRunner.mu.Lock()
+		systemTaskRunner.cancel, systemTaskRunner.done, systemTaskRunner.stopped = nil, nil, false
+		systemTaskRunner.mu.Unlock()
+		common.IsMasterNode = oldMaster
+	})
+	first, err := model.CreateSystemTask(handler.taskType, nil, nil)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	StartSystemTaskRunner()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("runner did not claim settlement")
+	}
+
+	expired, stop := context.WithCancel(ctx)
+	stop()
+	require.ErrorIs(t, StopSystemTaskRunner(expired), context.Canceled)
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("runner did not cancel handler")
+	}
+	done := make(chan error, 1)
+	go func() { done <- StopSystemTaskRunner(ctx) }()
+	StartSystemTaskRunner() // A concurrent startup cannot re-enable claims.
+	select {
+	case err := <-done:
+		t.Fatalf("stop returned before settlement: %v", err)
+	default:
+	}
+	unblock()
+	require.NoError(t, <-done)
+	require.NoError(t, StopSystemTaskRunner(expired))
+	var user model.User
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	assert.Equal(t, 1000, user.Quota)
+	finished, err := model.GetSystemTaskByTaskID(first.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	second, _, err := EnqueueSystemTask(handler.taskType, nil)
+	require.NoError(t, err)
+	StartSystemTaskRunner()
+	require.NoError(t, StopSystemTaskRunner(ctx))
+	pending, err := model.GetSystemTaskByTaskID(second.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusPending, pending.Status)
 }

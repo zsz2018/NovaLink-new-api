@@ -271,7 +271,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     installApiFixtures([])
     await renderCreateDrawer({ default_use_auto_group: false }, false)
     const user = userEvent.setup()
-    expect(getControlByLabel('Group')).toHaveTextContent('Select a group')
+    expect(getControlByLabel('Group')).toHaveTextContent('Follow user group')
     await user.type(getControlByLabel('Name'), 'discard me')
     await user.click(screen.getAllByRole('button', { name: 'Close' })[0])
     await waitFor(() =>
@@ -313,6 +313,22 @@ describe('API keys mutate drawer Auto group integration', () => {
       expect(payload.auto_groups).toEqual([])
       expect(payload.cross_group_retry).toBe(true)
     }
+  })
+
+  test('reverts a concrete group back to Follow user group and sends an empty group', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    const groupTrigger = getControlByLabel('Group')
+    selectComboboxOption(groupTrigger, 'Priority access')
+    selectComboboxOption(groupTrigger, 'Follow user group')
+    expect(groupTrigger.textContent?.includes('Follow user group')).toBe(true)
+
+    changeInput(getControlByLabel('Name'), 'inherit')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.group).toBe('')
   })
 
   test('preserves an unsaved custom order and mode after Auto to ordinary to Auto changes', async () => {
@@ -439,7 +455,7 @@ test.each(['paused', '', 'auto'])(
         expect(findButton('Save changes', true)).toBeEnabled()
       )
       const trigger = getControlByLabel('Group')
-      expect(trigger).toHaveTextContent(savedGroup || 'Select a group')
+      expect(trigger).toHaveTextContent(savedGroup || 'Follow user group')
       fireEvent.click(trigger)
       expect(
         screen.getByRole('option', { name: /Standard access/ })
