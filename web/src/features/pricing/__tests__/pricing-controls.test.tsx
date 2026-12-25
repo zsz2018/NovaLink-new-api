@@ -226,6 +226,21 @@ describe('pricing controls', () => {
     }
   )
 
+  it('preserves small nonzero group ratios in the group filter', () => {
+    const props = toolbarProps()
+    render(
+      <PricingSidebar
+        {...props}
+        groups={['tiny', 'small', 'free']}
+        groupRatios={{ tiny: 0.0001, small: 0.05, free: 0 }}
+      />
+    )
+
+    expect(screen.getByTitle('tiny')).toHaveTextContent('x0.0001')
+    expect(screen.getByTitle('small')).toHaveTextContent('x0.05')
+    expect(screen.getByTitle('free')).toHaveTextContent('x0')
+  })
+
   it('counts each model once per filter and updates counts when the catalog changes', () => {
     const props = toolbarProps()
     const base: PricingModel = {

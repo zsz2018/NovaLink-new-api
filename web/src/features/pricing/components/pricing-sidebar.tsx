@@ -78,10 +78,17 @@ export interface PricingSidebarProps {
 
 function formatGroupRatio(ratio: number | undefined): string | undefined {
   if (ratio == null) return undefined
-  const formatted = Number.isInteger(ratio)
-    ? ratio.toString()
-    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `x${formatted}`
+  if (Number.isInteger(ratio)) return `x${ratio}`
+
+  const decimalPlaces = Math.max(
+    3,
+    Math.min(12, 3 - Math.floor(Math.log10(Math.abs(ratio))))
+  )
+  const formatted = ratio
+    .toFixed(decimalPlaces)
+    .replace(/0+$/, '')
+    .replace(/\.$/, '')
+  return `x${formatted === '0' && ratio !== 0 ? ratio.toString() : formatted}`
 }
 
 function FilterChip(props: {
